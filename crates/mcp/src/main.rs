@@ -6,7 +6,7 @@ use mimir_core::catalogue as operation;
 mod corrections_test;
 #[cfg(test)]
 mod retrieval_report_test;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ use mimir_core::{
     config::Config,
     graph::{Belief, EdgeType, MemoryType},
     learning::IndependentProvenance,
+    validation::Refusal,
     MimirService,
 };
 
@@ -28,6 +29,62 @@ use mimir_core::{
 /// waiting on a database lock for a client that has gone away, is abandoned
 /// so its owned work stops instead of waiting indefinitely.
 const DISCONNECT_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+const DATABASE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn connected_service<'a>(
+    slot: &'a mut Option<MimirService>,
+    cfg: &Config,
+) -> Result<&'a MimirService> {
+    match slot {
+        Some(service) => {
+            service.reconnect_database_if_closed(cfg).await?;
+            Ok(service)
+        }
+        None => Ok(slot.insert(MimirService::connect(cfg).await?)),
+    }
+}
+
+fn database_recovery_reply(error: &anyhow::Error, guidance: &str) -> Value {
+    json!({
+        "status": "needs_input",
+        "reason": format!("{error:#}"),
+        "next_action": guidance,
+        "interaction": "ask_user"
+    })
+}
+
+async fn call_connected_tool(
+    slot: &mut Option<MimirService>,
+    cfg: &Config,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<Value> {
+    let connection = tokio::time::timeout(DATABASE_CONNECT_TIMEOUT, connected_service(slot, cfg))
+        .await
+        .context("Timed out connecting to PostgreSQL")
+        .and_then(|result| result.context("Could not connect to PostgreSQL"));
+    let service = match connection {
+        Ok(service) => service,
+        Err(error) => {
+            return Ok(database_recovery_reply(
+                &error,
+                "Resubmit the request after the database is available. The tool did not run.",
+            ));
+        }
+    };
+
+    // Dispatch once. A write may already have committed if its reply was lost.
+    match handle_tool_call(service, tool_name, arguments).await {
+        Err(error) if error.is::<UnknownTool>() || error.is::<Refusal>() => Err(error),
+        Err(error) if service.database_connection_lost(&error).await => {
+            Ok(database_recovery_reply(
+                &error,
+                "The tool may have changed stored data. Verify its outcome before resubmitting.",
+            ))
+        }
+        result => result,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // JSON-RPC helpers
@@ -1118,8 +1175,8 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    // Connect to database (and embedding client if configured).
-    let svc = MimirService::connect(&cfg).await?;
+    // Keep the MCP transport available even when PostgreSQL is down at startup.
+    let mut svc = None;
 
     // Async I/O on stdin/stdout.
     let stdin = tokio::io::stdin();
@@ -1214,7 +1271,8 @@ async fn main() -> Result<()> {
                 // processes are killed on drop; uncommitted statements roll
                 // back with their transaction) and the server exits instead of
                 // finishing work nobody is waiting for.
-                let mut call = std::pin::pin!(handle_tool_call(&svc, tool_name, arguments));
+                let mut call =
+                    std::pin::pin!(call_connected_tool(&mut svc, &cfg, tool_name, arguments,));
                 let call_result = loop {
                     let mut next = Vec::new();
                     tokio::select! {
@@ -1260,9 +1318,7 @@ async fn main() -> Result<()> {
                                 "reason": "This tool name is not available.",
                                 "next_action": "Call tools/list and retry with the intended name. Ask the user if the intent is unclear."
                             })
-                        } else if let Some(refusal) =
-                            e.downcast_ref::<mimir_core::validation::Refusal>()
-                        {
+                        } else if let Some(refusal) = e.downcast_ref::<Refusal>() {
                             json!({
                                 "status": "needs_correction",
                                 "path": refusal.fault.path,

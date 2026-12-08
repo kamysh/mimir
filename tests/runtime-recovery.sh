@@ -127,3 +127,100 @@ jq -e --arg id "$saved_id" '.result.content[0].text | fromjson |
     .revision == 2 and .experience.id == $id and .experience.action == "observe again"' \
     "$root/experience-correct.stdout" > /dev/null
 printf 'The returned experience UUID worked for lookup and correction through MCP.\n'
+
+# Lose PostgreSQL while the MCP stdio connection remains open.
+(
+    container=$(jq -er .container "$MIMIR_TEST_ROOT/fixture.json")
+    admin=(docker exec "$container" psql -U postgres -v ON_ERROR_STOP=1)
+    lock_pid=
+    restore_access() {
+        "${admin[@]}" -d postgres -c "ALTER DATABASE \"$MIMIR_DBNAME\" ALLOW_CONNECTIONS true"
+    }
+    query_fixture() {
+        "${admin[@]}" -d "$MIMIR_DBNAME" -tAqc "$1"
+    }
+    cleanup_recovery() {
+        restore_access
+        if [[ -n $lock_pid ]]; then
+            query_fixture "SELECT pg_terminate_backend($lock_pid, 5000)"
+        fi
+    }
+    trap cleanup_recovery EXIT
+
+    coproc RECOVERY { exec timeout 60s "$MIMIR_TEST_MCP" 2>"$root/database-loss.stderr"; }
+    server=$RECOVERY_PID
+    input_pipe=${RECOVERY[1]}
+    output_pipe=${RECOVERY[0]}
+    exec {request_fd}>&"$input_pipe" {reply_fd}<&"$output_pipe"
+    exec {input_pipe}>&- {output_pipe}<&-
+
+    send() {
+        jq -cn --arg id "$1" --arg name "$2" --argjson arguments "$3" \
+            '{jsonrpc:"2.0", id:$id, method:"tools/call", params:{name:$name, arguments:$arguments}}' >&"$request_fd"
+    }
+    receive() {
+        local id=$1 reply
+        IFS= read -r -t 8 reply <&"$reply_fd"
+        printf '%s\n' "$reply" >> "$root/database-loss.jsonl"
+        jq -e --arg id "$id" '.id == $id' <<< "$reply" >/dev/null
+        jq -er '.result.content[0].text' <<< "$reply"
+    }
+    request() {
+        send "$1" list_beliefs '{}'
+        receive "$1"
+    }
+
+    request before | jq -e 'type == "array"' >/dev/null
+    "${admin[@]}" -d postgres -c "ALTER DATABASE \"$MIMIR_DBNAME\" ALLOW_CONNECTIONS false"
+    "${admin[@]}" -d postgres -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = '$MIMIR_DBNAME'"
+    request unavailable | jq -e '.status == "needs_input" and
+        .next_action == "Resubmit the request after the database is available. The tool did not run."' >/dev/null
+    restore_access
+    request recovered | jq -e 'type == "array"' >/dev/null
+
+    # Block an actual write after dispatch and kill only its waiting backend.
+    # The server must report uncertainty and must not launch a second attempt.
+    query_fixture 'SELECT pg_advisory_xact_lock(671942183), pg_sleep(30)' >"$root/database-loss-lock.log" 2>&1 &
+    lock_command=$!
+    lock_query="SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = 671942183
+        AND objsubid = 1 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    wait_for_lock() {
+        local condition=$1 pid
+        for ((attempt = 0; attempt < 50; attempt++)); do
+            pid=$(query_fixture "$lock_query AND $condition") || return
+            if [[ $pid =~ ^[0-9]+$ ]]; then
+                printf '%s\n' "$pid"
+                return
+            fi
+            sleep 0.1
+        done
+        printf 'Database fixture did not observe the expected advisory lock\n' >&2
+        return 1
+    }
+    lock_pid=$(wait_for_lock granted)
+    send interrupted record_experience '{
+        "experience": {
+            "project": "database-loss-fixture",
+            "context": "The database stopped responding after dispatch",
+            "action": "Record the observation",
+            "outcome": "unknown",
+            "source": "agent_report",
+            "evidence": ["database-loss/1"]
+        },
+        "expected_revision": 0
+    }'
+    blocked_pid=$(wait_for_lock 'NOT granted')
+    [[ $lock_pid != "$blocked_pid" ]]
+    [[ $(query_fixture "SELECT pg_terminate_backend($blocked_pid, 5000)") == t ]]
+    receive interrupted | jq -e '.status == "needs_input" and
+        .next_action == "The tool may have changed stored data. Verify its outcome before resubmitting."' >/dev/null
+    [[ $(query_fixture "SELECT count(*) FROM mimir_experiences WHERE project = 'database-loss-fixture'") == 0 ]]
+    request after_interruption | jq -e 'type == "array"' >/dev/null
+    [[ $(query_fixture "SELECT pg_terminate_backend($lock_pid, 5000)") == t ]]
+    lock_pid=
+    wait "$lock_command" || true
+    trap - EXIT
+    exec {request_fd}>&-
+    wait "$server"
+    printf 'The same MCP process recovered after PostgreSQL returned and reported a lost write reply without replaying it.\n'
+)

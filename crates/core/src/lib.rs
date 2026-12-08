@@ -236,6 +236,30 @@ impl MimirService {
         })
     }
 
+    /// Restore the database transport between requests while preserving the service configuration.
+    pub async fn reconnect_database_if_closed(&self, cfg: &Config) -> Result<()> {
+        self.store.reconnect_if_closed(&cfg.database).await
+    }
+
+    /// A shutdown error can arrive before the driver's client reports closure.
+    pub async fn database_connection_lost(&self, error: &anyhow::Error) -> bool {
+        use tokio_postgres::error::SqlState;
+
+        let disconnected = error.chain().any(|cause| {
+            cause
+                .downcast_ref::<tokio_postgres::Error>()
+                .is_some_and(|cause| {
+                    cause.is_closed()
+                        || cause.code().is_some_and(|state| {
+                            state.code().starts_with("08")
+                                || state == &SqlState::ADMIN_SHUTDOWN
+                                || state == &SqlState::CRASH_SHUTDOWN
+                        })
+                })
+        });
+        disconnected || self.store.connection_is_closed().await
+    }
+
     /// Add a new belief. Returns the created Belief.
     pub async fn add_belief(
         &self,

@@ -418,6 +418,21 @@ pub struct AgeStore {
 }
 
 impl AgeStore {
+    pub(crate) async fn connection_is_closed(&self) -> bool {
+        self.client.lock().await.is_closed()
+    }
+
+    pub(crate) async fn reconnect_if_closed(
+        &self,
+        cfg: &crate::config::DatabaseConfig,
+    ) -> Result<()> {
+        let mut client = self.client.lock().await;
+        if client.is_closed() {
+            *client = crate::db::connect(cfg).await?;
+        }
+        Ok(())
+    }
+
     /// Construct a new store. `graph_name` must consist solely of ASCII
     /// alphanumeric characters and underscores — it is interpolated directly
     /// into SQL strings (as the `cypher('{g}', …)` graph-name argument) and
