@@ -2,10 +2,12 @@
 -- Request-loop composition: a complete exchange requires concrete application
 -- executions, and no held or fresh request is processed before the running
 -- exchange's response is delivered. Transport EOF during an exchange
--- abandons it without a reply.
+-- abandons it without a reply. Database loss preserves the open transport and
+-- any buffered input. Tool admission owns restoration on the next exchange.
 module Mimir.McpRuntimeComposition where
 
-open import Data.List using (List; []; _∷_; map; _++_)
+open import Data.List using (List; []; _∷_; map)
+open import Data.Product using (Σ; _×_; _,_)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text)
 import Mimir.ApplicationProtocol as Application
@@ -14,6 +16,7 @@ import Mimir.PublicEncoding as Encoding
 import Mimir.StandardLibrary as Conversion
 import Mimir.McpRuntime as Runtime
 import Mimir.McpExchange as Exchange
+import Mimir.McpEnvelope as Envelope
 import Mimir.McpApplicationComposition as Composition
 import Mimir.ReadLine as Lines
 
@@ -25,27 +28,60 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
   module WithDiagnostic (render : C.H.Diagnostic → Text) where
     module Bound = C.WithDiagnostic render
 
+    -- The transport can accept tool discovery before any database attempt.
+    initialDatabase : Composition.Database
+    initialDatabase = Composition.disconnected
+
+    data Open : R.State → Set where
+      reading : Open R.reading
+      executing : ∀ held program → Open (R.executing held program)
+
     data Event : Set where
       read : ∀ input → Lines.Scanned.remainder (Lines.scan input) ≡ [] → Event
       readError : Text → Event
+      databaseLost : Event
       exchange : List Bound.Event → Exchange.Outcome → Event
 
-    data Step : R.State → Store.World → Event → R.State → Store.World → Set where
-      received : ∀ input wholeLine after store →
+    data Step : R.State → Composition.Database → Store.World → Event →
+      R.State → Composition.Database → Store.World → Set where
+      received : ∀ {database} input wholeLine after store →
         R.Step R.reading (R.read input wholeLine) after →
-        Step R.reading store (read input wholeLine) after store
-      failedRead : ∀ message store → Step R.reading store (readError message) (R.exited (R.readFailure message)) store
-      exchanged : ∀ held program before events after result → Bound.Runs program before events after result →
-        Step (R.executing held program) before (exchange events result) (R.finish held result) after
+        Step R.reading database store (read input wholeLine) after database store
+      failedRead : ∀ {database} message store →
+        Step R.reading database store (readError message) (R.exited (R.readFailure message)) database store
+      lost : ∀ {state store} → Open state →
+        Step state Composition.connected store databaseLost state Composition.disconnected store
+      exchanged : ∀ {held program database before events final after result} →
+        Bound.Runs database program before events final after result →
+        Step (R.executing held program) database before (exchange events result) (R.finish held result) final after
 
-    data Trace : R.State → Store.World → List Event → R.State → Store.World → Set where
-      empty : ∀ state store → Trace state store [] state store
-      more : ∀ before store event middle nextStore events after finalStore →
-        Step before store event middle nextStore → Trace middle nextStore events after finalStore →
-        Trace before store (event ∷ events) after finalStore
+    data Trace : R.State → Composition.Database → Store.World → List Event →
+      R.State → Composition.Database → Store.World → Set where
+      empty : ∀ {state database store} → Trace state database store [] state database store
+      more : ∀ {before database store event middle nextDatabase nextStore events after finalDatabase finalStore} →
+        Step before database store event middle nextDatabase nextStore →
+        Trace middle nextDatabase nextStore events after finalDatabase finalStore →
+        Trace before database store (event ∷ events) after finalDatabase finalStore
 
-    -- The underlying transport theorem applies to every admitted exchange;
-    -- a fabricated successful tool response cannot satisfy Bound.Runs.
-    exchangeTransport : ∀ program before events after result → Bound.Runs program before events after result →
+    lossPreservesSession : ∀ {before database store after final finalStore} →
+      Step before database store databaseLost after final finalStore →
+      after ≡ before × final ≡ Composition.disconnected × finalStore ≡ store
+    lossPreservesSession (lost openState) = refl , refl , refl
+
+    -- A connection restored for an admitted exchange resumes the original
+    -- transport loop, including its ordinary handling of held input.
+    restoredExchange : ∀ {held before middle identityValue name args applicationEvents applicationResult completed reply} →
+      C.H.Handled identityValue name args before applicationEvents applicationResult middle →
+      Bound.Completed applicationResult completed reply →
+      Σ (List Bound.Event) (λ events →
+        Step (R.executing held (Exchange.dispatch identityValue (Envelope.callTool name args)))
+          Composition.disconnected before
+          (exchange (Bound.tool identityValue name args applicationEvents reply ∷ events) Exchange.nextLine)
+          (R.finish held Exchange.nextLine) completed middle)
+    restoredExchange handled completed with Bound.restoredRequestRuns handled completed
+    ... | events , ran = events , exchanged ran
+
+    exchangeTransport : ∀ {database program before events final after result} →
+      Bound.Runs database program before events final after result →
       Exchange.Runs program (map Bound.outer events) result
     exchangeTransport = Bound.transportPreserved

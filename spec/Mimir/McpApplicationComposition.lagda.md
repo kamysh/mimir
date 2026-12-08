@@ -20,11 +20,13 @@ this boundary.
 -- requires the actual typed operation trace at every such boundary.
 module Mimir.McpApplicationComposition where
 
+open import Data.Bool using (false; true)
 open import Data.List using (List; []; _∷_; _++_; map)
 open import Data.String using (toList)
-open import Data.Product using (Σ; _×_; _,_)
+open import Data.Product using (Σ; _×_; _,_; proj₁)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Data.Unit using (tt)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)
 open import Mimir.Text using (Text)
 import Mimir.McpExchange as Exchange
 import Mimir.McpEnvelope as Envelope
@@ -43,6 +45,15 @@ import Mimir.FaultWire as FaultWire
 
 data External : Exchange.Effect → Set where
   deliver : ∀ response → External (Exchange.deliver response)
+
+data Database : Set where
+  disconnected connected : Database
+
+-- Admission is checked for each tool request. A successful connection
+-- attempt supplies admission when there is no usable existing connection.
+data Admission : Database → Set where
+  reuse : Admission connected
+  restore : Admission disconnected
 
 module Compose (environment : Application.Environment) (format : Encoding.Formatting)
   (conversion : Conversion.Contract) where
@@ -151,36 +162,137 @@ recovery from ordinary completion.
 The execution relation follows the exchange one event at a time. A transport
 delivery keeps the store unchanged. A tool call uses the store before and after
 the application handler, carries the typed operation trace, and continues the
-exchange from the resulting store. transportPreserved recovers the ordinary
-exchange trace by forgetting the extra application evidence.
+exchange from the resulting store. The MCP transport can start while the
+database is unavailable. An admitted tool call may open a database connection,
+and a failed or timed-out attempt returns a refusal without running the tool.
+Once an operation starts, losing its reply does not establish whether the
+operation changed the store. The server reports the uncertainty and consumes
+the request without replaying it. Initialization and tool discovery use the
+transport alone. `transportPreserved` recovers the ordinary exchange trace by
+forgetting the database and application evidence.
 
 ```agda
+    noConnection : Text → Text ⊎ JSON.Value
+    noConnection reason = inj₂ (decisionRequest reason
+      (toList "Resubmit the request after the database is available. The tool did not run."))
+
+    uncertainOutcome : Text → Text ⊎ JSON.Value
+    uncertainOutcome reason = inj₂ (decisionRequest reason
+      (toList "The tool may have changed stored data. Verify its outcome before resubmitting."))
+
+    data Completed : H.Result → Database → Text ⊎ JSON.Value → Set where
+      reported : ∀ {result database reply} → Materialized result reply → Completed result database reply
+      replyLost : ∀ {result} reason → Completed result disconnected (uncertainOutcome reason)
+
     data Event : Set where
       external : (effect : Exchange.Effect) → External effect → Exchange.Reply effect → Event
       tool : Envelope.Identity → Envelope.Text → JSON.Value → List A.Event → Text ⊎ JSON.Value → Event
+      unavailable : Envelope.Identity → Envelope.Text → JSON.Value → Text → Event
 
     outer : Event → Exchange.Event
     outer (external effect permitted reply) = effect , reply
     outer (tool identityValue name args events reply) = Exchange.handleTool identityValue name args , reply
+    outer (unavailable identityValue name args reason) = Exchange.handleTool identityValue name args , noConnection reason
 
-    data Runs : Exchange.Script Exchange.Outcome → Store.World → List Event → Store.World → Exchange.Outcome → Set where
-      returned : ∀ result store → Runs (Exchange.done result) store [] store result
-      external : ∀ effect permitted continuation reply before events after result →
-        Runs (continuation reply) before events after result →
-        Runs (Exchange.ask effect continuation) before (external effect permitted reply ∷ events) after result
-      tool : ∀ identityValue name args continuation before applicationEvents applicationResult middle reply events after result →
+    data Runs : Database → Exchange.Script Exchange.Outcome → Store.World → List Event →
+      Database → Store.World → Exchange.Outcome → Set where
+      returned : ∀ {database result store} → Runs database (Exchange.done result) store [] database store result
+      external : ∀ {database effect continuation before events final after result} permitted reply →
+        Runs database (continuation reply) before events final after result →
+        Runs database (Exchange.ask effect continuation) before (external effect permitted reply ∷ events) final after result
+      tool : ∀ {database identityValue name args continuation before applicationEvents
+                applicationResult completed middle reply events final after result} →
+        Admission database →
         H.Handled identityValue name args before applicationEvents applicationResult middle →
-        Materialized applicationResult reply → Runs (continuation reply) middle events after result →
-        Runs (Exchange.ask (Exchange.handleTool identityValue name args) continuation) before
-          (tool identityValue name args applicationEvents reply ∷ events) after result
+        Completed applicationResult completed reply → Runs completed (continuation reply) middle events final after result →
+        Runs database (Exchange.ask (Exchange.handleTool identityValue name args) continuation) before
+          (tool identityValue name args applicationEvents reply ∷ events) final after result
+      unavailable : ∀ {identityValue name args continuation before events final after result} reason →
+        Runs disconnected (continuation (noConnection reason)) before events final after result →
+        Runs disconnected (Exchange.ask (Exchange.handleTool identityValue name args) continuation) before
+          (unavailable identityValue name args reason ∷ events) final after result
 
-    transportPreserved : ∀ program before events after result → Runs program before events after result →
+    transportPreserved : ∀ {database program before events final after result} →
+      Runs database program before events final after result →
       Exchange.Runs program (map outer events) result
-    transportPreserved program before events after result (returned result₁ store) = Exchange.returned result
-    transportPreserved program before events after result (external effect permitted continuation reply .before events₁ .after result₁ proof) =
-      Exchange.replied effect continuation reply (transportPreserved (continuation reply) before events₁ after result proof)
-    transportPreserved program before events after result (tool identityValue name args continuation .before applicationEvents applicationResult middle reply events₁ .after result₁ handled materialized proof) =
-      Exchange.replied (Exchange.handleTool identityValue name args) continuation reply (transportPreserved (continuation reply) middle events₁ after result proof)
+    transportPreserved returned = Exchange.returned _
+    transportPreserved (external permitted reply proof) = Exchange.replied _ _ reply (transportPreserved proof)
+    transportPreserved (tool admission handled completed proof) = Exchange.replied _ _ _ (transportPreserved proof)
+    transportPreserved (unavailable reason proof) = Exchange.replied _ _ (noConnection reason) (transportPreserved proof)
+
+    Invocation : Set
+    Invocation = Envelope.Identity × Envelope.Text × JSON.Value
+
+    dispatches : List Event → List Invocation
+    dispatches [] = []
+    dispatches (external _ _ _ ∷ events) = dispatches events
+    dispatches (tool identityValue name args _ _ ∷ events) = (identityValue , name , args) ∷ dispatches events
+    dispatches (unavailable _ _ _ _ ∷ events) = dispatches events
+
+    responsePreserves : ∀ {database before events final after result} (identityValue : Envelope.Identity) response →
+      Runs database (Exchange.respond identityValue response) before events final after result →
+      dispatches events ≡ [] × final ≡ database × after ≡ before × result ≡ Exchange.nextLine
+    responsePreserves (Envelope.identity false _) response returned = refl , refl , refl , refl
+    responsePreserves (Envelope.identity true _) response (external (deliver .response) tt returned) =
+      refl , refl , refl , refl
+
+    afterToolPreserves : ∀ {database before events final after result} (identityValue : Envelope.Identity) reply →
+      Runs database (Exchange.afterTool identityValue reply) before events final after result →
+      dispatches events ≡ [] × final ≡ database × after ≡ before × result ≡ Exchange.nextLine
+    afterToolPreserves identityValue (inj₁ message) proof = responsePreserves identityValue _ proof
+    afterToolPreserves identityValue (inj₂ payload) proof = responsePreserves identityValue _ proof
+
+    failedAdmissionPreserves : ∀ {before events final after result identityValue name args} reason →
+      Runs disconnected (Exchange.dispatch identityValue (Envelope.callTool name args)) before
+        (unavailable identityValue name args reason ∷ events) final after result →
+      dispatches events ≡ [] × final ≡ disconnected × after ≡ before × result ≡ Exchange.nextLine
+    failedAdmissionPreserves {identityValue = identityValue} reason (unavailable .reason reply) =
+      afterToolPreserves identityValue (noConnection reason) reply
+
+    toolDispatchesAtMostOnce : ∀ {database before events final after result identityValue name args} →
+      Runs database (Exchange.dispatch identityValue (Envelope.callTool name args)) before events final after result →
+      (dispatches events ≡ []) ⊎ (dispatches events ≡ ((identityValue , name , args) ∷ []))
+    toolDispatchesAtMostOnce {identityValue = identityValue} {name} {args}
+      (tool {reply = reply} admission handled completed response) =
+      inj₂ (cong ((identityValue , name , args) ∷_) (proj₁ (afterToolPreserves identityValue reply response)))
+    toolDispatchesAtMostOnce {identityValue = identityValue} (unavailable reason response) =
+      inj₁ (proj₁ (afterToolPreserves identityValue (noConnection reason) response))
+
+    respondRun : ∀ (identityValue : Envelope.Identity) response database store →
+      Σ (List Event) (λ events → Runs database (Exchange.respond identityValue response)
+        store events database store Exchange.nextLine)
+    respondRun (Envelope.identity false _) response database store = [] , returned
+    respondRun (Envelope.identity true _) response database store =
+      (external (Exchange.deliver response) (deliver response) tt ∷ []) ,
+      external (deliver response) tt returned
+
+    initializeWithoutDatabase : ∀ identityValue store → Σ (List Event) (λ events →
+      Runs disconnected (Exchange.dispatch identityValue Envelope.initialize)
+        store events disconnected store Exchange.nextLine)
+    initializeWithoutDatabase identityValue store = respondRun identityValue _ disconnected store
+
+    listToolsWithoutDatabase : ∀ identityValue store → Σ (List Event) (λ events →
+      Runs disconnected (Exchange.dispatch identityValue Envelope.listTools)
+        store events disconnected store Exchange.nextLine)
+    listToolsWithoutDatabase identityValue store = respondRun identityValue _ disconnected store
+
+    afterToolRun : ∀ identityValue reply database store →
+      Σ (List Event) (λ events → Runs database (Exchange.afterTool identityValue reply)
+        store events database store Exchange.nextLine)
+    afterToolRun identityValue (inj₁ message) database store = respondRun identityValue _ database store
+    afterToolRun identityValue (inj₂ payload) database store = respondRun identityValue _ database store
+
+    -- Given restored admission and a handler execution, a fresh exchange can
+    -- finish on the same transport. Its outcome may be another refusal.
+    restoredRequestRuns : ∀ {before middle identityValue name args applicationEvents applicationResult completed reply} →
+      H.Handled identityValue name args before applicationEvents applicationResult middle →
+      Completed applicationResult completed reply →
+      Σ (List Event) (λ events →
+        Runs disconnected (Exchange.dispatch identityValue (Envelope.callTool name args)) before
+          (tool identityValue name args applicationEvents reply ∷ events) completed middle Exchange.nextLine)
+    restoredRequestRuns {identityValue = identityValue} {completed = database} {reply = reply} handled completed
+      with afterToolRun identityValue reply database _
+    ... | events , response = events , tool restore handled completed response
 ```
 
 ## Where Rust implements the boundary
