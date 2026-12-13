@@ -194,6 +194,10 @@ fn check_migrations(
 
 pub fn check() -> Result<()> {
     let root = root();
+    check_agent_interaction(
+        &read(&root, "spec/Mimir/AgentInteraction.lagda.md")?,
+        &read(&root, "crates/cli/src/judge/interaction.rs")?,
+    )?;
     let coverage: Value =
         serde_json::from_str(&read(&root, "docs/FORMAL-BEHAVIOR-COVERAGE.json")?)?;
     let inventory: Value = serde_json::from_str(&read(&root, "docs/FORMAL-INVENTORY.json")?)?;
@@ -379,10 +383,87 @@ pub fn check() -> Result<()> {
     Ok(())
 }
 
+/// Fail CI when a transport's vocabulary, fields or prompt instruction diverges
+/// from the closed Agda contract. The Rust macro derives schema and decoding
+/// from this very declaration; Agda proves its encoder and dispatcher laws.
+fn check_agent_interaction(spec: &str, implementation: &str) -> Result<()> {
+    let wire = Regex::new(r#"(?m)^wireName (\w+) = toList "([^"]+)"$"#)?;
+    let slots = Regex::new(r#"slot "([^"]+)" (\w+)"#)?;
+    let declaration =
+        Regex::new(r#"(?s)(\w+)\s*=>\s*"([^"]+)",\s*("(?:\\.|[^"\\])*")\s*\{([^}]+)\};"#)?;
+    let field = Regex::new(r"(\w+)\s*:\s*(String|Audience)")?;
+    let mut expected = BTreeMap::new();
+    for entry in wire.captures_iter(spec) {
+        let kind = &entry[1];
+        let layout = spec
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("layout {kind} = ")))
+            .with_context(|| format!("missing layout for {kind}"))?;
+        let instruction = spec
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("instruction {kind} = toList ")))
+            .with_context(|| format!("missing instruction for {kind}"))?;
+        let fields = slots
+            .captures_iter(layout)
+            .map(|slot| {
+                let ty = match &slot[2] {
+                    "text" => "String",
+                    "audience" => "Audience",
+                    other => other,
+                };
+                (slot[1].to_owned(), ty.to_owned())
+            })
+            .collect::<Vec<_>>();
+        expected.insert(
+            entry[2].to_owned(),
+            (fields, serde_json::from_str::<String>(instruction)?),
+        );
+    }
+    ensure!(
+        !expected.is_empty(),
+        "missing Agda interaction capabilities"
+    );
+    let mut actual = BTreeMap::new();
+    for entry in declaration.captures_iter(implementation) {
+        let fields = field
+            .captures_iter(&entry[4])
+            .map(|item| (item[1].to_owned(), item[2].to_owned()))
+            .collect::<Vec<_>>();
+        ensure!(
+            actual
+                .insert(
+                    entry[2].to_owned(),
+                    (fields, serde_json::from_str::<String>(&entry[3])?)
+                )
+                .is_none(),
+            "duplicate interaction kind"
+        );
+    }
+    ensure!(actual == expected, "Agent interaction fields or instructions differ from the Agda contract. Update both and verify the affected proofs.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{check_migrations, markdown_agda, module_name};
+    use super::{check_agent_interaction, check_migrations, markdown_agda, module_name};
     use std::path::Path;
+
+    #[test]
+    fn interaction_correspondence_rejects_a_missing_capability_or_changed_field() {
+        let spec = include_str!("../../../spec/Mimir/AgentInteraction.lagda.md");
+        let implementation = include_str!("../../../crates/cli/src/judge/interaction.rs");
+        check_agent_interaction(spec, implementation).unwrap();
+        assert!(check_agent_interaction(
+            spec,
+            &implementation.replace("recipient: Audience", "recipient: String")
+        )
+        .is_err());
+        assert!(check_agent_interaction(
+            spec,
+            &implementation.replace("=> \"question\"", "=> \"another_question\"")
+        )
+        .is_err());
+    }
 
     #[test]
     fn literate_modules_use_agda_names_and_scan_agda_fences() {

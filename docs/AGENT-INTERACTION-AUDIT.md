@@ -1,0 +1,127 @@
+# Agent interaction and recovery audit
+
+The judge must be able to say what prevents progress and obtain the information
+needed to continue. It must not turn missing tool calls into a claim that a
+review is finished. Completion belongs to the application and requires a
+database receipt.
+
+This audit follows requests through the public entry points, decoding, model
+instructions, adapters, dispatcher, database publication, cleanup, repair and
+notification. The source inventory covers the Rust application, verification
+tools, Bash launchers and workflow definitions. The numerical algorithms and
+third-party libraries are not re-proved here. Structural coverage is not a
+proof that Rust implements every Agda statement.
+
+## Findings addressed by the interaction change
+
+| Gap | Consequence | Enforcement and verification |
+| --- | --- | --- |
+| A harness could return only tool calls, while instructions required questions and explanations. | A judge lacking a supporting passage could not express the required question. | One Rust declaration defines message fields, schemas and instructions. The coverage checker compares it with the Agda declaration. |
+| An empty call list or provider end-of-turn flag meant “done.” | An unfinished investigation entered missing-submission recovery without an explanation. | There is no `Done` action. Completion is an explicit message with an explanation and database readback. Empty and malformed responses return correction guidance. |
+| Native API text was ignored. | An explanation or question could disappear before dispatch. | Text is decoded against the same message contract as native function arguments. Unstructured prose receives correction guidance; its intent is never guessed. |
+| Message kinds had no exhaustive application handlers. | Adding a way to speak did not require adding a continuation. | Closed Agda and Rust message types require handlers for every constructor. Adapter restart and pending-message inspection are required methods. |
+| A saved review stopped dispatch before remaining messages. | Later explanations or questions in the same response could be discarded. | Pending messages are delivered before ending the interaction. A question remains actionable even when the review was already saved. Answering that question does not submit another review. |
+| A fresh attempt could reuse a conversation for the same experience UUID. | Cleanup did not ensure a restart from the original source. | Every selected attempt explicitly resets its adapter. User answers are fresh source information; old tool queues are discarded. |
+| History was shortened at 64 KiB per entry and 256 KiB overall. | Evidence and previous answers could vanish without a user decision. | Replay keeps complete entries and complete history. No replacement work or result cap is introduced. Provider capacity errors retain their normal recovery path. |
+| JSON objects were decoded into maps before repeated fields were checked. | Conflicting message kinds or recipients could be silently overwritten. | The existing MCP duplicate-field decoder is shared with both judge transports and tool-argument decoding. |
+| A background question had no answer path. | The operator was asked to construct a review instead of answer the actual question. | The existing repair command displays the question and context, saves the answer in PostgreSQL and restarts from the stored source. A changed question rejects a stale answer. Existing database notifications wake the watcher. |
+| Several questions shared one notification identity. | A later question could be suppressed as a repeated alert. | PostgreSQL assigns each question's UUID. Repeated delivery of that question reuses it; a new question gets its own alert. Saving an answer clears that question's outstanding mail without claiming review completion. |
+
+The question record contains the request and user-provided information. It
+contains no saved program counter, partial tool queue or execution checkpoint.
+An unanswered attempt is cleaned up. Other eligible reviews continue.
+
+## Boundaries checked
+
+| Area | Files and checks |
+| --- | --- |
+| MCP admission and dispatch | `crates/mcp/src/main.rs`, `learning.rs`; closed operation catalogue, repeated fields, required and unknown fields, typed correction replies, database recovery replies. |
+| Shared request decoding | `crates/core/src/json_input.rs`; nested repeated fields are rejected before map construction. |
+| Judge instructions and transports | `judge/interaction.rs`, `review-guidance.txt`, `harness.rs`, `api.rs`; questions, explanations, obstacles, completion claims, complete message order, provider metadata and tool-result pairing. |
+| Judge orchestration | `judge/runner.rs`, `recovery.rs`, `watcher.rs`, `config_events.rs`, `mcp.rs`; source pinning, correction feedback, final readback, fresh attempts, owned children and work notifications. |
+| Operator interaction | `judge/repair.rs`, `cases.rs`, `notification.rs`, `diagnose.rs`, `state.rs`, `transcript.rs`; immediate actionable questions, durable answers, changed source or question, restart, delivery ownership and failed-review transcripts. |
+| Business publication | `core/src/lib.rs`, `learning.rs`, `store.rs`, `store/learning.rs`; supported belief and review publication, document replacement, deletion and transaction boundaries. |
+| External work | `core/src/embed.rs`, `judge/process.rs`; cancellation ownership, external model constraints, complete input and diagnostic handling. |
+| Mail | `notifications/src`; configured delivery policy, independent worker, durable outbox and retry status. Its approved configuration parameters are preserved. |
+| Verification and releases | `scripts/test-isolated.sh`, `scripts/lib/isolated-environment.sh`, `tests/support`, adapter/database fixtures, `tools/qa`, release workflows; isolation, ownership, output retention and contract coverage. |
+
+## Remaining findings
+
+These are findings, not claims that the whole application is verified.
+No additional GitHub issues are created by this audit.
+
+### Error text is still shortened
+
+`judge/process.rs` keeps only 65,536 characters of failed subprocess output
+and displays only 4,000 characters of each stream. A provider's recovery
+message after either cutoff can be lost. The complete failed-review transcript
+cannot recover information already removed at this boundary.
+
+The repair should keep the failed response once and derive a readable summary
+from its meaning. Ordinary logs should contain important facts, rather than
+copies of complete conversation histories. This needs a focused change to
+capture, classification and failed-transcript publication together.
+
+### Hardcoded connection and shutdown times remain
+
+`crates/mcp/src/main.rs` sets a five-second database connection deadline and a
+five-second disconnect-drain deadline. `judge/watcher.rs` uses a five-second
+database reconnect interval. These are distinct from provider-declared reset
+times and configured mail delivery parameters.
+
+A slow healthy database can exceed the connection deadline. Removing it also
+requires an owned way to interrupt a connection attempt when its caller
+disconnects. Disconnect cleanup needs a decision about work already committing.
+The reconnect interval controls how recovery is detected without a live
+database subscription. This stage does not approve these constants or silently
+choose replacement values.
+
+### Public creation helpers have a weaker publication contract
+
+`MimirService::add_belief`, `add_belief_in_project` and
+`add_independent_belief` reach `insert_and_embed_belief`. It commits the belief
+before embedding and can add source links from similarity, using a fixed
+candidate count of 20 and a similarity threshold of 0.80.
+
+The current MCP insertion and review paths use supported publication instead.
+The current CLI does not call these weaker creation helpers; repository
+callers are tests and the evaluator. This is a public Rust API inconsistency,
+not evidence of a current CLI insertion failure. Its contract should be
+aligned with supported publication or the unused public surface retired in a
+separate agreed change.
+
+### The isolated runner retains compiler artifacts
+
+`scripts/test-isolated.sh` removes its owned database container but retains
+its private Cargo target directory. Repeated runs can therefore consume large
+amounts of disk. Reusing a cache by copying it still creates another retained
+directory. The runner needs automatic cleanup of owned compiler artifacts,
+with compact command logs and exit statuses retained separately.
+
+## Proof and verification limits
+
+Verification of this change includes the composed judge protocol in Agda with
+no warnings, open goals or constraints; Rust warnings-as-errors checks; the
+judge unit tests; the four process/database recovery tests; all five
+database-dependent judge checks; and the maintained Claude, Codex and command
+adapter fixtures. The shared decoder, MCP admission and correspondence checker
+also have focused passing checks.
+
+The process/database checks verify both answering before publication and
+retaining a question after publication. The latter is answered without writing
+another review. Failed test attempts exposed a fixture configuration mistake
+and a missing SQL parameter cast; both were corrected before the passing run.
+Owned database containers and copied build artifacts were removed. Complete
+command output and exit statuses were retained. No live model account or
+production database was used.
+
+Agda checks the conversation and cleanup contracts. The correspondence checker
+checks the shared vocabulary, fields and instructions. Rust tests exercise the
+adapters and dispatcher, including real processes and an isolated PostgreSQL.
+No generated Haskell or numerical reference implementation is involved.
+
+These checks cannot establish that an external model will cooperate, that a
+natural-language claim is true, or that an unavailable provider will recover.
+They require explicit representation, correction, recovery ownership and
+completion evidence at the application boundary. Live provider accounts,
+installation and service activation are separate verification stages.

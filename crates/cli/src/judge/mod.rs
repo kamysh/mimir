@@ -6,6 +6,7 @@ mod diagnose;
 mod digest;
 mod evidence;
 mod harness;
+mod interaction;
 mod mcp;
 mod notification;
 mod process;

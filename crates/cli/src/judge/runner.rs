@@ -18,11 +18,34 @@ use std::future::Future;
 use std::pin::Pin;
 use uuid::Uuid;
 
-#[cfg_attr(not(test), allow(dead_code))] // Step 6/7 adapters will construct actions.
 pub enum Action {
-    Tool { name: String, arguments: Value },
-    RejectedTool { name: String, source: SourceFailure },
-    Done,
+    Tool {
+        name: String,
+        arguments: Value,
+    },
+    RejectedTool {
+        name: String,
+        source: SourceFailure,
+    },
+    CompletionClaim {
+        explanation: String,
+    },
+    Question {
+        recipient: super::interaction::Audience,
+        question: String,
+        context: String,
+    },
+    Explanation {
+        reasoning: String,
+    },
+    Obstacle {
+        recipient: super::interaction::Audience,
+        reason: String,
+        requested_remedy: String,
+    },
+    RejectedMessage {
+        source: SourceFailure,
+    },
 }
 
 #[derive(Debug)]
@@ -46,6 +69,9 @@ macro_rules! input_ensure {
 
 /// Backends request operations; only the host owns the MCP client and scope.
 pub trait Backend {
+    /// Begin from the pinned source, never from an interrupted conversation.
+    fn restart(&mut self);
+    fn has_pending(&self) -> bool;
     fn next<'a>(
         &'a mut self,
         selected: &'a ExperienceState,
@@ -54,9 +80,13 @@ pub trait Backend {
     ) -> Pin<Box<dyn Future<Output = Result<Action>> + Send + 'a>>;
 }
 
-/// No live provider adapter exists in Step 5. Tests inject a deterministic backend.
+/// Missing adapters enter the normal backend recovery path.
 pub struct UnavailableBackend;
 impl Backend for UnavailableBackend {
+    fn restart(&mut self) {}
+    fn has_pending(&self) -> bool {
+        false
+    }
     fn next<'a>(
         &'a mut self,
         _selected: &'a ExperienceState,
@@ -565,7 +595,20 @@ async fn run_inner<B: Backend>(
             .await
             .context(cases::Access)?
         {
-            if still_deferred(&held, revision, reviewed) {
+            if still_deferred(&held, revision, reviewed)
+                || (revision == held.revision
+                    && held
+                        .repair
+                        .as_ref()
+                        .is_some_and(|case| case.dialogue.is_some()))
+            {
+                if held.repair.as_ref().is_some_and(|case| {
+                    case.remedy == Remedy::AnswerQuestion
+                        && case.dialogue.is_none()
+                        && !case.answers.is_empty()
+                }) {
+                    continue;
+                }
                 if cases::handler_restored(db, &held).await.unwrap_or(false) {
                     continue;
                 }
@@ -758,13 +801,19 @@ async fn run_inner<B: Backend>(
     }
     let mut any_failed = false;
     for selected in &batch {
+        backend.restart();
         let mut failed = false;
         let mut obstacle = None;
         let turn = scheduled.clone().unwrap_or_else(|| Entry::first(selected));
         let attempt = attempts
             .entry(selected.experience.id)
             .or_insert_with(|| super::transcript::Attempt::new(selected));
-        let mut last: Option<Value> = None;
+        let previous_answers = match db.as_ref() {
+            Some(db) => cases::answers(db, selected.experience.id, selected.revision).await?,
+            None => Vec::new(),
+        };
+        let mut last = (!previous_answers.is_empty())
+            .then(|| json!({"kind":"answers", "answers":previous_answers}));
         let mut candidate_rejections = 0;
         let mut candidate_rejection_detail = None;
         let mut last_rejection: Option<(String, String, Option<SourceFailure>)> = None;
@@ -786,6 +835,11 @@ async fn run_inner<B: Backend>(
             };
             let action = match next_action {
                 Ok(action) => action,
+                Err(error) if error.is::<SourceFailure>() => Action::RejectedMessage {
+                    source: error
+                        .downcast::<SourceFailure>()
+                        .expect("classified source failure"),
+                },
                 Err(error) => {
                     let source = error.downcast_ref::<SourceFailure>();
                     attempt.event("model_error", None, json!({
@@ -830,14 +884,20 @@ async fn run_inner<B: Backend>(
             };
             let tool_name = match &action {
                 Action::Tool { name, .. } | Action::RejectedTool { name, .. } => Some(name.clone()),
-                Action::Done => None,
+                _ => None,
             };
             match action {
-                Action::Done => {
-                    attempt.event("model_done", None, Value::Null);
+                Action::CompletionClaim { explanation } => {
+                    attempt.event("completion_claim", None, json!({"explanation":explanation}));
                     match observe(&mut client, selected).await {
                         Ok("confirmed" | "corrected") => {
                             confirmed_review = true;
+                            if backend.has_pending() {
+                                last = Some(
+                                    json!({"status":"confirmed", "guidance":"The review is confirmed. Remaining messages will be delivered."}),
+                                );
+                                continue;
+                            }
                         }
                         Ok("pending") if !submission_requested => {
                             submission_requested = true;
@@ -848,7 +908,7 @@ async fn run_inner<B: Backend>(
                                 "experience_revision":selected.revision,
                                 "expected_review_revision":selected.review_revision,
                                 "previous_rejection":last_rejection.as_ref().map(|(_, detail, _)| detail),
-                                "guidance":"Submit review_experience for the selected experience and revisions. Correct the rejected fields before submitting."
+                                "guidance":"Submit review_experience for the selected experience and revisions. Correct rejected fields, or send a question or obstacle with the information needed to continue."
                             }));
                             continue;
                         }
@@ -884,6 +944,79 @@ async fn run_inner<B: Backend>(
                     if !needs_repair || corrected_draft.is_none() {
                         break;
                     }
+                }
+                Action::Question {
+                    recipient,
+                    question,
+                    context,
+                } => {
+                    let message = super::interaction::Message::Question {
+                        recipient,
+                        question,
+                        context,
+                    };
+                    attempt.event("question", None, serde_json::to_value(&message)?);
+                    let mut case = RepairCase::new(Remedy::AnswerQuestion,
+                        "The judge needs an answer before it can finish this review.",
+                        "Answer the question using the repair command. Mimir will restart from the stored source with your answer.".into());
+                    case.dialogue = Some(message);
+                    case.answers = previous_answers.clone();
+                    obstacle = Some(Obstacle::Decision(case));
+                    break;
+                }
+                Action::Obstacle {
+                    recipient,
+                    reason,
+                    requested_remedy,
+                } => {
+                    let message = super::interaction::Message::Obstacle {
+                        recipient,
+                        reason,
+                        requested_remedy,
+                    };
+                    attempt.event("obstacle", None, serde_json::to_value(&message)?);
+                    let mut case = RepairCase::new(Remedy::AnswerQuestion,
+                        "The judge needs information or a decision to resolve an obstacle.",
+                        "Read the reason and requested remedy using the repair command, then provide the information needed to restart.".into());
+                    case.dialogue = Some(message);
+                    case.answers = previous_answers.clone();
+                    obstacle = Some(Obstacle::Decision(case));
+                    break;
+                }
+                Action::Explanation { reasoning } => {
+                    attempt.event("explanation", None, json!({"reasoning":reasoning}));
+                    last = Some(
+                        json!({"kind":"explanation_received", "guidance":"Continue investigating, ask a question, or submit the review."}),
+                    );
+                    if confirmed_review && !backend.has_pending() {
+                        break;
+                    }
+                }
+                Action::RejectedMessage { source } => {
+                    attempt.event(
+                        "message_rejection",
+                        None,
+                        json!({"reason":source.detail, "input":source.excerpt}),
+                    );
+                    last = Some(
+                        json!({"error":"invalid_agent_message", "message":source.detail,
+                        "response_schema":super::interaction::schema(),
+                        "guidance":"Correct the message using this schema. Questions and obstacles have their own message kinds; an empty call list does not mean completion."}),
+                    );
+                    let rejected = (
+                        "agent message".to_owned(),
+                        source.detail.clone(),
+                        Some(source),
+                    );
+                    if last_rejection
+                        .as_ref()
+                        .is_some_and(|old| old.0 == rejected.0 && old.1 == rejected.1)
+                    {
+                        obstacle = Some(Obstacle::Model(format!("The judge repeated an invalid conversation message after receiving its schema and correction. {}", rejected.1), None));
+                        last_rejection = Some(rejected);
+                        break;
+                    }
+                    last_rejection = Some(rejected);
                 }
                 Action::RejectedTool { name, source } => {
                     if name == "review_experience" {
@@ -963,7 +1096,9 @@ async fn run_inner<B: Backend>(
                                         obstacle = Some(Obstacle::Tool(format!("{error:#}")));
                                     }
                                 }
-                                break;
+                                if !confirmed_review || !backend.has_pending() {
+                                    break;
+                                }
                             }
                         }
                         Err(error)
@@ -1113,6 +1248,34 @@ async fn run_inner<B: Backend>(
                 .block_reason
                 .get_or_insert_with(|| "review_requires_repair".into());
         }
+        if let Some(Obstacle::Decision(case)) = &obstacle {
+            if case.dialogue.is_some() {
+                // Deliver every queued question, even if an earlier call has
+                // committed the review. Cleanup precedes the durable dialogue.
+                client.stop().await;
+                retain_case(
+                    settings,
+                    state,
+                    db.as_ref(),
+                    report,
+                    &Entry::first(selected),
+                    case.clone(),
+                )
+                .await?;
+                if let Some(attempt) = attempts.get_mut(&selected.experience.id) {
+                    attempt.pending();
+                }
+                client = Client::start(
+                    &settings.judge.mcp_command,
+                    &settings.judge.mcp_args,
+                    &settings.path,
+                )
+                .await?;
+                report.block_reason = Some("review_needs_answer".into());
+                any_failed = true;
+                continue;
+            }
+        }
         if confirmed_review {
             attempts.remove(&selected.experience.id);
         }
@@ -1216,9 +1379,24 @@ async fn run_inner<B: Backend>(
     for selected in &batch {
         match observe(&mut client, selected).await {
             Ok(outcome @ ("confirmed" | "corrected")) => {
+                let awaiting_answer = outcome == "confirmed"
+                    && report.deferred_reviews.iter().any(|pin| {
+                        pin.id == selected.experience.id
+                            && pin.revision == selected.revision
+                            && pin
+                                .repair
+                                .as_ref()
+                                .is_some_and(|case| case.dialogue.is_some())
+                    });
                 attempts.remove(&selected.experience.id);
                 report.deferred_reviews.retain(|pin| {
-                    pin.id != selected.experience.id || pin.revision != selected.revision
+                    pin.id != selected.experience.id
+                        || pin.revision != selected.revision
+                        || (awaiting_answer
+                            && pin
+                                .repair
+                                .as_ref()
+                                .is_some_and(|case| case.dialogue.is_some()))
                 });
                 if outcome == "confirmed" {
                     report.confirmed += 1;
@@ -1320,15 +1498,20 @@ async fn retain_case(
     db: Option<&tokio_postgres::Client>,
     report: &mut Report,
     entry: &Entry,
-    case: RepairCase,
+    mut case: RepairCase,
 ) -> Result<()> {
     if let Some(db) = db {
+        if case.answers.is_empty() {
+            case.answers = cases::answers(db, entry.id, entry.revision).await?;
+        }
         let mut stored = case.clone();
         stored.transcript_pending = false;
-        if !cases::open(db, entry.id, entry.revision, &stored)
+        if let Some(saved) = cases::open(db, entry.id, entry.revision, &stored)
             .await
             .context(cases::Access)?
         {
+            case.question_id = saved.question_id;
+        } else {
             return Ok(());
         }
     }
@@ -1380,6 +1563,10 @@ mod tests {
         service: Arc<MimirService>,
     }
     impl Backend for Fake {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1392,7 +1579,9 @@ mod tests {
                     bail!("fake backend crashed after one review");
                 }
                 if self.calls > 1 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 match self.mode {
                     Mode::Review | Mode::Stale | Mode::Partial => Ok(Action::Tool {
@@ -1402,7 +1591,9 @@ mod tests {
                                 "experience_revision":selected.revision,"reviewer":"untrusted-model",
                                 "rationale":"deterministic review of test observation"}}),
                     }),
-                    Mode::FalseDone => Ok(Action::Done),
+                    Mode::FalseDone => Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    }),
                     Mode::Crash => bail!("fake backend crashed"),
                     Mode::Correct => {
                         let mut updated = selected.experience.clone();
@@ -1410,7 +1601,9 @@ mod tests {
                         self.service
                             .record_experience(&updated, selected.revision)
                             .await?;
-                        Ok(Action::Done)
+                        Ok(Action::CompletionClaim {
+                            explanation: String::new(),
+                        })
                     }
                 }
             })
@@ -1436,6 +1629,10 @@ mod tests {
     }
 
     impl Backend for MechanicalCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1463,7 +1660,9 @@ mod tests {
                     }
                 }
                 if self.calls > 1 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 Ok(Action::Tool {
                     name: "review_experience".into(),
@@ -1535,6 +1734,10 @@ mod tests {
     }
 
     impl Backend for ReferenceCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1602,6 +1805,10 @@ mod tests {
     }
 
     impl Backend for NoReview {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1611,7 +1818,9 @@ mod tests {
             Box::pin(async move {
                 self.calls += 1;
                 if self.calls >= 26 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 Ok(Action::Tool {
                     name: "get_experience".into(),
@@ -1622,6 +1831,10 @@ mod tests {
     }
 
     impl Backend for ToolCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1633,7 +1846,9 @@ mod tests {
                     let feedback = last.ok_or_else(|| anyhow!("missing submission instruction"))?;
                     ensure!(feedback["error"] == "review_not_saved");
                     self.calls += 1;
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 if self.calls > 0 {
                     let feedback = last.ok_or_else(|| anyhow!("missing tool feedback"))?;
@@ -1660,7 +1875,9 @@ mod tests {
                 }
                 self.calls += 1;
                 if matches!(self.case, RejectionCase::Exhausted) && self.calls == 26 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 if self.calls == 1 || matches!(self.case, RejectionCase::Exhausted) {
                     return Ok(match self.case {
@@ -2049,6 +2266,10 @@ mod tests {
     }
 
     impl Backend for GraphScopeCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -2095,7 +2316,11 @@ mod tests {
                             }),
                         )
                     }
-                    _ => return Ok(Action::Done),
+                    _ => {
+                        return Ok(Action::CompletionClaim {
+                            explanation: String::new(),
+                        })
+                    }
                 };
                 self.calls += 1;
                 Ok(Action::Tool {

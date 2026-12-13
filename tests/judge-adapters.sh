@@ -44,13 +44,13 @@ if [[ -f "$MIMIR_ADAPTER_FIXTURE_ROOT/failing-source" ]]; then
     if [[ $selected == "$(<"$MIMIR_ADAPTER_FIXTURE_ROOT/failing-source")" ]]; then exit 7; fi
 fi
 if jq -e '.history | length > 0' <<< "$payload" >/dev/null; then
-    reply='{"calls":[]}'
+    reply='{"message":{"kind":"completion_claim","explanation":"Finished."},"following_messages":[]}'
 else
     id="$(jq -er '.experience.experience.id' <<< "$payload")"
     revision="$(jq -er '.experience.revision' <<< "$payload")"
     review_revision="$(jq -er '.experience.review_revision' <<< "$payload")"
     call="$(jq -cn --arg id "$id" --argjson revision "$revision" --argjson review_revision "$review_revision" '{expected_review_revision:$review_revision,review:{experience_id:$id,experience_revision:$revision,reviewer:"untrusted-fixture",rationale:"fixture review of isolated observation"}}')"
-    reply="$(jq -cn --arg call "$call" '{calls:[{name:"review_experience",arguments_json:$call}]}')"
+    reply="$(jq -cn --arg call "$call" '{message:{kind:"call",name:"review_experience",arguments_json:$call},following_messages:[]}')"
 fi
 if [[ "$kind" == claude ]]; then
     jq -cn --argjson reply "$reply" '{is_error:false,structured_output:$reply}'

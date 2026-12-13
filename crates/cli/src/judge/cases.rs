@@ -40,20 +40,27 @@ pub(super) async fn open(
     id: Uuid,
     revision: i64,
     case: &RepairCase,
-) -> Result<bool> {
+) -> Result<Option<RepairCase>> {
     let row = client
         .query_opt(
             "WITH source AS (SELECT id, revision FROM mimir_experiences
-         WHERE id = $1 AND revision = $2 AND reviewed_revision < revision FOR SHARE)
+         WHERE id = $1 AND revision = $2 AND (reviewed_revision < revision OR $3::jsonb->>'remedy' = 'answer_question') FOR SHARE)
          INSERT INTO mimir_review_repair_cases (experience_id, source_revision, remedy)
-         SELECT id, revision, $3 FROM source
-         ON CONFLICT (experience_id, source_revision) DO UPDATE SET remedy=EXCLUDED.remedy
+         SELECT id, revision, CASE WHEN $3::jsonb ? 'dialogue'
+           THEN $3::jsonb || jsonb_build_object('question_id', gen_random_uuid()) ELSE $3::jsonb END FROM source
+         ON CONFLICT (experience_id, source_revision) DO UPDATE SET remedy=
+           CASE WHEN mimir_review_repair_cases.remedy->'dialogue'=EXCLUDED.remedy->'dialogue'
+             AND mimir_review_repair_cases.remedy ? 'question_id'
+           THEN EXCLUDED.remedy || jsonb_build_object('question_id', mimir_review_repair_cases.remedy->'question_id')
+           ELSE EXCLUDED.remedy END
          WHERE mimir_review_repair_cases.remedy IS DISTINCT FROM EXCLUDED.remedy
-         RETURNING experience_id",
+         RETURNING remedy",
             &[&id, &revision, &serde_json::to_value(case)?],
         )
         .await?;
-    Ok(row.is_some())
+    row.map(|row| serde_json::from_value(row.get(0)))
+        .transpose()
+        .map_err(Into::into)
 }
 
 pub(super) async fn lookup(
@@ -71,6 +78,53 @@ pub(super) async fn lookup(
         })
     })
     .transpose()
+}
+
+pub(super) async fn answers(
+    client: &Client,
+    id: Uuid,
+    revision: i64,
+) -> Result<Vec<serde_json::Value>> {
+    let row = client.query_opt("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=$2", &[&id, &revision]).await?;
+    row.map(|row| serde_json::from_value::<RepairCase>(row.get(0)).map(|case| case.answers))
+        .transpose()
+        .map(|answers| answers.unwrap_or_default())
+        .map_err(Into::into)
+}
+
+pub(super) struct SavedAnswer {
+    review: DeferredReview,
+}
+impl SavedAnswer {
+    pub fn review(&self) -> &DeferredReview {
+        &self.review
+    }
+}
+
+pub(super) async fn answer(
+    client: &Client,
+    held: &DeferredReview,
+    answer: String,
+) -> Result<SavedAnswer> {
+    let original = held
+        .repair
+        .as_ref()
+        .context("The question is no longer available")?;
+    let question = original
+        .dialogue
+        .as_ref()
+        .context("This question has already been answered")?;
+    let mut updated = original.clone();
+    updated
+        .answers
+        .push(serde_json::json!({"question":question,"answer":answer}));
+    updated.dialogue = None;
+    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND revision=$2)",
+        &[&held.id, &held.revision, &serde_json::to_value(&updated)?, &serde_json::to_value(original)?]).await?;
+    anyhow::ensure!(changed == 1, "The question changed while you were answering. Reopen the repair to read the current question.");
+    Ok(SavedAnswer {
+        review: held.clone(),
+    })
 }
 
 pub(super) async fn list(

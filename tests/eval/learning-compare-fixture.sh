@@ -29,11 +29,11 @@ printf '%s\n' "${args[@]}" | rg -q '^model_reasoning_effort="high"$'
 payload="$(cat)"
 if jq -e '.experience.experience.id' <<< "$payload" >/dev/null 2>&1; then
     if jq -e '.history | length > 0' <<< "$payload" >/dev/null; then
-        reply='{"calls":[]}'
+        reply='{"message":{"kind":"completion_claim","explanation":"Finished."},"following_messages":[]}'
     else
         call="$(jq -cn --argjson p "$payload" '{experience_id:$p.experience.experience.id,experience_revision:$p.experience.revision,reviewer:"fixture",rationale:"isolated fixture review"}')"
         # The review token lives outside the review object.
-        reply="$(jq -cn --argjson p "$payload" --arg call "$call" '{calls:[{name:"review_experience",arguments_json:({expected_review_revision:$p.experience.review_revision,review:($call|fromjson)}|tojson)}]}')"
+        reply="$(jq -cn --argjson p "$payload" --arg call "$call" '{message:{kind:"call",name:"review_experience",arguments_json:({expected_review_revision:$p.experience.review_revision,review:($call|fromjson)}|tojson)},following_messages:[]}')"
     fi
 else
     reply='{"related_action":"inspect loaded keyboard configuration","unrelated_action":"inspect disk usage and quota","used_belief_ids":[]}'

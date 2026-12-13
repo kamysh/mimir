@@ -177,7 +177,8 @@ branchSchema kind = object
    ("required" , V.array (map V.string (allowed kind))) ∷ [])
 
 messageSchema : V.Value
-messageSchema = object (("anyOf" , V.array (map branchSchema kinds)) ∷ [])
+messageSchema = object (("type" , V.string (toList "object")) ∷
+  ("anyOf" , V.array (map branchSchema kinds)) ∷ [])
 
 -- Preserve multi-call responses and message ordering. A response contains
 -- something to communicate; an empty batch cannot stand for completion.

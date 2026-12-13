@@ -382,16 +382,32 @@ prior `history`, `response_schema`, and `protocol`. It writes one JSON object to
 stdout matching this response shape:
 
 ```json
-{"calls":[{"name":"get_experience","arguments_json":"{\"id\":\"00000000-0000-0000-0000-000000000001\"}"}]}
+{"message":{"kind":"call","name":"get_experience","arguments_json":"{\"id\":\"00000000-0000-0000-0000-000000000001\"}"},"following_messages":[]}
 ```
 
-`calls` contains at most one request. `arguments_json` must be a JSON object
-encoded as a string. `{"calls":[]}` ends the turn. The host executes and checks
-requested tools, then includes the result in the next invocation's `history`.
-The executable must not call Mimir tools itself. The runner blocks malformed,
-oversized, failed, or timed-out replies and kills the subprocess group.
-Per-turn private temporary files are created under `/var/tmp/mimir` and removed
-afterward.
+`message` is the first message; `following_messages` contains any remaining
+messages in order, with no count limit. `arguments_json` is a JSON object
+encoded as a string. The host executes and checks requested tools, then returns
+their complete results in `history`. Native API providers have the same
+conversation capabilities through `mimir_interaction`.
+
+Other message kinds are `question` (`recipient`, `question`, `context`),
+`explanation` (`reasoning`), `obstacle` (`recipient`, `reason`,
+`requested_remedy`), and `completion_claim` (`explanation`). A recipient is
+`host` or `user`. Text is unrestricted. An explanation continues the review;
+only a checked database receipt establishes completion. Missing fields and
+malformed messages return correction guidance and the response schema.
+
+An unanswered question or obstacle opens a specific dialogue using the existing
+repair command and immediate notification. The command displays the question
+and context, asks for an answer, and stores it in the existing PostgreSQL repair
+record for that source revision. The failed attempt is discarded. A fresh
+attempt reads the original source and the user's answers. No partial execution
+is resumed, and other eligible reviews continue while an answer is awaited.
+
+The executable must not call Mimir tools itself. Complete conversation history
+is retained; Mimir applies no replay quota. Provider capacity failures use the
+normal recovery path. Owned per-turn temporary files are removed afterward.
 
 `tests/judge-adapters.sh` verifies the three adapters with local fake executables
 and an isolated database, including malformed output and descendant cleanup.

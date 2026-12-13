@@ -65,6 +65,7 @@ pub struct DeferredReview {
 #[serde(rename_all = "snake_case")]
 pub enum Remedy {
     EditReview,
+    AnswerQuestion,
     ChooseBackend,
     RestoreClient,
     RestoreRead,
@@ -79,6 +80,13 @@ pub struct RepairCase {
     pub diagnostic_id: Option<Uuid>,
     #[serde(default)]
     pub transcript_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<super::interaction::Message>,
+    /// User answers are source information, not saved execution checkpoints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<Uuid>,
 }
 
 impl RepairCase {
@@ -93,6 +101,9 @@ impl RepairCase {
             detail,
             diagnostic_id: None,
             transcript_pending: false,
+            dialogue: None,
+            answers: Vec::new(),
+            question_id: None,
         }
     }
 }

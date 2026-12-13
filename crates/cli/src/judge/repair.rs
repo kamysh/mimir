@@ -48,6 +48,35 @@ pub(super) async fn run(
     let mut retry = retry;
     if let Some(case) = held.as_ref().and_then(|h| h.repair.as_ref()) {
         println!("{}\n{}", case.explanation, case.detail);
+        if !retry && review.is_none() && case.remedy == Remedy::AnswerQuestion {
+            if let Some(message) = &case.dialogue {
+                match message {
+                    super::interaction::Message::Question {
+                        question, context, ..
+                    } => println!("Question: {question}\nContext: {context}"),
+                    super::interaction::Message::Obstacle {
+                        reason,
+                        requested_remedy,
+                        ..
+                    } => println!("Reason: {reason}\nRequested remedy: {requested_remedy}"),
+                    _ => bail!("This case has an invalid question. No answer was saved."),
+                }
+                let Some(answer) = prompt("Your answer (empty cancels) > ")?
+                    .filter(|text| !text.trim().is_empty())
+                else {
+                    println!("No answer saved. The question remains open.");
+                    return Ok(super::INCOMPLETE);
+                };
+                let db = cases::connect(&settings.core.database).await?;
+                let saved =
+                    cases::answer(&db, held.as_ref().expect("held question"), answer).await?;
+                if let Err(error) = notification::question_answered(&settings, &directory, &saved) {
+                    eprintln!("Your answer was saved, but the question's mail status could not be updated: {error:#}");
+                }
+                println!("Your answer is saved. Checking the stored review before starting a fresh attempt.");
+            }
+            retry = true;
+        }
         if !retry && review.is_none() && case.remedy != Remedy::EditReview {
             // Check for a racing save before offering a configuration or account change.
             let db = cases::connect(&settings.core.database).await?;
@@ -76,6 +105,7 @@ pub(super) async fn run(
                 Remedy::RestoreClient => println!("The configured review tool is {}. Edit [judge].mcp_command or restore that program, then verify it.", settings.judge.mcp_command),
                 Remedy::RestoreRead => println!("Restore the review tool's database access, then verify that it can read this source."),
                 Remedy::EditReview => unreachable!(),
+                Remedy::AnswerQuestion => unreachable!(),
             }
             match prompt("[e]dit settings, [v]erify the corrected service, [q]uit > ")?.as_deref() {
                 Some("e" | "edit") => {
