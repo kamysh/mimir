@@ -1,13 +1,14 @@
 {-# OPTIONS --safe #-}
 -- Request-loop composition: a complete exchange requires concrete application
 -- executions, and no held or fresh request is processed before the running
--- exchange's response is delivered. Transport EOF during an exchange
--- abandons it without a reply. Database loss preserves the open transport and
+-- exchange's response is delivered. Input EOF drains accepted exchanges;
+-- cancellation requires owned cleanup. Database loss preserves transport and
 -- any buffered input. Tool admission owns restoration on the next exchange.
 module Mimir.McpRuntimeComposition where
 
 open import Data.List using (List; []; _∷_; map)
 open import Data.Product using (Σ; _×_; _,_)
+open import Data.Unit using (tt)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text)
 import Mimir.ApplicationProtocol as Application
@@ -19,6 +20,7 @@ import Mimir.McpExchange as Exchange
 import Mimir.McpEnvelope as Envelope
 import Mimir.McpApplicationComposition as Composition
 import Mimir.ReadLine as Lines
+import Mimir.StructuredValue as JSON
 
 module Run (environment : Application.Environment) (format : Encoding.Formatting)
   (conversion : Conversion.Contract) where
@@ -34,13 +36,24 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
 
     data Open : R.State → Set where
       reading : Open R.reading
-      executing : ∀ held program → Open (R.executing held program)
+      executing : ∀ identity inputState held program → Open (R.executing identity inputState held program)
+
+    -- Control events cannot stand in for application execution or response
+    -- delivery. The cleanup event is the external resource-release receipt.
+    data Control : R.Event → Set where
+      inputEnded : Control R.ended
+      replyLost : Control R.lostReply
+      cancelled : ∀ identity → Control (R.cancel identity)
+      released : ∀ program → Control (R.released program tt)
+      buffered : ∀ input wholeLine → Control (R.read input wholeLine)
+      readFailed : ∀ message → Control (R.readError message)
 
     data Event : Set where
       read : ∀ input → Lines.Scanned.remainder (Lines.scan input) ≡ [] → Event
       readError : Text → Event
       databaseLost : Event
       exchange : List Bound.Event → Exchange.Outcome → Event
+      control : ∀ event → Control event → Event
 
     data Step : R.State → Composition.Database → Store.World → Event →
       R.State → Composition.Database → Store.World → Set where
@@ -51,9 +64,12 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
         Step R.reading database store (readError message) (R.exited (R.readFailure message)) database store
       lost : ∀ {state store} → Open state →
         Step state Composition.connected store databaseLost state Composition.disconnected store
-      exchanged : ∀ {held program database before events final after result} →
+      controlled : ∀ {before after database store event} (permitted : Control event) →
+        R.Step before event after →
+        Step before database store (control event permitted) after database store
+      exchanged : ∀ {identity inputState held program database before events final after result} →
         Bound.Runs database program before events final after result →
-        Step (R.executing held program) database before (exchange events result) (R.finish held result) final after
+        Step (R.executing identity inputState held program) database before (exchange events result) (R.finish inputState held result) final after
 
     data Trace : R.State → Composition.Database → Store.World → List Event →
       R.State → Composition.Database → Store.World → Set where
@@ -70,14 +86,14 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
 
     -- A connection restored for an admitted exchange resumes the original
     -- transport loop, including its ordinary handling of held input.
-    restoredExchange : ∀ {held before middle identityValue name args applicationEvents applicationResult completed reply} →
+    restoredExchange : ∀ {inputState held before middle identityValue name args applicationEvents applicationResult completed reply} →
       C.H.Handled identityValue name args before applicationEvents applicationResult middle →
       Bound.Completed applicationResult completed reply →
       Σ (List Bound.Event) (λ events →
-        Step (R.executing held (Exchange.dispatch identityValue (Envelope.callTool name args)))
+        Step (R.executing (Envelope.Identity.value identityValue) inputState held (Exchange.dispatch identityValue (Envelope.callTool name args)))
           Composition.disconnected before
           (exchange (Bound.tool identityValue name args applicationEvents reply ∷ events) Exchange.nextLine)
-          (R.finish held Exchange.nextLine) completed middle)
+          (R.finish inputState held Exchange.nextLine) completed middle)
     restoredExchange handled completed with Bound.restoredRequestRuns handled completed
     ... | events , ran = events , exchanged ran
 

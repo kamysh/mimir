@@ -104,24 +104,60 @@ publication test followed by semantic ranking passes in one fresh database;
 the earlier rollback and paging checks also passed. Both runs removed their
 owned containers and private binary copies, retaining logs and exit records.
 
+### MCP deadlines replaced by explicit lifetime and cleanup rules
+
+The five-second connection deadline and disconnect drain are removed. Input
+closure stops new admission and drains accepted requests in order. A matching
+MCP cancellation or a broken reply pipe stops the active request instead.
+Cancellation releases owned work before the next request or transport exit;
+it sends no response for the cancelled request. Completed transactions remain
+committed, while private uncommitted work rolls back.
+
+`McpRuntime.agda` now distinguishes input closure from reply loss, retains the
+whole queue and requires a matching cleanup event to leave a stopping state.
+Its general laws cover queue preservation, input closure, unrelated
+cancellation and mandatory cleanup. `McpRuntimeComposition.agda` carries these
+control events separately from certified business execution and response
+delivery. Neither module introduces elapsed-time failure transitions.
+
+Rust's connection owner tracks the driver tasks opened within MCP requests,
+including migration startup. Cancellation drops the active future and its
+owned embedding worker, sends PostgreSQL cancellation to owned connections,
+discards those connections and joins their stopped driver tasks. The opaque
+`ReleasedConnections` receipt can be constructed only by that cleanup path.
+Ordinary session closure also joins its connection tasks. No execution
+checkpoint or unfinished-operation database record is added.
+
+The transport keeps partial incoming frames across completed calls and ignores
+unrelated notifications without adding them to the request queue. Reply-pipe
+monitoring uses OS readiness events, including both error and write-closure
+events, rather than a timer or a writable-pipe busy loop.
+
+Verification covers a pending connection after 60 seconds of virtual time,
+ordered draining after slow work, partial frames, matching and unrelated
+cancellation, and healthy/broken reply pipes. Isolated PostgreSQL tests exercise
+the actual MCP binary during a migration-lock wait and verify rollback of
+private writes, preservation of whole commits and the next queued response.
+The cleanup receipt treats PostgreSQL rollback on connection release as an
+external database guarantee; it does not prove PostgreSQL or the OS kernel.
+
 ## Remaining findings
 
 These are findings, not claims that the whole application is verified.
 No additional GitHub issues are created by this audit.
 
-### Hardcoded connection and shutdown times remain
+### Hardcoded reconnection spacing remains
 
-`crates/mcp/src/main.rs` sets a five-second database connection deadline and a
-five-second disconnect-drain deadline. `judge/watcher.rs` uses a five-second
-database reconnect interval. These are distinct from provider-declared reset
-times and configured mail delivery parameters.
+`judge/watcher.rs` still uses a five-second database reconnect interval.
+This is distinct from provider-declared reset times and configured mail
+delivery parameters. It spaces new connection attempts after an outage;
+it does not expire a running operation.
 
-A slow healthy database can exceed the connection deadline. Removing it also
-requires an owned way to interrupt a connection attempt when its caller
-disconnects. Disconnect cleanup needs a decision about work already committing.
-The reconnect interval controls how recovery is detected without a live
-database subscription. This stage does not approve these constants or silently
-choose replacement values.
+Removing the wait alone would rapidly repeat failed connections. A disconnected
+subscriber cannot receive a database work notification. Automatic recovery
+therefore needs either explicitly user-configured retry spacing or an external
+recovery signal. That policy remains a separate user decision; this change
+does not approve the current constant or invent a replacement value.
 
 ## Proof and verification limits
 

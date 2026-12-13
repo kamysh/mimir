@@ -5241,6 +5241,7 @@
       "classification": "production-behavior",
       "behavioral_specification": [
         "spec/Mimir/ConnectionProtocol.agda",
+        "spec/Mimir/McpRuntime.agda",
         "spec/Mimir/MigrationRuntime.agda",
         "spec/Mimir/MigrationSchema.agda"
       ],
@@ -14250,6 +14251,25 @@
       "classification": "verification",
       "behavioral_specification": [],
       "purpose": "Actual CLI interrupt/terminate delivery while model work is active; checks only owned child cleanup."
+    },
+    {
+      "path": "crates/mcp/src/transport.rs",
+      "status": "behavioral-area-mapped-rust-correspondence-open",
+      "proof_boundary_category": "application_protocol",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/McpRuntime.agda",
+        "spec/Mimir/McpRuntimeComposition.agda"
+      ],
+      "specification_status": "behavior-defined-local-checks",
+      "definitions": []
+    },
+    {
+      "path": "crates/mcp/src/cancellation_test.rs",
+      "status": "verification",
+      "classification": "verification",
+      "behavioral_specification": [],
+      "purpose": "Controlled pending connection, actual MCP input closure and startup cancellation, and PostgreSQL rollback/commit cleanup checks in a disposable fixture."
     }
   ],
   "dependency_contracts": [
