@@ -1536,6 +1536,7 @@ mod tests {
         ));
     }
     use super::*;
+    use isolation::SeedLegacyBeliefs;
     use mimir_core::{
         config::Config,
         learning::{Experience, ObservationSource, Outcome},
@@ -2366,7 +2367,7 @@ mod tests {
             .unwrap()
             .experience;
         let global = service
-            .add_belief(
+            .seed_legacy_belief(
                 "global scope fixture",
                 0.6,
                 0.5,
@@ -2375,7 +2376,7 @@ mod tests {
             .await
             .unwrap();
         let owned = service
-            .add_belief_in_project(
+            .seed_legacy_belief_in_project(
                 "project scope fixture",
                 0.6,
                 0.5,

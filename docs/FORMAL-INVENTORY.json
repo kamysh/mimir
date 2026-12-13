@@ -7870,29 +7870,6 @@
           "mapping_boundary": "Source navigation and contract review, not a compiled Rust refinement theorem."
         },
         {
-          "kind": "const",
-          "name": "GROUND_THRESHOLD",
-          "line": 44,
-          "specification": [],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/ApplicationProtocol.agda",
-            "spec/Mimir/ApplicationStore.agda",
-            "spec/Mimir/ServiceConnection.agda",
-            "spec/Mimir/GraphMutationProtocol.agda",
-            "spec/Mimir/GraphReadProtocol.agda",
-            "spec/Mimir/GraphDeletion.agda",
-            "spec/Mimir/ProjectDeletion.lagda.md",
-            "spec/Mimir/InferenceProtocol.lagda.md",
-            "spec/Mimir/RetrievalProtocol.lagda.md",
-            "spec/Mimir/DocumentLoading.lagda.md",
-            "spec/Mimir/DocumentQuery.lagda.md",
-            "spec/Mimir/EvidenceRead.lagda.md",
-            "spec/Mimir/BeliefEmbedding.lagda.md"
-          ],
-          "mapping_boundary": "Source navigation and contract review, not a compiled Rust refinement theorem."
-        },
-        {
           "kind": "fn",
           "name": "strip_source_means",
           "line": 48,
@@ -8124,54 +8101,8 @@
         },
         {
           "kind": "fn",
-          "name": "insert_and_embed_belief",
-          "line": 177,
-          "specification": [],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/ApplicationProtocol.agda",
-            "spec/Mimir/ApplicationStore.agda",
-            "spec/Mimir/ServiceConnection.agda",
-            "spec/Mimir/GraphMutationProtocol.agda",
-            "spec/Mimir/GraphReadProtocol.agda",
-            "spec/Mimir/GraphDeletion.agda",
-            "spec/Mimir/ProjectDeletion.lagda.md",
-            "spec/Mimir/InferenceProtocol.lagda.md",
-            "spec/Mimir/RetrievalProtocol.lagda.md",
-            "spec/Mimir/DocumentLoading.lagda.md",
-            "spec/Mimir/DocumentQuery.lagda.md",
-            "spec/Mimir/EvidenceRead.lagda.md",
-            "spec/Mimir/BeliefEmbedding.lagda.md"
-          ],
-          "mapping_boundary": "Source navigation and contract review, not a compiled Rust refinement theorem."
-        },
-        {
-          "kind": "fn",
           "name": "embed_and_store_belief",
           "line": 203,
-          "specification": [],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/ApplicationProtocol.agda",
-            "spec/Mimir/ApplicationStore.agda",
-            "spec/Mimir/ServiceConnection.agda",
-            "spec/Mimir/GraphMutationProtocol.agda",
-            "spec/Mimir/GraphReadProtocol.agda",
-            "spec/Mimir/GraphDeletion.agda",
-            "spec/Mimir/ProjectDeletion.lagda.md",
-            "spec/Mimir/InferenceProtocol.lagda.md",
-            "spec/Mimir/RetrievalProtocol.lagda.md",
-            "spec/Mimir/DocumentLoading.lagda.md",
-            "spec/Mimir/DocumentQuery.lagda.md",
-            "spec/Mimir/EvidenceRead.lagda.md",
-            "spec/Mimir/BeliefEmbedding.lagda.md"
-          ],
-          "mapping_boundary": "Source navigation and contract review, not a compiled Rust refinement theorem."
-        },
-        {
-          "kind": "fn",
-          "name": "auto_ground_belief",
-          "line": 220,
           "specification": [],
           "status": "behavioral-area-mapped-rust-correspondence-open",
           "behavioral_area": [

@@ -1,4 +1,5 @@
 //! Real watcher and MCP processes with a disposable PostgreSQL and fixture model.
+use isolation::SeedLegacyBeliefs;
 use mimir_core::{
     config::Config,
     learning::{Experience, ObservationSource, Outcome},
@@ -245,7 +246,7 @@ async fn watcher_reopens_cases_whose_host_obstruction_was_fixed() {
     let config = dir.join("config.toml");
     let model = dir.join("model.sh");
     let belief = service
-        .add_belief_in_project(
+        .seed_legacy_belief_in_project(
             "A project belief for explanation",
             0.6,
             0.5,
@@ -633,7 +634,7 @@ async fn watcher_recovers_review_failures_without_stalling() {
     let config = dir.join("config.toml");
     let model = dir.join("model.sh");
     let global = service
-        .add_belief(
+        .seed_legacy_belief(
             "global context for review scope fixture",
             0.6,
             0.5,
@@ -643,7 +644,7 @@ async fn watcher_recovers_review_failures_without_stalling() {
         .unwrap();
     fs::write(dir.join("global-id"), global.id.to_string()).unwrap();
     let repair_target = service
-        .add_belief_in_project(
+        .seed_legacy_belief_in_project(
             "eligible project belief for the repair fixture",
             0.6,
             0.5,

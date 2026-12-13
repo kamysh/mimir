@@ -3,6 +3,71 @@ use mimir_core::config::{DatabaseConfig, SslMode};
 use serde::Deserialize;
 use std::path::PathBuf;
 
+/// Seed intentionally unsupported/legacy rows for retrieval and repair tests.
+/// Production belief creation must use supported publication instead.
+pub(crate) trait SeedLegacyBeliefs {
+    async fn seed_legacy_belief(
+        &self,
+        content: &str,
+        probability: f64,
+        confidence: f64,
+        memory_type: mimir_core::graph::MemoryType,
+    ) -> anyhow::Result<mimir_core::graph::Belief>;
+
+    async fn seed_legacy_belief_in_project(
+        &self,
+        content: &str,
+        probability: f64,
+        confidence: f64,
+        project: &str,
+        memory_type: mimir_core::graph::MemoryType,
+    ) -> anyhow::Result<mimir_core::graph::Belief>;
+}
+
+impl SeedLegacyBeliefs for mimir_core::MimirService {
+    async fn seed_legacy_belief(
+        &self,
+        content: &str,
+        probability: f64,
+        confidence: f64,
+        memory_type: mimir_core::graph::MemoryType,
+    ) -> anyhow::Result<mimir_core::graph::Belief> {
+        let draft = mimir_core::graph::Belief::new(content.into(), probability, confidence)?
+            .with_memory_type(memory_type);
+        seed_legacy(self, draft).await
+    }
+
+    async fn seed_legacy_belief_in_project(
+        &self,
+        content: &str,
+        probability: f64,
+        confidence: f64,
+        project: &str,
+        memory_type: mimir_core::graph::MemoryType,
+    ) -> anyhow::Result<mimir_core::graph::Belief> {
+        let draft = mimir_core::graph::Belief::new_in_project(
+            content.into(),
+            probability,
+            confidence,
+            project.into(),
+        )?
+        .with_memory_type(memory_type);
+        seed_legacy(self, draft).await
+    }
+}
+
+async fn seed_legacy(
+    service: &mimir_core::MimirService,
+    draft: mimir_core::graph::Belief,
+) -> anyhow::Result<mimir_core::graph::Belief> {
+    let config = fixture().database_config();
+    let store =
+        mimir_core::store::AgeStore::new(mimir_core::db::connect(&config).await?, config.dbname)?;
+    let belief = store.insert_belief(&draft).await?;
+    service.embed_and_store_belief(&belief).await?;
+    Ok(belief)
+}
+
 #[derive(Deserialize)]
 pub struct Fixture {
     pub root: PathBuf,

@@ -256,6 +256,7 @@ fn validate_document_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isolation::SeedLegacyBeliefs;
     #[allow(dead_code)] // Test-only adapter for the shared integration guard.
     mod isolation {
         use crate as mimir_core;
@@ -665,7 +666,7 @@ mod tests {
         let path = path.to_str().unwrap();
         std::fs::write(path, "# Retention\nKeep backups for 30 days.\n").unwrap();
         let belief = service
-            .add_belief_in_project(
+            .seed_legacy_belief_in_project(
                 "Keep backups for 30 days.",
                 0.5,
                 0.0,
@@ -784,6 +785,140 @@ mod tests {
             .unwrap();
         assert_eq!(child.parent_id, Some(published[0].id));
         assert_eq!(service.clear_document(path).await.unwrap(), 2);
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn all_belief_creation_helpers_require_prepared_support() -> Result<()> {
+        use crate::graph::MemoryType;
+        struct Provider(Option<Vec<f32>>);
+        impl crate::embed::EmbeddingProvider for Provider {
+            fn embed<'a>(&'a self, texts: &'a [String]) -> crate::embed::EmbedFuture<'a> {
+                Box::pin(async move {
+                    let vector = self.0.as_ref().context("fixture embedding failed")?;
+                    Ok(vec![vector.clone(); texts.len()])
+                })
+            }
+        }
+        async fn create(
+            service: &crate::MimirService,
+            kind: &str,
+            project: &str,
+            passage: Uuid,
+        ) -> Result<Belief> {
+            let content = format!("{project}: backups are kept for 30 days");
+            match kind {
+                "global" => {
+                    service
+                        .add_belief(&content, 0.6, 0.3, MemoryType::Fact, passage)
+                        .await
+                }
+                "project" => {
+                    service
+                        .add_belief_in_project(
+                            &content,
+                            0.6,
+                            0.3,
+                            project,
+                            MemoryType::Fact,
+                            passage,
+                        )
+                        .await
+                }
+                "independent" => {
+                    service
+                        .add_independent_belief(
+                            Belief::new_in_project(content, 0.6, 0.3, project.into())?,
+                            &crate::learning::IndependentProvenance {
+                                basis: crate::learning::IndependentBasis::Document,
+                                reference: "fixture retention policy".into(),
+                            },
+                            passage,
+                        )
+                        .await
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut service = crate::MimirService::connect(&crate::config::Config {
+            database: isolation::fixture().database_config(),
+            embeddings: None,
+            llm: None,
+            judge: None,
+            email: None,
+            retirement: None,
+        })
+        .await?;
+        let project = format!("helper-publication-{}", Uuid::new_v4());
+        let path = format!("/fixture/{project}.md");
+        let chunks = [
+            DocumentChunk::new(
+                path.clone(),
+                vec![],
+                "Backups are kept for 30 days.".into(),
+                None,
+                None,
+            ),
+            DocumentChunk::new(
+                path.clone(),
+                vec![],
+                "An unselected similar passage.".into(),
+                None,
+                None,
+            ),
+        ];
+        let passages = service
+            .store
+            .replace_document(&path, &chunks, &[vec![1.0, 0.0], vec![1.0, 0.0]])
+            .await?;
+        let kinds = ["global", "project", "independent"];
+        for configuration in [
+            None,
+            Some(None),
+            Some(Some(vec![])),
+            Some(Some(vec![f32::NAN])),
+        ] {
+            service.embeddings = configuration.map(|vector| {
+                Box::new(Provider(vector)) as Box<dyn crate::embed::EmbeddingProvider>
+            });
+            for kind in kinds {
+                let error = create(&service, kind, &project, passages[0].id)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("No belief was saved")
+                        || format!("{error:#}").contains("no belief was saved")
+                );
+                assert!(!service
+                    .store
+                    .list_beliefs()
+                    .await?
+                    .iter()
+                    .any(|belief| belief.content.contains(&project)));
+            }
+        }
+        service.embeddings = Some(Box::new(Provider(Some(vec![1.0, 0.0]))));
+        for kind in kinds {
+            let saved = create(&service, kind, &project, passages[0].id).await?;
+            assert_eq!(saved.probability.value(), 0.6);
+            assert_eq!(saved.confidence.value(), 0.3);
+            assert_eq!(
+                service.store.get_evidence_for_beliefs(&[saved.id]).await?,
+                vec![(saved.id, passages[0].id, 0.0)]
+            );
+            let client = service.store.client.lock().await;
+            assert!(client
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM belief_embeddings WHERE belief_id=$1)",
+                    &[&saved.id]
+                )
+                .await?
+                .get::<_, bool>(0));
+            drop(client);
+            assert!(service.delete_belief(saved.id).await?);
+        }
+        service.clear_document(&path).await?;
+        Ok(())
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]

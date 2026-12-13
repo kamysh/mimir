@@ -12,6 +12,14 @@ states a project's release policy, then submit that passage's UUID with the
 belief. If no passage supports the claim, the agent asks the user how to
 proceed before resubmitting.
 
+The Rust library helpers `add_belief`, `add_belief_in_project` and
+`add_independent_belief` follow this same preparation and publication contract.
+Each requires the selected passage UUID and delegates to
+`publish_supported_belief`. None saves an unsupported belief first or chooses
+evidence from a similarity score. Tests that need old or unsupported records
+seed those records directly through their isolated database fixture; that
+setup is not a production publication path.
+
 [MCP request handler](../../crates/mcp/src/main.rs#L665) · [Application protocol](ApplicationProtocol.agda)
 
 ```agda

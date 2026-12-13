@@ -5,6 +5,7 @@
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../tests/support/isolation.rs"]
 mod isolation;
+use isolation::SeedLegacyBeliefs;
 
 use super::handle_tool_call;
 use anyhow::{ensure, Result};
@@ -224,7 +225,7 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
     .await?;
     let experience_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
     let belief = service
-        .add_belief_in_project(
+        .seed_legacy_belief_in_project(
             "correction fixture belief",
             0.8,
             0.8,
