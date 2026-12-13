@@ -15,6 +15,7 @@ Follow the topic's links for the transaction and proof details.
 | [Belief explanations](spec/Mimir/BeliefExplanation.lagda.md) and [lesson assessments](spec/Mimir/AssessmentRead.lagda.md) | Current provenance and links, active contribution selection, and assessment history | MCP explanation and assessment reads in the learning cycle |
 | [Inference and retirement](spec/Mimir/InferenceProtocol.lagda.md) and [project deletion](spec/Mimir/ProjectDeletion.lagda.md) | Which beliefs change or are removed, and what happens after a failed write | PostgreSQL rollback and fresh-retry tests |
 | [Failed reviews](spec/Mimir/JudgeRevisionPolicy.lagda.md) | Database confirmation, fresh attempts, and actionable repair | Judge recovery specification |
+| [Agent interaction](spec/Mimir/AgentInteraction.lagda.md) | Expressible instructions, distinct messages, preserved response batches, and checked adapters | Agda codec, schema and dispatcher proofs |
 | [Judge watcher](spec/Mimir/JudgeHostProtocol.lagda.md) | Work selection, confirmation, deferral, outage recovery, and repair | Watcher unit tests and the isolated judge database recovery test |
 
 The [formal coverage inventory](docs/FORMAL-BEHAVIOR-COVERAGE.md) describes the

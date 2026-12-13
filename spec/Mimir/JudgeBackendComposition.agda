@@ -23,6 +23,24 @@ import Mimir.StructuredValue as V
 import Mimir.Text as Text
 open import Data.String using (toList)
 import Mimir.JudgeMcpLifecycle as Client
+import Mimir.AgentInteraction as Interaction
+import Mimir.JudgeRevisionPolicy as Recovery
+
+-- Captured provider output is decoded by the application's contract before
+-- it becomes a dispatcher answer. An adapter cannot invent a successful
+-- semantic answer independently of its received representation.
+data ProviderResponse : Set where
+  output : V.Value → ProviderResponse
+  requestFailed adapterUnavailable : Revision.Error → ProviderResponse
+  waiting : Revision.Error → Recovery.Signal → ProviderResponse
+
+interpret : ProviderResponse → Revision.Answer
+interpret (output raw) with Interaction.decodeResponse raw in checked
+... | inj₁ failure = Revision.invalidResponse raw failure checked
+... | inj₂ message = Revision.response raw message checked
+interpret (requestFailed failure) = Revision.backendError failure
+interpret (adapterUnavailable failure) = Revision.backendUnavailable failure
+interpret (waiting failure signal) = Revision.providerWaiting failure signal
 
 data BackendState : Set where
   harness : BackendState
@@ -39,6 +57,9 @@ module Bound (conversion : Conversion.Contract) (format : Encoding.Formatting)
   data Ordinary : T.Effect → Set where
     clock : Ordinary T.clock
     correction : ∀ rejected → Ordinary (T.prepareCorrection rejected)
+    question : ∀ recipient question context → Ordinary (T.answerQuestion recipient question context)
+    obstacle : ∀ recipient reason remedy → Ordinary (T.addressObstacle recipient reason remedy)
+    explanation : ∀ reasoning → Ordinary (T.deliverExplanation reasoning)
 
   observation : Scoped.Failure ⊎ V.Value → Revision.Error ⊎ Maybe Observation.Snapshot
   observation (inj₁ failure) = inj₁ (T.scopedError failure)
@@ -57,9 +78,11 @@ module Bound (conversion : Conversion.Contract) (format : Encoding.Formatting)
     absentAdapter : Released unavailable
 
   data Receipt : BackendState → (effect : T.Effect) → T.Reply effect → BackendState → Set where
-    harnessResult : ∀ last result → Receipt harness (T.nextModel last) result harness
-    apiResult : ∀ provider last result → Receipt (api provider) (T.nextModel last) result (api provider)
-    unavailableResult : ∀ last → Receipt unavailable (T.nextModel last)
+    harnessResult : ∀ last observed → Receipt harness
+      (T.nextModel T.interactionPrompt last) (interpret observed) harness
+    apiResult : ∀ provider last observed → Receipt (api provider)
+      (T.nextModel T.interactionPrompt last) (interpret observed) (api provider)
+    unavailableResult : ∀ last → Receipt unavailable (T.nextModel T.interactionPrompt last)
       (Revision.backendUnavailable (Revision.error (toList "configured backend adapter is not installed") nothing)) unavailable
     serviceCall : ∀ before id tool args reply → S.Receipt id tool args reply →
       Receipt before (T.hostTool (Scoped.call tool args)) reply before

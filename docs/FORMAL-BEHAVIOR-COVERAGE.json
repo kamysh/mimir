@@ -1464,7 +1464,8 @@
         "spec/Mimir/JudgeBackendComposition.agda",
         "spec/Mimir/JudgeFinalizationComposition.agda",
         "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/ApplicationProtocol.agda",
+        "spec/Mimir/AgentInteraction.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
@@ -1486,7 +1487,8 @@
       "completion_modules": [
         "spec/Mimir/JudgeHostProtocol.lagda.md",
         "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/ApplicationProtocol.agda",
+        "spec/Mimir/AgentInteraction.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
@@ -1676,7 +1678,8 @@
         "spec/Mimir/JudgeBackendComposition.agda",
         "spec/Mimir/JudgeClientStartup.agda",
         "spec/Mimir/JudgeMcpLifecycle.agda",
-        "spec/Mimir/JudgeFinalizationComposition.agda"
+        "spec/Mimir/JudgeFinalizationComposition.agda",
+        "spec/Mimir/AgentInteraction.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Reuse startup, trace barrier, budgets, fresh completion receipt, retained state and child cleanup; connect configuration/provider execution and watch orchestration.",
