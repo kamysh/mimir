@@ -841,10 +841,7 @@ async fn run_inner<B: Backend>(
                         .expect("classified source failure"),
                 },
                 Err(error) => {
-                    let source = error.downcast_ref::<SourceFailure>();
-                    attempt.event("model_error", None, json!({
-                        "reason":format!("{error:#}"), "input":source.map(|source| &source.excerpt)
-                    }));
+                    attempt.model_error(&error);
                     if candidate_rejections == 0 {
                         failed = true;
                         let delay = error

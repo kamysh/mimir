@@ -16,3 +16,12 @@ owned_container() {
     local id=$1 label=$2 token=$3 json=$4
     [[ $(jq -r '.[0].Id // empty' <<< "$json") == "$id" && $(jq -r --arg key "$label" '.[0].Config.Labels[$key] // empty' <<< "$json") == "$token" ]]
 }
+
+# The caller supplies its mktemp-created run directory, never a cache source.
+# Exact children only: rm removes a symlink itself without following its target.
+remove_isolated_builds() {
+    local root=$1
+    [[ -n $root && $root == /* && $root != / && -d $root && ! -L $root ]] || return 1
+    rm -rf -- "$root/target" "$root/eval-target" || return 1
+    [[ ! -e $root/target && ! -L $root/target && ! -e $root/eval-target && ! -L $root/eval-target ]]
+}

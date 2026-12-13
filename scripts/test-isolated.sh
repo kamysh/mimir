@@ -19,16 +19,8 @@ root=$(mktemp -d /tmp/mimir-tests-XXXXXXXX)
 root=$(cd "$root" && pwd -P)
 printf 'Isolated test artifacts: %s\n' "$root"
 token=$(openssl rand -hex 16)
-container= active= count=0 run_cwd=$repo
+container= active= active_stem= count=0 run_cwd=$repo
 mkdir -m 700 "$root"/{home,config,state,cache,scratch,bin}
-# Optional reuse copies compiler artifacts only into this run's owned target.
-# Runtime configuration, credentials and database state are always fresh.
-if [[ -n ${MIMIR_TEST_BUILD_CACHE:-} ]]; then
-    [[ $MIMIR_TEST_BUILD_CACHE == /* && -d $MIMIR_TEST_BUILD_CACHE ]] || { echo 'Build cache must name an existing absolute target directory' >&2; exit 2; }
-    mkdir "$root/target"
-    cp -a --reflink=auto "$MIMIR_TEST_BUILD_CACHE/." "$root/target/"
-fi
-
 # Only explicitly allowed build settings are inherited; credentials, application
 # configuration and provider API keys never enter a test subprocess.
 source "$repo/scripts/lib/isolated-environment.sh"
@@ -53,6 +45,7 @@ run() {
     printf 'Check: %s; log: %s.log\n' "$name" "$stem"
     jq -n --args '$ARGS.positional' -- "$@" > "$stem.command.json" || return 1
     : > "$stem.stdout"; : > "$stem.stderr"
+    active_stem=$stem
     set -m
     (cd "${run_cwd:-$repo}"; exec env -i "${child_env[@]}" "$@") < /dev/null > "$stem.stdout" 2> "$stem.stderr" &
     active=$!
@@ -61,18 +54,24 @@ run() {
     set +m
     printf '%s\n' "$status" > "$stem.exit"
     { printf '.stdout:\n'; cat "$stem.stdout"; printf '.stderr:\n'; cat "$stem.stderr"; } > "$stem.log"
+    active_stem=
     last_stdout=$stem.stdout
     return "$status"
 }
 
 cleanup() {
-    local status=$? info
+    local status=$? info child_status
     trap - EXIT INT TERM
     if [[ -n $active ]]; then
         kill -TERM -- "-$active" 2>/dev/null || true
         for ((i=0; i<100; i++)); do kill -0 "$active" 2>/dev/null || break; sleep 0.05; done
         kill -KILL -- "-$active" 2>/dev/null || true
-        wait "$active" 2>/dev/null || true
+        if wait "$active" 2>/dev/null; then child_status=0; else child_status=$?; fi
+        if [[ -n $active_stem ]]; then
+            printf '%s\n' "$child_status" > "$active_stem.exit"
+            { printf '.stdout:\n'; cat "$active_stem.stdout"; printf '.stderr:\n'; cat "$active_stem.stderr"; } > "$active_stem.log"
+        fi
+        active_stem=
         active=
     fi
     if [[ -n $container ]]; then
@@ -88,13 +87,27 @@ cleanup() {
             echo 'Could not verify database ownership; container was not removed' >&2; status=1
         fi
     fi
+    local artifacts_removed=true
+    if ! remove_isolated_builds "$root"; then
+        echo 'Could not remove owned compiler artifacts' >&2
+        artifacts_removed=false; status=1
+    fi
     jq -n --arg check "$selected" --argjson code "$status" --argjson removed "$([[ -z $container ]] && echo true || echo false)" \
-        '{check:$check,exit_code:$code,container_removed:$removed}' > "$root/result.json"
+        --argjson artifacts_removed "$artifacts_removed" \
+        '{check:$check,exit_code:$code,container_removed:$removed,build_artifacts_removed:$artifacts_removed}' > "$root/result.json"
     exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Install cleanup before copying anything large. The shared cache is read only;
+# both private build directories are removed on success, failure and signals.
+if [[ -n ${MIMIR_TEST_BUILD_CACHE:-} ]]; then
+    [[ $MIMIR_TEST_BUILD_CACHE == /* && -d $MIMIR_TEST_BUILD_CACHE ]] || { echo 'Build cache must name an existing absolute target directory' >&2; exit 2; }
+    mkdir "$root/target"
+    run copy-build-cache cp -a --reflink=auto "$MIMIR_TEST_BUILD_CACHE/." "$root/target/"
+fi
 
 fixture() {
     local name script address port db user password binary mcp text
@@ -138,6 +151,7 @@ SH
 }
 
 run isolation-regressions bash "$repo/tests/test-isolated-runner.sh"
+run cleanup-regressions bash "$repo/tests/test-isolated-cleanup.sh"
 if [[ $selected == all ]]; then run release-source-regressions bash "$repo/tests/test-release-source.sh"; fi
 if [[ $selected == all || $selected == format ]]; then
     run format cargo fmt --all -- --check

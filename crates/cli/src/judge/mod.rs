@@ -379,6 +379,7 @@ fn print_diagnostics(value: &serde_json::Value, raw: bool) {
             {
                 println!("Why it failed: {reason}");
             }
+            print!("{}", process_diagnostics(&event["detail"]));
         }
     }
     if let (Some(id), Some(revision)) = (
@@ -388,6 +389,38 @@ fn print_diagnostics(value: &serde_json::Value, raw: bool) {
         println!("To open the guided repair, run the repair command from the alert for experience {id}, source revision {revision}.");
     }
     println!("Add --json to see the raw transcript.");
+}
+
+// Only explicit diagnostic inspection prints captured streams. Routine logs,
+// reports and notifications use the summary stored alongside them.
+fn process_diagnostics(detail: &serde_json::Value) -> String {
+    let mut text = String::new();
+    for (field, heading) in [
+        ("stderr", "Failed process error output"),
+        ("stdout", "Failed process response"),
+    ] {
+        if let Some(stream) = detail["process"][field].as_str().filter(|s| !s.is_empty()) {
+            text.push_str(heading);
+            text.push_str(":\n");
+            text.push_str(stream);
+            if !stream.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn explicit_process_diagnostics_show_complete_streams_without_json_wrappers() {
+    let stream = format!("{}\nRecovery instruction at the end", "x".repeat(70000));
+    let rendered = process_diagnostics(&serde_json::json!({
+        "process": { "stderr": stream, "stdout": "response" }
+    }));
+    assert!(rendered.contains(&stream));
+    assert!(rendered.starts_with("Failed process error output:\n"));
+    assert!(rendered.ends_with("Failed process response:\nresponse\n"));
+    assert!(process_diagnostics(&serde_json::json!({"reason": "old record"})).is_empty());
 }
 
 struct RunOutcome {

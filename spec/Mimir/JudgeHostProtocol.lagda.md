@@ -142,6 +142,11 @@ must confirm restoration before the notification system closes the episode.
 A later failure of that prerequisite can then produce a new alert.
 
 The judge builds one transcript per attempted source revision in memory.
+For a failed subprocess, it keeps the complete captured standard output,
+standard error and exit status in that transcript, including when a provider
+limit is recognized. Status messages carry the failure summary; they do not
+repeat the captured streams. Neither capture nor provider classification may
+shorten the evidence before the failed transcript is saved.
 Each tool response appears once, at the call that returned it. A confirmed
 review or a superseded source discards the transcript. A review that ends
 unresolved publishes its transcript in PostgreSQL; a pin selected but never

@@ -31,6 +31,22 @@ impl Attempt {
             .push(json!({"kind":kind,"tool":tool,"detail":detail}));
     }
 
+    pub(super) fn model_error(&mut self, error: &anyhow::Error) {
+        let exit = error.downcast_ref::<super::process::HarnessExit>();
+        self.event(
+            "model_error",
+            None,
+            json!({
+                "reason": format!("{error:#}"),
+                "process": exit.map(|exit| json!({
+                    "exit_code": exit.code,
+                    "stdout": exit.output,
+                    "stderr": exit.diagnostic,
+                })),
+            }),
+        );
+    }
+
     pub(super) fn pending(&mut self) {
         self.pending_readback = true;
     }
@@ -82,6 +98,44 @@ impl Attempt {
 struct Waiting {
     database: DatabaseConfig,
     attempt: Attempt,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_streams_are_saved_once_even_with_provider_context() {
+        let stdout = format!("{}stdout-end", "x".repeat(70000));
+        let stderr = format!("{}stderr-end", "e".repeat(70000));
+        let error = anyhow::Error::new(super::super::process::HarnessExit {
+            code: Some(7),
+            output: stdout.clone(),
+            diagnostic: stderr.clone(),
+        })
+        .context(super::super::harness::ProviderLimit {
+            message: "Provider usage exhausted; resets at 10:00".into(),
+        });
+        let mut attempt = Attempt {
+            key: "test-attempt".into(),
+            experience: Uuid::nil(),
+            revision: 1,
+            prior_review: 0,
+            pending_readback: false,
+            events: Vec::new(),
+        };
+        attempt.model_error(&error);
+        let saved = serde_json::to_vec(&attempt.events).unwrap();
+        let restored: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored[0]["detail"]["process"]["stdout"], stdout);
+        assert_eq!(restored[0]["detail"]["process"]["stderr"], stderr);
+        assert_eq!(restored[0]["detail"]["process"]["exit_code"], 7);
+        assert_eq!(restored.as_array().unwrap().len(), 1);
+        let reason = restored[0]["detail"]["reason"].as_str().unwrap();
+        assert!(reason.contains("resets at 10:00"));
+        assert!(!reason.contains("stdout-end"));
+        assert!(!reason.contains("stderr-end"));
+    }
 }
 
 #[derive(Default)]
