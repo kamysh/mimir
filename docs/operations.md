@@ -38,6 +38,30 @@ directory must be writable when starting application work; the offline check
 does not create directories. No database schema change is needed for these
 operational settings.
 
+## MCP request lifetime and cancellation
+
+Mimir does not expire a database connection or startup because it takes more
+than five seconds. It waits for completion or an actual connection error.
+The client can cancel a pending request, including one waiting for startup.
+
+Closing request input means that no more requests will arrive. Mimir finishes
+the accepted requests in order while their replies can still be delivered.
+For example, a client can send three requests, close its sending pipe and read
+all three replies. Closing input does not discard the active or queued work.
+
+A matching `notifications/cancelled` message stops the active request. A
+broken reply pipe also stops work whose caller can no longer receive it.
+Mimir releases the request's owned embedding work and database connections
+before processing the next request or exiting. The connection ownership covers
+startup migration connections as well as ordinary tool calls.
+
+Cancellation sends no reply for the cancelled request, as specified by the
+[MCP cancellation protocol](https://modelcontextprotocol.io/specification/2024-11-05/basic/utilities/cancellation).
+It does not undo a whole transaction committed before cancellation. Private,
+uncommitted work rolls back when its owned database scope closes. A cancelled
+connection is discarded, so subsequent requests cannot inherit unfinished work.
+No unfinished execution position is saved for later continuation.
+
 ## When a review fails
 
 Run this on the computer named in the email:

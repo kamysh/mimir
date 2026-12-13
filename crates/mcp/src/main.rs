@@ -1,7 +1,10 @@
 mod learning;
 #[cfg(test)]
 mod learning_cycle_test;
+mod transport;
 use mimir_core::catalogue as operation;
+#[cfg(test)]
+mod cancellation_test;
 #[cfg(test)]
 mod corrections_test;
 #[cfg(test)]
@@ -10,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tracing::error;
 
 use mimir_core::{
@@ -20,16 +23,6 @@ use mimir_core::{
     validation::Refusal,
     MimirService,
 };
-
-/// Bounded opportunity given to an in-flight tool call to finish after the
-/// client's stdin reaches EOF. This is a connection-teardown drain heuristic,
-/// not a business deadline: a healthy call (even a slow list over a large
-/// graph) completes within this window and its reply — plus any pipelined
-/// requests behind it — is delivered; a call still blocked past it, e.g.
-/// waiting on a database lock for a client that has gone away, is abandoned
-/// so its owned work stops instead of waiting indefinitely.
-const DISCONNECT_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
-const DATABASE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn connected_service<'a>(
     slot: &'a mut Option<MimirService>,
@@ -59,10 +52,9 @@ async fn call_connected_tool(
     tool_name: &str,
     arguments: &Value,
 ) -> Result<Value> {
-    let connection = tokio::time::timeout(DATABASE_CONNECT_TIMEOUT, connected_service(slot, cfg))
+    let connection = connected_service(slot, cfg)
         .await
-        .context("Timed out connecting to PostgreSQL")
-        .and_then(|result| result.context("Could not connect to PostgreSQL"));
+        .context("Could not connect to PostgreSQL");
     let service = match connection {
         Ok(service) => service,
         Err(error) => {
@@ -1122,24 +1114,19 @@ async fn main() -> Result<()> {
     // Async I/O on stdin/stdout.
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut reader = BufReader::new(stdin);
-    let mut line = Vec::new();
-    // Requests pipelined while the previous business call was still running
-    // (stdio MCP is strictly sequential: each is answered after the running
-    // call's response is written, in arrival order).
-    let mut pending: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut requests = transport::Requests::new(stdin);
+    let reply_channel = transport::ReplyChannel::stdout()?;
+    let connections = mimir_core::db::ConnectionTasks::default();
 
+    let result = async {
     loop {
-        line.clear();
-        if let Some(buffered) = pending.pop_front() {
-            line = buffered;
-        } else {
-            let n = reader.read_until(b'\n', &mut line).await?;
-            if n == 0 {
-                // EOF — the client disconnected between requests.
+        let line = tokio::select! {
+            line = requests.next() => match line? { Some(line) => line, None => break },
+            closed = reply_channel.closed() => {
+                if let Err(error) = closed { tracing::warn!(%error, "Reply channel failed"); }
                 break;
             }
-        }
+        };
 
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -1199,50 +1186,25 @@ async fn main() -> Result<()> {
                 let empty_obj = Value::Object(serde_json::Map::new());
                 let arguments = params.get("arguments").unwrap_or(&empty_obj);
 
-                // Race the business call against the client's transport so a
-                // disconnect is noticed instead of waiting out blocked work.
-                // Pipelined request lines are buffered and answered in order
-                // after the running call's response.
-                //
-                // When EOF arrives mid-call the client has disconnected. The
-                // call gets a brief bounded opportunity to finish — a healthy
-                // fast reply is still delivered, and any pipelined requests
-                // behind it are still answered — after which it is abandoned:
-                // dropping the call stops its owned work (owned child
-                // processes are killed on drop; uncommitted statements roll
-                // back with their transaction) and the server exits instead of
-                // finishing work nobody is waiting for.
-                let mut call =
-                    std::pin::pin!(call_connected_tool(&mut svc, &cfg, tool_name, arguments,));
-                let call_result = loop {
-                    let mut next = Vec::new();
-                    tokio::select! {
-                        result = &mut call => break result,
-                        read = reader.read_until(b'\n', &mut next) => {
-                            match read {
-                                Ok(0) => {
-                                    match tokio::time::timeout(DISCONNECT_DRAIN, &mut call).await {
-                                        Ok(result) => break result,
-                                        Err(_) => {
-                                            tracing::warn!(
-                                                tool = tool_name,
-                                                "client disconnected during tool call; abandoned owned work"
-                                            );
-                                            return Ok(());
-                                        }
-                                    }
-                                }
-                                Ok(_) => {
-                                    if !next.iter().all(u8::is_ascii_whitespace) {
-                                        pending.push_back(next);
-                                    }
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, tool = tool_name, "client transport failed during tool call; abandoned owned work");
-                                    return Ok(());
-                                }
-                            }
+                let call_result = match requests
+                    .run(
+                        &id,
+                        &connections,
+                        call_connected_tool(&mut svc, &cfg, tool_name, arguments),
+                        reply_channel.closed(),
+                    )
+                    .await
+                {
+                    transport::Outcome::Completed(result) => result,
+                    transport::Outcome::Cancelled(_released) => {
+                        svc = None;
+                        continue;
+                    }
+                    transport::Outcome::Closed(_released, error) => {
+                        if let Some(error) = error {
+                            tracing::warn!(%error, "Client transport failed; owned work stopped");
                         }
+                        break;
                     }
                 };
 
@@ -1298,8 +1260,10 @@ async fn main() -> Result<()> {
             }
         }
     }
-
-    Ok(())
+    Ok::<_, anyhow::Error>(())
+    }.await;
+    let _released = connections.release().await;
+    result
 }
 
 #[cfg(test)]
