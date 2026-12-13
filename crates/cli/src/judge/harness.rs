@@ -317,7 +317,7 @@ impl<'a> Harness<'a> {
             Ok(output) => output,
             Err(error) => {
                 if let Some(limit) = classify_exit(&error) {
-                    return Err(limit.into());
+                    return Err(error.context(limit));
                 }
                 return Err(error);
             }
@@ -432,6 +432,15 @@ mod tests {
         assert_eq!(
             classified.message,
             "You've hit your 5-hour limit · resets 6:50am (America/Los_Angeles)"
+        );
+        let classified = error.context(classified);
+        assert!(classified.downcast_ref::<ProviderLimit>().is_some());
+        assert_eq!(
+            classified
+                .downcast_ref::<process::HarnessExit>()
+                .unwrap()
+                .output,
+            envelope
         );
         let ordinary: anyhow::Error =
             anyhow!("harness exited with status Some(1): some shell error");

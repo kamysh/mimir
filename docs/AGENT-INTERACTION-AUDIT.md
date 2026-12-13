@@ -45,22 +45,39 @@ An unanswered attempt is cleaned up. Other eligible reviews continue.
 | Mail | `notifications/src`; configured delivery policy, independent worker, durable outbox and retry status. Its approved configuration parameters are preserved. |
 | Verification and releases | `scripts/test-isolated.sh`, `scripts/lib/isolated-environment.sh`, `tests/support`, adapter/database fixtures, `tools/qa`, release workflows; isolation, ownership, output retention and contract coverage. |
 
+## Follow-up fixes
+
+### Complete failure evidence without repeated log output
+
+`judge/process.rs` now retains complete failed subprocess streams, with no
+65,536-character cutoff. Provider-limit classification preserves that captured
+failure instead of replacing it. The failed-review event contains the streams
+once and follows the existing PostgreSQL transcript publication path. Error
+summaries contain the exit status and any recognized provider explanation,
+without copying raw streams into ordinary logs or notifications. Explicit
+diagnostic inspection displays the captured streams under readable headings.
+
+Focused regressions exercise a real failed subprocess with both streams longer
+than the former cutoff, provider classification without evidence loss, transcript
+serialization and complete diagnostic rendering.
+
+### Automatic removal of private test builds
+
+`scripts/test-isolated.sh` removes its private `target` and `eval-target`
+directories on success, failure and interruption, including failed cache
+copying. The shared source cache remains untouched. Command output, exit
+records and the run result remain available; the result records whether build
+cleanup succeeded. An interrupted running check also gets its exit record.
+
+The regression invokes the real runner with offline command substitutes for
+success, failed copying, interrupted copying, an interrupted running check and
+failed build removal. It checks truthful cleanup results, retained logs and shared-cache preservation. A
+separate check confirms that a target symlink cannot delete its destination.
+
 ## Remaining findings
 
 These are findings, not claims that the whole application is verified.
 No additional GitHub issues are created by this audit.
-
-### Error text is still shortened
-
-`judge/process.rs` keeps only 65,536 characters of failed subprocess output
-and displays only 4,000 characters of each stream. A provider's recovery
-message after either cutoff can be lost. The complete failed-review transcript
-cannot recover information already removed at this boundary.
-
-The repair should keep the failed response once and derive a readable summary
-from its meaning. Ordinary logs should contain important facts, rather than
-copies of complete conversation histories. This needs a focused change to
-capture, classification and failed-transcript publication together.
 
 ### Hardcoded connection and shutdown times remain
 
@@ -89,14 +106,6 @@ callers are tests and the evaluator. This is a public Rust API inconsistency,
 not evidence of a current CLI insertion failure. Its contract should be
 aligned with supported publication or the unused public surface retired in a
 separate agreed change.
-
-### The isolated runner retains compiler artifacts
-
-`scripts/test-isolated.sh` removes its owned database container but retains
-its private Cargo target directory. Repeated runs can therefore consume large
-amounts of disk. Reusing a cache by copying it still creates another retained
-directory. The runner needs automatic cleanup of owned compiler artifacts,
-with compact command logs and exit statuses retained separately.
 
 ## Proof and verification limits
 
