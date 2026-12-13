@@ -18,6 +18,9 @@ Follow the topic's links for the transaction and proof details.
 | [Agent interaction](spec/Mimir/AgentInteraction.lagda.md) | Expressible instructions, distinct messages, preserved response batches, and checked adapters | Agda codec, schema and dispatcher proofs |
 | [Judge watcher](spec/Mimir/JudgeHostProtocol.lagda.md) | Work selection, confirmation, deferral, outage recovery, and repair | Watcher unit tests and the isolated judge database recovery test |
 
+The [interaction audit](docs/AGENT-INTERACTION-AUDIT.md) records the checked
+runtime paths, fixes and remaining recovery findings.
+
 The [formal coverage inventory](docs/FORMAL-BEHAVIOR-COVERAGE.md) describes the
 broader specification and the [external guarantees](docs/FORMAL-EXTERNAL-GUARANTEES.md)
 describe assumptions about dependencies. This guide covers the reader topics

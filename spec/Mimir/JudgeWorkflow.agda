@@ -121,6 +121,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     (inj₁ (Recovery.refused detail)) → done (shared (Host.whenCorrected (Host.restoreDatabaseSetup detail)))
     (inj₂ (Recovery.verificationNeeded _ _)) → done heldForRepair
     (inj₂ (Recovery.opened _ _ _ _)) → done heldForRepair
+    (inj₂ (Recovery.openedQuestion _ _ _ _ _ _ _ _ _)) → done heldForRepair
     (inj₂ (Recovery.rescued _ _ _)) → done nextReview
     (inj₂ (Recovery.superseded _ _ _ _)) → done nextReview
     (inj₂ Recovery.removed) → done nextReview

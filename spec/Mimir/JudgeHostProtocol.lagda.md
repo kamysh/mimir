@@ -50,6 +50,20 @@ An obstacle is sent to its responsible recipient, and the resulting
 information goes back to the agent. These replies retain the original
 question or obstacle and its context.
 
+An answer can be unavailable when the judge runs without an attached user.
+This closes and cleans up the attempt before opening a question for that exact
+source revision. The existing repair interface displays the question and asks
+for an answer. The answer releases that hold and becomes input to a fresh
+attempt from the original source. A restart retains the user's information,
+without retaining an unfinished program or an old tool-call queue. The
+question does not ask the user to construct a review.
+
+Each question has its own PostgreSQL-issued identity. Another question about
+the same review must produce its own immediate alert; repeated scans of the
+same question preserve its notification identity. Saving an answer resolves
+that question's mail, including withdrawing an unsent request. It does not
+establish that the review is complete. That still requires database readback.
+
 Pending messages prevent completion, including when an earlier tool call
 already saved the review. A completion claim is checked against PostgreSQL.
 Every successful revision outcome carries evidence of an acknowledged review

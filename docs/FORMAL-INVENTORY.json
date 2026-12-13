@@ -3,6 +3,28 @@
   "purpose": "Source inventory and navigation to detailed behavioral contracts. Definition mappings are not Rust refinement proofs.",
   "files": [
     {
+      "path": "crates/core/src/json_input.rs",
+      "definitions": [],
+      "classification": "production-behavior",
+      "proof_boundary_category": "input_decoding",
+      "behavioral_specification": [
+        "spec/Mimir/RecordDecoding.agda",
+        "spec/Mimir/AgentInteraction.lagda.md"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
+      "path": "crates/cli/src/judge/interaction.rs",
+      "definitions": [],
+      "classification": "production-behavior",
+      "proof_boundary_category": "application_protocol",
+      "behavioral_specification": [
+        "spec/Mimir/AgentInteraction.lagda.md",
+        "spec/Mimir/JudgeRevision.agda"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
       "path": "crates/cli/src/judge/api.rs",
       "definitions": [
         {

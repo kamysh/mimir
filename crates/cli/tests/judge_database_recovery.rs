@@ -12,6 +12,187 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+#[tokio::test]
+async fn question_is_answered_without_writing_a_review_and_survives_restart() {
+    use tokio::io::AsyncWriteExt;
+    let fixture = isolation::fixture();
+    let core = Config::load_from_path(&fixture.root.join("config.toml")).unwrap();
+    fixture.assert_database(&core.database);
+    let service = MimirService::connect(&core).await.unwrap();
+    let project = format!("dialogue-{}", Uuid::new_v4());
+    let dir = fixture.root.join(&project);
+    fs::create_dir(&dir).unwrap();
+    let model = dir.join("model.sh");
+    fs::write(&model, r#"#!/usr/bin/env bash
+set -euo pipefail
+jq -c '
+  .experience as $selected |
+  {kind:"call",name:"review_experience",arguments_json:({
+      expected_review_revision:$selected.review_revision,
+      review:{experience_id:$selected.experience.id,experience_revision:$selected.revision,
+        reviewer:"fixture",rationale:"Used the operator answer and original source."}}|tojson)} as $publication |
+  if $selected.experience.context == "Ask after save" then
+    {message:$publication,following_messages:[{kind:"question",recipient:"user",question:"Would you like a source document indexed?",context:"The observation has already been reviewed."}]}
+  elif (.history[0].tool_results[0].result.answers[0].answer // "") == "Use the stored observation; no new belief is needed." then
+    {message:$publication,
+      following_messages:[{kind:"explanation",reasoning:"The requested review is now saved."}]}
+  else
+    {message:{kind:"question",recipient:"user",question:"Should this observation create a belief?",
+      context:"No indexed document passage supports a new belief."},following_messages:[]}
+  end'
+"#).unwrap();
+    fs::set_permissions(&model, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = dir.join("config.toml");
+    let mut settings: toml::Table =
+        toml::from_str(&fs::read_to_string(fixture.root.join("config.toml")).unwrap()).unwrap();
+    settings["judge"]
+        .as_table_mut()
+        .unwrap()
+        .insert("project".into(), project.clone().into());
+    settings["llm"]["command"] = model.to_str().unwrap().into();
+    settings["email"] = toml::Value::try_from(serde_json::json!({"enabled":false})).unwrap();
+    fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let source = Experience {
+        id: (),
+        project,
+        context: "Observed application behavior".into(),
+        action: "Checked a stored result".into(),
+        outcome: Outcome::Success,
+        source: ObservationSource::ToolResult,
+        evidence: vec!["The check completed".into()],
+        belief_ids: vec![],
+        pattern_id: None,
+        learning_items: vec![],
+        source_records: vec![],
+    };
+    let source = service.create_experience(&source).await.unwrap();
+    let state = dir.join("state");
+    let output = Command::new(&fixture.mimir)
+        .args(["judge", "run", "--config"])
+        .arg(&config)
+        .arg("--state-dir")
+        .arg(&state)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let db = mimir_core::db::connect(&core.database).await.unwrap();
+    let case: Value = db.query_one("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&source.experience.id]).await.unwrap().get(0);
+    assert_eq!(case["remedy"], "answer_question");
+    assert!(case["question_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Uuid>()
+        .is_ok());
+    assert_eq!(
+        case["dialogue"]["question"],
+        "Should this observation create a belief?"
+    );
+    assert_eq!(
+        service
+            .get_experience(source.experience.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reviewed_revision,
+        0
+    );
+    // This is a new process. It reads the durable question, obtains an answer,
+    // and starts a fresh model invocation without the old conversation queue.
+    let mut repair = Command::new(&fixture.mimir)
+        .args(["judge", "repair", "--experience"])
+        .arg(source.experience.id.to_string())
+        .args(["--revision", "1", "--config"])
+        .arg(&config)
+        .arg("--state-dir")
+        .arg(&state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    repair
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Use the stored observation; no new belief is needed.\n")
+        .await
+        .unwrap();
+    let output = repair.wait_with_output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Your answer is saved"));
+    assert_reviewed(&service, source.experience.id).await;
+    let stored = service
+        .get_experience(source.experience.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.experience.context, "Observed application behavior");
+
+    // A saved review cannot discard a later question in the same response.
+    let mut followup = stored.experience.with_identity(());
+    followup.context = "Ask after save".into();
+    let followup = service.create_experience(&followup).await.unwrap();
+    let output = Command::new(&fixture.mimir)
+        .args(["judge", "run", "--config"])
+        .arg(&config)
+        .arg("--state-dir")
+        .arg(&state)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let case: Value = db.query_one("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&followup.experience.id]).await.unwrap().get(0);
+    assert_eq!(
+        case["dialogue"]["question"],
+        "Would you like a source document indexed?"
+    );
+    assert_reviewed(&service, followup.experience.id).await;
+    let mut repair = Command::new(&fixture.mimir)
+        .args(["judge", "repair", "--experience"])
+        .arg(followup.experience.id.to_string())
+        .args(["--revision", "1", "--config"])
+        .arg(&config)
+        .arg("--state-dir")
+        .arg(&state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    repair
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"No, thank you.\n")
+        .await
+        .unwrap();
+    let output = repair.wait_with_output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Your answer is saved"));
+    assert_eq!(
+        service
+            .get_experience(followup.experience.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .review_revision,
+        1
+    );
+}
+
 #[allow(dead_code)]
 #[path = "../../../tests/support/isolation.rs"]
 mod isolation;
@@ -81,15 +262,15 @@ set -euo pipefail
 jq -c --rawfile belief "$(dirname "$0")/belief-id" '
   .experience as $selected |
   if $selected.experience.context == "legacy explanation" and (.history|length)==0 then
-    {calls:[{name:"explain_belief",arguments_json:({id:$belief}|tojson)}]}
+    {message:{kind:"call",name:"explain_belief",arguments_json:({id:$belief}|tojson)},following_messages:[]}
   elif (.history[-1].tool_results[0].result.error // null) != null or
        (.history[-1].tool_results[0].result.status // "") == "needs_correction" then
     error("the valid explanation was rejected")
   else
-    {calls:[{name:"review_experience",arguments_json:({
+    {message:{kind:"call",name:"review_experience",arguments_json:({
       expected_review_revision:$selected.review_revision,
       review:{experience_id:$selected.experience.id,experience_revision:$selected.revision,
-        reviewer:"fixture",rationale:"Checked the stored observation"}}|tojson)}]}
+        reviewer:"fixture",rationale:"Checked the stored observation"}}|tojson)},following_messages:[]}
   end'
 "#,
     )
@@ -252,12 +433,12 @@ exec "$2"
         &model,
         r#"#!/usr/bin/env bash
 set -euo pipefail
-jq -c 'if (.history | length) > 0 then {calls:[]}
-  else {calls:[{name:"review_experience",arguments_json:({
+jq -c 'if (.history | length) > 0 then {message:{kind:"completion_claim",explanation:"The review is saved."},following_messages:[]}
+  else {message:{kind:"call",name:"review_experience",arguments_json:({
     expected_review_revision:.experience.review_revision,
     review:{experience_id:.experience.experience.id,experience_revision:.experience.revision,
             reviewer:"test",rationale:"Verified fixture observation"}
-  }|tojson)}]} end'
+  }|tojson)},following_messages:[]} end'
 "#,
     )
     .unwrap();
@@ -477,7 +658,7 @@ async fn watcher_recovers_review_failures_without_stalling() {
 set -euo pipefail
 jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname "$0")/retry-id" '
   def call($name; $args):
-    {calls:[{name:$name,arguments_json:($args|tojson)}]};
+    {message:{kind:"call",name:$name,arguments_json:($args|tojson)},following_messages:[]};
   def review($extra): .experience as $selected |
     call("review_experience"; {expected_review_revision:$selected.review_revision,
       review:({experience_id:$selected.experience.id,experience_revision:$selected.revision,
@@ -498,7 +679,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
     elif $context == "reject this review" then review(invalid)
     else review({}) end
   elif $context == "recover from premature done" then
-    if (.history|length) == 0 then {calls:[]}
+    if (.history|length) == 0 then {message:{kind:"completion_claim",explanation:"Finished."},following_messages:[]}
     elif $reply.error == "review_not_saved" and
       $reply.experience_revision == .experience.revision then review({})
     else error("missing submission instruction") end
@@ -506,7 +687,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
     if (.history|length) == 0 then
       review(invalid + {candidates:[{kind:"pattern",key:"missing",
         situation:"A job is already running",approach:"Check the existing job"}]})
-    else {calls:[]} end
+    else {message:{kind:"completion_claim",explanation:"Finished."},following_messages:[]} end
   else
     if (.history|length) == 0 then call("explain_belief"; {id:$global,limit:1,offset:0})
     elif $reply.fault.path == ["id"] and $reply.fault.code == "wrong_identity"

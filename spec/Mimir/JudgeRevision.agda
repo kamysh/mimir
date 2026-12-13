@@ -121,8 +121,8 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   Reply : Effect → Set
   Reply (nextModel prompt last) = Answer
   Reply (prepareCorrection rejected) = Maybe V.Value
-  Reply (answerQuestion recipient question context) = Error ⊎ Information pin recipient question context
-  Reply (addressObstacle recipient reason remedy) = Error ⊎ Information pin recipient reason remedy
+  Reply (answerQuestion recipient question context) = Error ⊎ Maybe (Information pin recipient question context)
+  Reply (addressObstacle recipient reason remedy) = Error ⊎ Maybe (Information pin recipient reason remedy)
   Reply (deliverExplanation reasoning) = Error ⊎ ⊤
   Reply (hostTool request) = Scoped.Reply request
   Reply stopTool = ⊤
@@ -285,6 +285,11 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       ; lastRejection = just (rejection name (Error.detail problem) (Error.source problem))
       ; submissionRequested = false }))
 
+  correctProtocol : Work → Error → V.Value → Script State
+  correctProtocol w problem guidance with alreadyExplained w (toList "agent message") (Error.detail problem)
+  ... | true = interrupted w (Policy.modelStopped (Error.detail problem) nothing) "backend_protocol" problem
+  ... | false = correct w (toList "agent message") problem guidance
+
   inputRejected : Work → Text → Scoped.Failure → Text → Script State
   inputRejected w name failure message = correct w name (scopedError failure)
     (feedback "invalid_tool_arguments" message
@@ -383,9 +388,11 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
      ("evidence" , V.string (Information.evidence answer)) ∷ [])
 
   afterInformation : ∀ {recipient question context} → Work →
-    Error ⊎ Information pin recipient question context → Script State
+    Error ⊎ Maybe (Information pin recipient question context) → Script State
   afterInformation w (inj₁ failure) = infrastructure w (toList "agent dialogue") failure
-  afterInformation w (inj₂ answer) = done (loop (record w { last = just (answerFeedback answer) }))
+  afterInformation {recipient} {question} {context} w (inj₂ nothing) =
+    interrupted w (Policy.questionPending recipient question context) "needs_answer" (error question nothing)
+  afterInformation w (inj₂ (just answer)) = done (loop (record w { last = just (answerFeedback answer) }))
 
   afterExplanation : Work → Error ⊎ ⊤ → Script State
   afterExplanation w (inj₁ failure) = infrastructure w (toList "agent explanation") failure
@@ -420,10 +427,15 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   informationPreservesTask : ∀ {recipient question context} w
     (answer : Information pin recipient question context) →
     Σ Work (λ continued →
-      afterInformation w (inj₂ answer) ≡ done (loop continued) ×
+      afterInformation w (inj₂ (just answer)) ≡ done (loop continued) ×
       Work.report continued ≡ Work.report w ×
       Work.pendingMessages continued ≡ Work.pendingMessages w)
   informationPreservesTask w answer = _ , refl , refl , refl
+
+  unansweredQuestionCleansUp : ∀ w recipient question context →
+    afterInformation {recipient} {question} {context} w (inj₂ nothing) ≡
+    interrupted w (Policy.questionPending recipient question context) "needs_answer" (error question nothing)
+  unansweredQuestionCleansUp w recipient question context = refl
 
   completionClaimRequiresReadback : ∀ w explanation →
     afterMessage w (Interaction.claim explanation) ≡
@@ -434,7 +446,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterModel w (response raw received checked) = done (loop (record w
     { pendingMessages = Work.pendingMessages w ++ Interaction.contents received }))
   afterModel w (invalidResponse raw failure checked) =
-    correct w (toList "agent message") (error (Display.fault display failure) nothing)
+    correctProtocol w (error (Display.fault display failure) nothing)
       (feedback "invalid_agent_message" (Display.fault display failure)
         "Use the declared message schema. Ask a question or explain an obstacle when work cannot proceed; use completion_claim only with an explanation of completion.")
   afterModel w (backendError failure) =

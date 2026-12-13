@@ -25,7 +25,7 @@ open import Data.Bool using (Bool; true; false; _∧_)
 open import Data.Bool.ListAction using (any)
 import Data.Integer.Properties as Integer
 open import Relation.Nullary using (does)
-open import Mimir.UUIDGroups using (_≟UUID_)
+open import Mimir.UUIDGroups using (UUID; _≟UUID_)
 open import Data.Empty using (⊥)
 open import Data.List using (List; []; _∷_; _++_)
 open import Data.Maybe using (Maybe; just; nothing)
@@ -34,6 +34,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text)
 import Mimir.ReviewObservation as O
 open import Mimir.Validation using (Fault)
+import Mimir.AgentInteraction as Interaction
 
 data Turn : Set where first fresh : Turn
 
@@ -44,12 +45,14 @@ data Signal : Set where
 -- Choices refer to the selected review, or to the service that failed.
 data Choice : Set where
   editReview chooseBackend restoreClient restoreReadAccess : Text → Choice
+  answerQuestion : Interaction.Audience → Text → Text → Choice
 
 data Obstacle : Set where
   backendUnavailable : Text → Obstacle
   modelStopped : Text → Maybe Signal → Obstacle
   toolStopped noSubmission : Text → Obstacle
   userDecision : Text → Obstacle
+  questionPending : Interaction.Audience → Text → Text → Obstacle
 
 data Next : Set where
   finished : Next
@@ -62,6 +65,7 @@ data Next : Set where
 pending : Turn → Obstacle → Next
 pending _ (backendUnavailable detail) = correctBackend detail
 pending _ (userDecision detail) = askOperator (editReview detail)
+pending _ (questionPending recipient question context) = askOperator (answerQuestion recipient question context)
 pending _ (modelStopped detail (just signal)) = onProvider signal
 pending first (modelStopped detail nothing) = enqueueFresh
 pending fresh (modelStopped detail nothing) = askOperator (chooseBackend detail)
@@ -75,7 +79,15 @@ afterRead turn obstacle O.unavailable = readAgain
 afterRead turn obstacle (O.malformed fault) = askOperator (restoreReadAccess (Fault.explanation fault))
 afterRead turn obstacle (O.found source valid (O.pending identity revision missing)) = pending turn obstacle
 afterRead turn obstacle (O.found source valid (O.corrected identity change)) = finished
+afterRead turn (questionPending recipient question context) (O.found source valid (O.confirmed acknowledgement)) =
+  askOperator (answerQuestion recipient question context)
 afterRead turn obstacle (O.found source valid (O.confirmed acknowledgement)) = finished
+
+confirmedReviewKeepsQuestion : ∀ chosen turn recipient question context source valid acknowledgement →
+  afterRead {selected = chosen} turn (questionPending recipient question context)
+    (O.found source valid (O.confirmed acknowledgement)) ≡
+  askOperator (answerQuestion recipient question context)
+confirmedReviewKeepsQuestion chosen turn recipient question context source valid acknowledgement = refl
 
 -- A failed turn goes behind every entry already waiting. New arrivals
 -- join the same end. No sorting of experience IDs is involved.
@@ -106,6 +118,9 @@ instructions (editReview detail) = detail ++ toList ". Open this revision in jud
 instructions (chooseBackend detail) = detail ++ toList ". Choose an available judge backend or restore the configured account in judge repair."
 instructions (restoreClient detail) = detail ++ toList ". Restore the configured MCP client or select a compatible client in judge repair."
 instructions (restoreReadAccess detail) = detail ++ toList ". Restore access to the identified source, then verify its current revision in judge repair."
+instructions (answerQuestion recipient question context) =
+  question ++ toList "\nContext: " ++ context ++
+  toList "\nOpen judge repair to answer this question. A fresh review uses the original source and your answer; you do not need to write a review."
 
 record Case : Set where
   constructor repair
@@ -120,6 +135,8 @@ data RestoredValidation : Set where
   correctionFeedbackRestored explanationAdmissionRestored : RestoredValidation
 
 data RemedyApplied (chosen : O.Pin) : Choice → Set where
+  answerReceived : ∀ {recipient question context} → (answer : Text) →
+    RemedyApplied chosen (answerQuestion recipient question context)
   reviewed : ∀ {detail row} → O.SnapshotValid row → O.Ack chosen row → RemedyApplied chosen (editReview detail)
   backendReady : ∀ {detail} → RemedyApplied chosen (chooseBackend detail)
   clientReady : ∀ {detail} → RemedyApplied chosen (restoreClient detail)
@@ -136,6 +153,10 @@ data CaseState (problem : Case) : Set where
 -- PostgreSQL rechecks the pin when registering the case. A racing save,
 -- source edit or deletion cannot create a stale request for a decision.
 data Publication (problem : Case) : Set where
+  openedQuestion : UUID → ∀ recipient question context row →
+    Case.choice problem ≡ answerQuestion recipient question context →
+    O.SnapshotValid row → O.IdentityMatches (Case.selected problem) row →
+    O.Snapshot.revision row ≡ O.Pin.sourceRevision (Case.selected problem) → Publication problem
   opened : ∀ row → O.SnapshotValid row → O.IdentityMatches (Case.selected problem) row →
     O.StillDeferred (O.deferred (O.Pin.identity (Case.selected problem))
       (O.Pin.sourceRevision (Case.selected problem))) row → Publication problem
@@ -163,6 +184,11 @@ exclusions (observedCase problem (remedyApplied evidence) ∷ rest) = exclusions
 remedyReleasesCase : ∀ problem evidence rest →
   exclusions (observedCase problem (remedyApplied evidence) ∷ rest) ≡ exclusions rest
 remedyReleasesCase problem evidence rest = refl
+
+answerReleasesQuestion : ∀ chosen recipient question context answer rest →
+  exclusions (observedCase (repair chosen (answerQuestion recipient question context))
+    (remedyApplied (answerReceived answer)) ∷ rest) ≡ exclusions rest
+answerReleasesQuestion chosen recipient question context answer rest = refl
 
 restoredHandlerReleasesPendingCase : ∀ chosen detail row valid identity pending repaired rest →
   exclusions (observedCase (repair chosen (editReview detail))

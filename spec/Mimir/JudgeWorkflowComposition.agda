@@ -48,6 +48,7 @@ module Compose (conversion : Conversion.Contract) (format : Encoding.Formatting)
   AlertEvidence : ∀ problem → W.Reply (W.openRepair problem (Recovery.instructions (Recovery.Case.choice problem))) → Set
   AlertEvidence problem (inj₁ _) = ⊤
   AlertEvidence problem (inj₂ (Recovery.opened _ _ _ _)) = Host.Recorded format (Host.review problem)
+  AlertEvidence problem (inj₂ (Recovery.openedQuestion identifier _ _ _ _ _ _ _ _)) = Host.Recorded format (Host.question identifier problem)
   AlertEvidence problem (inj₂ (Recovery.verificationNeeded _ _)) = Host.Recorded format (Host.review problem)
   AlertEvidence problem (inj₂ (Recovery.rescued _ _ _)) = ⊤
   AlertEvidence problem (inj₂ (Recovery.superseded _ _ _ _)) = ⊤

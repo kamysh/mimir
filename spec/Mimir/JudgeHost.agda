@@ -53,15 +53,23 @@ guidance (selectWorkingBackend detail) = detail ++ toList ". Choose an available
 -- incident queue deduplicates its key and makes a new message due immediately.
 data ActionRequired : Set where
   review : Recovery.Case → ActionRequired
+  question : UUID → Recovery.Case → ActionRequired
   prerequisite : Remedy → ActionRequired
 
 reviewKey : Encoding.Formatting → O.Pin → Text
-reviewKey format chosen = Encoding.Formatting.uuidText format (O.Pin.identity chosen) ++
+reviewKey format chosen = toList "review/" ++ Encoding.Formatting.uuidText format (O.Pin.identity chosen) ++
   toList "/" ++ toList (show (O.Pin.sourceRevision chosen))
 
 savedReview : Encoding.Formatting → O.Pin → Mail.Event
 savedReview format chosen = Mail.event (toList "judge-review") (reviewKey format chosen)
   Mail.recovery (just (toList "PostgreSQL confirmed this source revision's review."))
+
+-- A question has its own PostgreSQL-issued identity. Answering it resolves
+-- that request for information; review completion still requires its receipt.
+answeredQuestion : Encoding.Formatting → UUID → O.Pin → Text → Mail.Event
+answeredQuestion format identifier chosen answer = Mail.event (toList "judge-review")
+  (reviewKey format chosen ++ toList "/question/" ++ Encoding.Formatting.uuidText format identifier)
+  Mail.recovery (just (toList "The user's answer is saved. A fresh review uses the original source and the answer."))
 
 alert : Encoding.Formatting → ActionRequired → Mail.Event
 alert format (review problem) = Mail.event (toList "judge-review") (reviewKey format chosen)
@@ -72,6 +80,11 @@ alert format (review problem) = Mail.event (toList "judge-review") (reviewKey fo
   chosen = Recovery.Case.selected problem
   identity = Encoding.Formatting.uuidText format (O.Pin.identity chosen)
   revision = toList (show (O.Pin.sourceRevision chosen))
+alert format (question identifier problem) = Mail.event (toList "judge-review")
+  (reviewKey format chosen ++ toList "/question/" ++ Encoding.Formatting.uuidText format identifier)
+  (Mail.failure (toList "review_needs_answer") (Recovery.instructions (Recovery.Case.choice problem)))
+  (just (Recovery.instructions (Recovery.Case.choice problem)))
+  where chosen = Recovery.Case.selected problem
 alert format (prerequisite remedy) = Mail.event (toList "judge") (codeOf remedy)
   (Mail.failure (codeOf remedy) (guidance remedy)) (just (guidance remedy))
   where
@@ -88,6 +101,19 @@ restoredPrerequisite : Encoding.Formatting → Remedy → Mail.Event
 restoredPrerequisite format remedy = Mail.event (Mail.Event.source original)
   (Mail.Event.incidentKey original) Mail.recovery (just (toList "The judge verified the prerequisite is available again."))
   where original = alert format (prerequisite remedy)
+
+answeredQuestionMatchesAlert : ∀ format identifier problem answer →
+  Mail.Event.incidentKey (answeredQuestion format identifier (Recovery.Case.selected problem) answer) ≡
+  Mail.Event.incidentKey (alert format (question identifier problem))
+answeredQuestionMatchesAlert format identifier problem answer = refl
+
+answerWithdrawsUnsentQuestion : ∀ format identifier chosen answer identity now before active →
+  Mail.Incident.activeCode before ≡ just active →
+  Mail.Incident.deliveredCode before ≡ nothing →
+  Mail.Incident.outbox (Mail.reconcile identity now before
+    (answeredQuestion format identifier chosen answer)) ≡ nothing
+answerWithdrawsUnsentQuestion format identifier chosen answer identity now before active same unsent
+  rewrite same | unsent = refl
 
 -- The storage adapter supplies the pre- and post-state of the matching
 -- incident. Repeated reports reuse its delivery state.
@@ -108,6 +134,8 @@ newActionIsDueNow : ∀ format action (receipt : Recorded format action) →
   Σ Mail.Alert (λ queued → Mail.Incident.outbox (Reconciled.after receipt) ≡ just queued ×
     Mail.Alert.nextDue queued ≡ Reconciled.now receipt)
 newActionIsDueNow format (review problem) receipt inactive
+  rewrite Reconciled.applied receipt = Mail.firstFailureAlertIsDueNow _ _ _ _ _ _ _ _ inactive
+newActionIsDueNow format (question identifier problem) receipt inactive
   rewrite Reconciled.applied receipt = Mail.firstFailureAlertIsDueNow _ _ _ _ _ _ _ _ inactive
 newActionIsDueNow format (prerequisite remedy) receipt inactive
   rewrite Reconciled.applied receipt = Mail.firstFailureAlertIsDueNow _ _ _ _ _ _ _ _ inactive

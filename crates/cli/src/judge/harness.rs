@@ -2,13 +2,12 @@
 //! direct access to the database or MCP process.
 use super::{
     config::{Backend as Kind, LlmConfig},
-    process,
+    interaction, process,
     runner::{Action, Backend},
     state::SourceFailure,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mimir_core::learning::ExperienceState;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
@@ -18,8 +17,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use uuid::Uuid;
-
-const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{"calls":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"arguments_json":{"type":"string"}},"required":["name","arguments_json"]}}},"required":["calls"]}"#;
 
 /// A provider-declared usage limit (e.g. the claude.ai 5-hour window). The
 /// judge classifies it separately from an opaque backend failure: the repair
@@ -52,37 +49,6 @@ fn classify_exit(error: &anyhow::Error) -> Option<ProviderLimit> {
     let exit = error.downcast_ref::<process::HarnessExit>()?;
     let envelope = serde_json::from_str::<Value>(&exit.output).ok()?;
     usage_limit_message(&envelope).map(|message| ProviderLimit { message })
-}
-
-/// Bound for a single replayed tool result, and for the whole history.
-/// The review protocol re-sends every tool result with each model turn, so
-/// an unbounded result (query_learning_context can return megabytes) blows
-/// the provider's prompt limit on the next turn.
-const MAX_REPLAY_ENTRY_CHARS: usize = 64 * 1024;
-const MAX_REPLAY_TOTAL_CHARS: usize = 256 * 1024;
-
-/// A tool result within the entry bound is replayed as-is; a larger one is
-/// replayed as a truncated preview with an explicit flag, so the model
-/// never mistakes the preview for the complete result.
-fn bounded_history_entry(result: &Value) -> Value {
-    let text = result.to_string();
-    if text.len() <= MAX_REPLAY_ENTRY_CHARS {
-        return json!({"tool_results":[{"result":result}]});
-    }
-    let preview: String = text.chars().take(MAX_REPLAY_ENTRY_CHARS).collect();
-    json!({"tool_results":[{"truncated":true,"result_preview":preview}]})
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reply {
-    calls: Vec<Call>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    name: String,
-    arguments_json: String,
 }
 
 struct RunDir(PathBuf);
@@ -134,27 +100,7 @@ fn read_answer(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn parse_reply(value: Value) -> Result<(Value, VecDeque<Action>)> {
-    let reply: Reply = serde_json::from_value(value.clone()).map_err(|error| {
-        SourceFailure::json("invalid harness reply", value.to_string().as_bytes(), error)
-    })?;
-    let actions = reply
-        .calls
-        .into_iter()
-        .map(|call| match serde_json::from_str(&call.arguments_json) {
-            Ok(arguments) => Action::Tool {
-                name: call.name,
-                arguments,
-            },
-            Err(error) => Action::RejectedTool {
-                name: call.name,
-                source: SourceFailure::json(
-                    "invalid harness tool arguments",
-                    call.arguments_json.as_bytes(),
-                    error,
-                ),
-            },
-        })
-        .collect();
+    let actions = interaction::decode(value.clone());
     Ok((value, actions))
 }
 
@@ -244,6 +190,7 @@ impl<'a> Harness<'a> {
     }
 
     fn arguments(&self, work: &RunDir) -> Result<Vec<String>> {
+        let schema_json = interaction::schema().to_string();
         let model = self.config.model.clone();
         Ok(match self.config.backend {
             Kind::ClaudeCode => {
@@ -271,7 +218,7 @@ impl<'a> Harness<'a> {
                     "--output-format",
                     "json",
                     "--json-schema",
-                    SCHEMA,
+                    &schema_json,
                 ]
                 .into_iter()
                 .map(str::to_owned)
@@ -279,7 +226,7 @@ impl<'a> Harness<'a> {
                 args
             }
             Kind::Codex => {
-                let schema = work.write("schema.json", SCHEMA.as_bytes())?;
+                let schema = work.write("schema.json", schema_json.as_bytes())?;
                 let mut args = vec![
                     "exec".into(),
                     // Machine output avoids duplicating the complete prompt in diagnostics.
@@ -346,18 +293,8 @@ impl<'a> Harness<'a> {
             self.pending.clear();
         }
         if let Some(result) = last {
-            self.history.push(bounded_history_entry(result));
-            // Bound the whole replayed history: drop the oldest entries when
-            // the total exceeds the budget, so a series of large results
-            // cannot push the prompt past the provider's limit.
-            let mut total: usize = self
-                .history
-                .iter()
-                .map(|entry| entry.to_string().len())
-                .sum();
-            while total > MAX_REPLAY_TOTAL_CHARS && !self.history.is_empty() {
-                total -= self.history.remove(0).to_string().len();
-            }
+            self.history
+                .push(json!({"tool_results":[{"result":result}]}));
         }
         if let Some(action) = self.pending.pop_front() {
             return Ok(action);
@@ -365,13 +302,14 @@ impl<'a> Harness<'a> {
         let work = RunDir::new()?;
         self.check_capabilities(&work).await?;
         let payload = json!({
-            "instructions":format!("Review only this pinned experience. Use the supplied tools through calls; do not execute tools yourself. {} The host enforces project {}, experience {}, source revision {}, and review revision {}. Return an empty calls array only when you have finished.",
+            "instructions":format!("Review only this pinned experience. Use the supplied tools through call messages; do not execute tools yourself. {} The host enforces project {}, experience {}, source revision {}, and review revision {}.",
                 super::review_guidance(selected), selected.experience.project, selected.experience.id, selected.revision, selected.review_revision),
             "experience":selected,
             "tools":tools,
             "history":self.history,
-            "response_schema":serde_json::from_str::<Value>(SCHEMA)?,
-            "protocol":"Return one JSON object matching response_schema. Calls are executed in array order, and each receives a result. arguments_json is a JSON object encoded as a string. Never execute tools directly."
+            "response_schema":interaction::schema(),
+            "interaction_instructions":interaction::instructions(),
+            "protocol":"Return one JSON object matching response_schema. Supply message and following_messages in execution order. arguments_json is a JSON object encoded as a string. Never execute tools directly. Questions and obstacles are not completion."
         });
         let bytes = serde_json::to_vec(&payload)?;
         let args = self.arguments(&work)?;
@@ -386,9 +324,10 @@ impl<'a> Harness<'a> {
         };
         let reply_value = match self.config.backend {
             Kind::ClaudeCode => {
-                let wrapper: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-                    SourceFailure::json("invalid Claude result", &output.stdout, error)
-                })?;
+                let wrapper: Value =
+                    mimir_core::json_input::value(&output.stdout).map_err(|error| {
+                        SourceFailure::json("invalid Claude result", &output.stdout, error)
+                    })?;
                 if wrapper["is_error"] == true {
                     if let Some(message) = usage_limit_message(&wrapper) {
                         return Err(ProviderLimit { message }.into());
@@ -402,7 +341,7 @@ impl<'a> Harness<'a> {
                     let result = wrapper["result"]
                         .as_str()
                         .ok_or_else(|| anyhow!("Claude result missing"))?;
-                    serde_json::from_str(result).map_err(|error| {
+                    mimir_core::json_input::value(result.as_bytes()).map_err(|error| {
                         SourceFailure::json(
                             "invalid Claude structured result",
                             result.as_bytes(),
@@ -413,11 +352,11 @@ impl<'a> Harness<'a> {
             }
             Kind::Codex => {
                 let answer = read_answer(&work.path().join("answer.json"))?;
-                serde_json::from_slice(&answer).map_err(|error| {
+                mimir_core::json_input::value(&answer).map_err(|error| {
                     SourceFailure::json("invalid Codex structured result", &answer, error)
                 })?
             }
-            Kind::Command => serde_json::from_slice(&output.stdout).map_err(|error| {
+            Kind::Command => mimir_core::json_input::value(&output.stdout).map_err(|error| {
                 SourceFailure::json("invalid command result", &output.stdout, error)
             })?,
             Kind::Api => bail!("API backend is not a harness"),
@@ -425,11 +364,19 @@ impl<'a> Harness<'a> {
         let (reply, calls) = parse_reply(reply_value)?;
         self.history.push(json!({"assistant":reply}));
         self.pending = calls;
-        Ok(self.pending.pop_front().unwrap_or(Action::Done))
+        self.pending
+            .pop_front()
+            .ok_or_else(|| anyhow!("decoded response has no message"))
     }
 }
 
 impl Backend for Harness<'_> {
+    fn restart(&mut self) {
+        self.selected_id = None;
+    }
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
     fn next<'a>(
         &'a mut self,
         selected: &'a ExperienceState,
@@ -445,23 +392,6 @@ mod tests {
     use super::*;
     use crate::judge::state::Report;
     use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn oversized_tool_results_are_replayed_as_bounded_previews() {
-        let small = json!({"ok": true});
-        let entry = bounded_history_entry(&small);
-        assert_eq!(entry["tool_results"][0]["result"], json!({"ok": true}));
-        let large = json!({"blob": "x".repeat(MAX_REPLAY_ENTRY_CHARS + 10)});
-        let entry = bounded_history_entry(&large);
-        assert_eq!(entry["tool_results"][0]["truncated"], true);
-        assert!(
-            entry["tool_results"][0]["result_preview"]
-                .as_str()
-                .unwrap()
-                .len()
-                <= MAX_REPLAY_ENTRY_CHARS
-        );
-    }
 
     #[test]
     fn usage_limit_envelope_yields_the_provider_message() {
@@ -536,9 +466,9 @@ case "$model" in
   overflow-stderr) head -c 65537 /dev/zero >&2 ;;
 esac
 if [ "$(wc -c < "${0}.payload")" -gt 65536 ]; then
-  reply='{"calls":[]}'
+  reply='{"message":{"kind":"completion_claim","explanation":"The review is saved."},"following_messages":[]}'
 else
-  reply='{"calls":[{"name":"experience_history","arguments_json":"{}"}]}'
+  reply='{"message":{"kind":"call","name":"experience_history","arguments_json":"{}"},"following_messages":[]}'
 fi
 case "$kind" in
   codex)
@@ -576,7 +506,7 @@ esac
     }
 
     #[tokio::test]
-    async fn oversized_history_is_replayed_as_a_bounded_preview() {
+    async fn complete_history_is_delivered_to_every_harness() {
         for backend in ["codex", "claude-code", "command"] {
             let work = RunDir::new().unwrap();
             let program = fixture(&work);
@@ -593,23 +523,19 @@ esac
                 .step(&selected, Some(&history), &tools)
                 .await
                 .unwrap();
-            assert!(matches!(action, Action::Done));
+            assert!(matches!(action, Action::CompletionClaim { .. }));
             let delivered: Value = serde_json::from_slice(
                 &fs::read(work.path().join("harness-fixture.payload")).unwrap(),
             )
             .unwrap();
-            // The replay is bounded: an oversized result is delivered as a
-            // truncated preview with an explicit flag, never verbatim.
             assert_eq!(
-                delivered["history"][1]["tool_results"][0]["truncated"],
-                json!(true)
+                delivered["history"][1]["tool_results"][0]["result"],
+                history
             );
-            assert!(
-                delivered["history"][1]["tool_results"][0]["result_preview"]
-                    .as_str()
-                    .unwrap()
-                    .len()
-                    <= MAX_REPLAY_ENTRY_CHARS
+            assert_eq!(delivered["response_schema"], interaction::schema());
+            assert_eq!(
+                delivered["interaction_instructions"],
+                json!(interaction::instructions())
             );
             assert_eq!(
                 delivered["experience"]["experience"]["id"],
@@ -659,9 +585,10 @@ esac
     #[test]
     fn complete_call_array_is_queued_in_order() {
         let calls: Vec<_> = (0..65)
-            .map(|n| json!({"name":"get_experience","arguments_json":json!({"n":n}).to_string()}))
+            .map(|n| json!({"kind":"call","name":"get_experience","arguments_json":json!({"n":n}).to_string()}))
             .collect();
-        let (_, actions) = parse_reply(json!({"calls":calls})).unwrap();
+        let (_, actions) =
+            parse_reply(json!({"message":calls[0],"following_messages":calls[1..]})).unwrap();
         assert_eq!(actions.len(), 65);
         for (n, action) in actions.into_iter().enumerate() {
             let Action::Tool { arguments, .. } = action else {
@@ -674,14 +601,14 @@ esac
     #[test]
     fn malformed_arguments_are_a_recoverable_tool_request() {
         let (_, mut actions) = parse_reply(json!({
-            "calls": [{"name": "review_experience", "arguments_json": "{\"review\": }"}]
+            "message": {"kind":"call", "name": "review_experience", "arguments_json": "{\"review\": }"}, "following_messages":[]
         }))
         .unwrap();
         let Action::RejectedTool { name, source } = actions.pop_front().unwrap() else {
             panic!("expected rejected tool call")
         };
         assert_eq!(name, "review_experience");
-        assert_eq!(source.stage, "invalid harness tool arguments");
+        assert_eq!(source.stage, "invalid agent tool arguments");
         assert!(source.detail.contains("line 1 column"));
         assert_eq!(source.excerpt, "{\"review\": }");
         let mut report = Report::new("blocked", 1, 0, 0, 1, 0);

@@ -15,7 +15,11 @@ fn mail_detail(detail: &str) -> String {
 }
 
 fn review_key(review: &DeferredReview) -> String {
-    format!("review/{}/{}", review.id, review.revision)
+    let key = format!("review/{}/{}", review.id, review.revision);
+    match review.repair.as_ref().and_then(|case| case.question_id) {
+        Some(question) => format!("{key}/question/{question}"),
+        None => key,
+    }
 }
 
 const REVIEW_SOURCE: &str = "judge-review";
@@ -57,10 +61,27 @@ fn review_failure(
     review: &DeferredReview,
 ) -> Option<Event> {
     let repair = review.repair.as_ref()?;
+    let action = if repair.dialogue.is_some() {
+        "Run this command to read the question and provide your answer:"
+    } else {
+        "Run this command to open the review, choose a correction, and save it:"
+    };
     let mut details = format!(
-        "Experience: {}\nSource revision: {}\nProblem: {}\n\nRun this command to open the review, choose a correction, and save it:\n{}",
-        review.id, review.revision, repair.explanation, repair_command(settings, state_dir, review)
+        "Experience: {}\nSource revision: {}\nProblem: {}\n\n{action}\n{}",
+        review.id,
+        review.revision,
+        repair.explanation,
+        repair_command(settings, state_dir, review)
     );
+    if let Some(message) = &repair.dialogue {
+        match message {
+            super::interaction::Message::Question { question, context, .. } =>
+                details.push_str(&format!("\n\nQuestion: {question}\nContext: {context}\nThe repair command asks for your answer; you do not need to write a review.")),
+            super::interaction::Message::Obstacle { reason, requested_remedy, .. } =>
+                details.push_str(&format!("\n\nReason: {reason}\nRequested remedy: {requested_remedy}\nThe repair command asks for the information needed to continue.")),
+            _ => {}
+        }
+    }
     if let Some(id) = repair.diagnostic_id {
         details.push_str(&format!(
             "\nRead the failure explanation: {}",
@@ -75,6 +96,7 @@ fn review_failure(
         status: EventStatus::Failure {
             code: match repair.remedy {
                 state::Remedy::EditReview => "review_requires_repair",
+                state::Remedy::AnswerQuestion => "review_needs_answer",
                 state::Remedy::ChooseBackend => "review_needs_backend",
                 state::Remedy::RestoreClient => "review_needs_client",
                 state::Remedy::RestoreRead => "review_needs_readback",
@@ -108,6 +130,19 @@ pub(super) fn review_recovered(
             "PostgreSQL confirmed a saved review for experience {} at source revision {}.",
             review.id, review.revision
         )),
+    })?;
+    AVAILABLE.notify_one();
+    Ok(())
+}
+
+pub(super) fn question_answered(
+    settings: &RuntimeConfig,
+    state_dir: &std::path::Path,
+    saved: &super::cases::SavedAnswer,
+) -> Result<()> {
+    Notifier::new(&settings.email, state_dir)?.enqueue(&Event {
+        source: REVIEW_SOURCE.into(), incident_key: review_key(saved.review()), status: EventStatus::Recovery,
+        details: Some("Your answer to this question is saved. Mimir checks the stored review and starts a fresh attempt when review work remains.".into()),
     })?;
     AVAILABLE.notify_one();
     Ok(())
@@ -346,6 +381,26 @@ pub fn start_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_notifications_have_stable_individual_keys() {
+        let mut case = state::RepairCase::new(
+            state::Remedy::AnswerQuestion,
+            "An answer is needed",
+            "Context".into(),
+        );
+        case.question_id = Some(Uuid::new_v4());
+        let mut held = state::DeferredReview {
+            id: Uuid::new_v4(),
+            revision: 1,
+            repair: Some(case),
+        };
+        let original = review_key(&held);
+        held.repair.as_mut().unwrap().diagnostic_id = Some(Uuid::new_v4());
+        assert_eq!(review_key(&held), original);
+        held.repair.as_mut().unwrap().question_id = Some(Uuid::new_v4());
+        assert_ne!(review_key(&held), original);
+    }
 
     #[tokio::test]
     async fn queued_alerts_retry_while_daily_statistics_wait_for_postgres() {
