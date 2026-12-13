@@ -12,7 +12,31 @@ use std::{
 };
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
+// Approved resource pacing: roughly 12 retries/minute, at most five seconds
+// of additional recovery detection delay. Never expires a running operation.
 const DATABASE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct DatabaseEpisode {
+    reported: bool,
+}
+
+impl DatabaseEpisode {
+    fn failed(&mut self) -> bool {
+        let first = !self.reported;
+        self.reported = true;
+        first
+    }
+
+    fn confirmed(&mut self, ready: bool) -> bool {
+        if ready && self.reported {
+            self.reported = false;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 pub(super) fn temporary_database_failure(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
@@ -45,15 +69,40 @@ pub(super) fn temporary_database_failure(error: &anyhow::Error) -> bool {
     })
 }
 
-fn record_outage(state_dir: Option<&Path>, error: &anyhow::Error) {
+fn record_outage(config: Option<&Path>, state_dir: Option<&Path>, error: &anyhow::Error) {
     record_startup_failure(
-        None,
+        config,
         state_dir,
         "database_unavailable",
         error,
         Some("reconnecting_database"),
     );
     eprintln!("PostgreSQL is unavailable; Mimir will retry the connection: {error:#}");
+    database_notice(config, state_dir, Some(&format!("{error:#}")));
+}
+
+fn database_notice(config: Option<&Path>, state_dir: Option<&Path>, failure: Option<&str>) {
+    if let Ok(directory) = super::state::resolve(state_dir) {
+        if let Err(error) = super::notification::database_event(config, &directory, failure) {
+            eprintln!("Cannot enqueue the database status email: {error:#}");
+        }
+    }
+    if let Ok(settings) = config::load(config) {
+        let message = match failure {
+            Some(reason) => {
+                format!("PostgreSQL unavailable; automatic reconnection active: {reason}")
+            }
+            None => "PostgreSQL connection restored; database readback confirmed.".into(),
+        };
+        if let Err(error) = settings
+            .operations
+            .logging
+            .prepare()
+            .and_then(|()| settings.operations.logging.event("judge", &message))
+        {
+            eprintln!("Cannot save the database status to the operational log: {error:#}");
+        }
+    }
 }
 
 async fn configuration_change(events: &mut Option<ConfigEvents>) -> anyhow::Result<()> {
@@ -117,7 +166,7 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
     };
     let mut subscription: Option<WorkSubscription> = None;
     let mut session = super::recovery::Session::default();
-    let mut in_outage = false;
+    let mut outage = DatabaseEpisode::default();
     loop {
         // A backlog can keep us scanning for hours. Consume configuration
         // and operator events between batches as well as during an idle wait.
@@ -151,15 +200,13 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
             match subscribed {
                 Ok(listener) => {
                     subscription = Some(listener);
-                    in_outage = false;
                 }
                 Err((reason, error)) => {
                     let reconnect = reason == "database_unavailable";
                     if reconnect {
-                        if !in_outage {
-                            record_outage(state_dir.as_deref(), &error);
+                        if outage.failed() {
+                            record_outage(config.as_deref(), state_dir.as_deref(), &error);
                         }
-                        in_outage = true;
                     } else {
                         record_startup_failure(
                             config.as_deref(),
@@ -171,7 +218,6 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                         eprintln!("Cannot start review work: {error:#}. Correct the prerequisite and edit the configuration or run `kill -HUP {}` to retry.", std::process::id());
                     }
                     if wait_for_retry(&mut retry, &mut files, reconnect).await {
-                        in_outage = false;
                         if let Ok(path) = config::resolved_path(config.as_deref()) {
                             files = ConfigEvents::new(&path).ok();
                         }
@@ -188,6 +234,10 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
         // Every new subscription is followed by a pending-work query, including
         // after reconnecting. Notifications during the query remain queued.
         let outcome = run_once(config.clone(), state_dir.clone(), true, &mut session).await;
+        if outage.confirmed(outcome.database_ready) {
+            eprintln!("PostgreSQL connection restored; database readback confirmed.");
+            database_notice(config.as_deref(), state_dir.as_deref(), None);
+        }
         if let Ok(path) = super::state::resolve(state_dir.as_deref()) {
             if let Ok(Some(state)) = super::state::State::lock(path) {
                 let phase = match &outcome.next {
@@ -212,17 +262,23 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
             }
             Next::Reconnect => {
                 subscription = None;
-                wait_for_retry(&mut retry, &mut files, true).await;
+                let error = anyhow::anyhow!(outcome.failure_detail.unwrap_or_else(|| {
+                    "The database connection was lost during review work.".into()
+                }));
+                if outage.failed() {
+                    record_outage(config.as_deref(), state_dir.as_deref(), &error);
+                } else {
+                    wait_for_retry(&mut retry, &mut files, true).await;
+                }
             }
             Next::WorkEvent => {
                 tokio::select! {
                     changed = subscription.as_mut().expect("subscribed before querying").changed() => {
                         if let Err(error) = changed {
                             subscription = None;
-                            record_outage(state_dir.as_deref(), &error);
-                            in_outage = true;
-                            if wait_for_retry(&mut retry, &mut files, true).await {
-                                in_outage = false;
+                            if outage.failed() {
+                                record_outage(config.as_deref(), state_dir.as_deref(), &error);
+                            } else if wait_for_retry(&mut retry, &mut files, true).await {
                                 _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
                             }
                         }
@@ -263,12 +319,11 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                 };
                 subscription = None;
                 if let Some(error) = database_error {
-                    record_outage(state_dir.as_deref(), &error);
-                    in_outage = true;
-                    if !wait_for_retry(&mut retry, &mut files, true).await {
+                    if outage.failed() {
+                        record_outage(config.as_deref(), state_dir.as_deref(), &error);
+                    } else if !wait_for_retry(&mut retry, &mut files, true).await {
                         continue;
                     }
-                    in_outage = false;
                 }
                 if check_mail {
                     _mail =
@@ -276,5 +331,24 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outage_reports_once_and_requires_confirmed_readback_to_recover() {
+        let mut episode = DatabaseEpisode::default();
+        assert!(!episode.confirmed(true), "startup health is not a recovery");
+        assert!(episode.failed());
+        for _ in 0..10_000 {
+            assert!(!episode.failed(), "connection retries cannot flood logs");
+            assert!(!episode.confirmed(false));
+        }
+        assert!(episode.confirmed(true));
+        assert!(!episode.confirmed(true));
+        assert!(episode.failed(), "a later outage is a new incident");
     }
 }

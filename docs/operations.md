@@ -111,13 +111,28 @@ repair verifies access before allowing another submission. Closing the dialog
 leaves that revision pending. Other reviews can continue.
 
 If PostgreSQL refuses the connection at startup or a work subscription drops,
-the watcher retries every five seconds until it reconnects. For example, if
+the watcher reconnects immediately after detecting a lost live connection,
+then spaces failed attempts five seconds apart until it reconnects. For example, if
 Mimir starts before PostgreSQL after a reboot, the delay avoids a tight loop
 and lets work resume automatically. The watcher also detects a disconnect
 while it is waiting for repair after a blocked batch. After subscribing,
 it immediately checks for work queued during the outage. This timer runs
 only while disconnected.
-Mimir records one diagnostic per outage, even when many retries fail.
+Mimir records and logs the outage once, even when many retries fail or the
+configuration is reloaded. A subscription alone does not establish recovery:
+a successful database-backed readback closes the outage and is reported once.
+
+With email enabled, a failure queues mail immediately. While the same failure
+remains unresolved, reminders are due 1 hour, 8 hours and 24 hours after its
+first observation, then every 24 hours. Confirmed recovery queues one recovery
+email and cancels further reminders. These elapsed times survive watcher
+restarts and are independent of the daily statistics delivery time. After
+downtime, missed reminders coalesce into one current message; they are not
+sent as a burst. Repeated connection checks produce no additional mail or
+log entries. SMTP delivery still uses the configured `timeout_seconds`,
+`retry_seconds` and `max_attempts`. A pending or exhausted delivery is retained;
+reminders cannot reset its attempt budget. Restore mail delivery and verify
+the configured account if that budget is exhausted.
 
 For failures that require a repair, correct the reported problem and edit the
 configuration or send `kill -HUP WATCHER_PID` to start a fresh attempt. When

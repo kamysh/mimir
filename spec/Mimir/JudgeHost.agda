@@ -107,13 +107,12 @@ answeredQuestionMatchesAlert : ∀ format identifier problem answer →
   Mail.Event.incidentKey (alert format (question identifier problem))
 answeredQuestionMatchesAlert format identifier problem answer = refl
 
-answerWithdrawsUnsentQuestion : ∀ format identifier chosen answer identity now before active →
+answerCancelsQuestionReminders : ∀ format identifier chosen answer identity now before active →
   Mail.Incident.activeCode before ≡ just active →
-  Mail.Incident.deliveredCode before ≡ nothing →
-  Mail.Incident.outbox (Mail.reconcile identity now before
+  Mail.Incident.reminderPlan (Mail.reconcile identity now before
     (answeredQuestion format identifier chosen answer)) ≡ nothing
-answerWithdrawsUnsentQuestion format identifier chosen answer identity now before active same unsent
-  rewrite same | unsent = refl
+answerCancelsQuestionReminders format identifier chosen answer identity now before active same
+  rewrite same = refl
 
 -- The storage adapter supplies the pre- and post-state of the matching
 -- incident. Repeated reports reuse its delivery state.

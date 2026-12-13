@@ -176,6 +176,58 @@ struct Incident {
     active_code: Option<String>,
     delivered_code: Option<String>,
     outbox: Option<Alert>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reminder: Option<Reminder>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Reminder {
+    started: u64,
+    next_due: u64,
+    summary: String,
+    details: Option<String>,
+}
+
+fn next_reminder_after(started: u64, current: u64) -> u64 {
+    let elapsed = current.saturating_sub(started);
+    let offset = if elapsed < 3600 {
+        3600
+    } else if elapsed < 8 * 3600 {
+        8 * 3600
+    } else {
+        (elapsed / 86400).saturating_add(1).saturating_mul(86400)
+    };
+    started.saturating_add(offset)
+}
+
+fn queue_reminder(incident: &mut Incident, current: u64) -> bool {
+    if incident.outbox.is_some() {
+        return false;
+    }
+    let (Some(code), Some(reminder)) = (&incident.active_code, &mut incident.reminder) else {
+        return false;
+    };
+    if current < reminder.next_due {
+        return false;
+    }
+    let event = Event {
+        source: incident.source.clone(),
+        incident_key: incident.incident_key.clone(),
+        status: EventStatus::Failure {
+            code: code.clone(),
+            summary: format!("Still unresolved: {}", reminder.summary),
+        },
+        details: reminder.details.clone(),
+    };
+    incident.outbox = Some(Alert::new(
+        AlertKind::Failure,
+        &event,
+        code,
+        &format!("Still unresolved: {}", reminder.summary),
+        current,
+    ));
+    reminder.next_due = next_reminder_after(reminder.started, current);
+    true
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -238,15 +290,30 @@ fn reconcile(incident: &mut Incident, event: &Event, now: u64) {
             if incident.active_code.as_deref() != Some(code) {
                 incident.active_code = Some(code.clone());
                 incident.outbox = Some(Alert::new(AlertKind::Failure, event, code, summary, now));
+                incident.reminder = None;
+            }
+            // Old state has no schedule anchor. Initialize it once when the
+            // failure is observed again, preserving any pending delivery.
+            if incident.reminder.is_none() {
+                incident.reminder = Some(Reminder {
+                    started: now,
+                    next_due: next_reminder_after(now, now),
+                    summary: summary.clone(),
+                    details: event.details.clone(),
+                });
             }
         }
         EventStatus::Progress => {}
         EventStatus::Recovery => {
-            if incident.active_code.take().is_some() {
-                incident.outbox = incident
-                    .delivered_code
-                    .as_deref()
-                    .map(|code| Alert::new(AlertKind::Recovery, event, code, "Recovered", now));
+            if let Some(code) = incident.active_code.take() {
+                incident.outbox = Some(Alert::new(
+                    AlertKind::Recovery,
+                    event,
+                    &code,
+                    "Recovered",
+                    now,
+                ));
+                incident.reminder = None;
             }
         }
     }
@@ -329,6 +396,15 @@ impl<'a> Notifier<'a> {
             .filter_map(|incident| incident.outbox.as_ref())
             .filter(|alert| alert.delivery == Delivery::Pending)
             .map(|alert| alert.next_due)
+            .chain(
+                outbox
+                    .incidents
+                    .values()
+                    .filter(|incident| incident.outbox.is_none() && incident.active_code.is_some())
+                    .filter_map(|incident| {
+                        incident.reminder.as_ref().map(|reminder| reminder.next_due)
+                    }),
+            )
             .min();
         if !include_digest {
             return Ok(alert_due);
@@ -367,6 +443,7 @@ impl<'a> Notifier<'a> {
             });
         let before = incident.clone();
         reconcile(incident, event, current);
+        queue_reminder(incident, current);
         let result = outcome(incident);
         if *incident != before {
             state.write(&outbox)?;
@@ -443,30 +520,7 @@ impl<'a> Notifier<'a> {
             return Ok(Vec::new());
         }
         let current = now();
-        let pending = {
-            let state = StateDir::lock(&self.state_dir)?;
-            let outbox: Outbox = state.read()?.unwrap_or_default();
-            ensure!(
-                outbox.schema_version == 1,
-                "unsupported notification state version"
-            );
-            outbox
-                .incidents
-                .iter()
-                .filter(|(_, incident)| {
-                    incident.outbox.as_ref().is_some_and(|alert| {
-                        alert.delivery == Delivery::Pending && alert.next_due <= current
-                    })
-                })
-                .map(|(key, incident)| {
-                    (
-                        key.clone(),
-                        incident.source.clone(),
-                        incident.incident_key.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
+        let pending = self.due_messages(current)?;
         let mut outcomes = Vec::new();
         for (key, source, incident) in pending {
             outcomes.push((
@@ -476,6 +530,38 @@ impl<'a> Notifier<'a> {
             ));
         }
         Ok(outcomes)
+    }
+
+    fn due_messages(&self, current: u64) -> Result<Vec<(String, String, String)>> {
+        let state = StateDir::lock(&self.state_dir)?;
+        let mut outbox: Outbox = state.read()?.unwrap_or_default();
+        ensure!(
+            outbox.schema_version == 1,
+            "unsupported notification state version"
+        );
+        let mut changed = false;
+        for incident in outbox.incidents.values_mut() {
+            changed |= queue_reminder(incident, current);
+        }
+        if changed {
+            state.write(&outbox)?;
+        }
+        Ok(outbox
+            .incidents
+            .iter()
+            .filter(|(_, incident)| {
+                incident.outbox.as_ref().is_some_and(|alert| {
+                    alert.delivery == Delivery::Pending && alert.next_due <= current
+                })
+            })
+            .map(|(key, incident)| {
+                (
+                    key.clone(),
+                    incident.source.clone(),
+                    incident.incident_key.clone(),
+                )
+            })
+            .collect())
     }
 
     /// An operator has corrected delivery settings or requested a check after
@@ -613,6 +699,9 @@ impl<'a> Notifier<'a> {
                     AlertKind::Recovery => None,
                 };
                 incident.outbox = None;
+                if let Some(reminder) = &mut incident.reminder {
+                    reminder.next_due = next_reminder_after(reminder.started, current);
+                }
                 Outcome::Sent
             }
             Err(failure) => {

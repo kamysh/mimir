@@ -25,7 +25,7 @@ proof that Rust implements every Agda statement.
 | History was shortened at 64 KiB per entry and 256 KiB overall. | Evidence and previous answers could vanish without a user decision. | Replay keeps complete entries and complete history. No replacement work or result cap is introduced. Provider capacity errors retain their normal recovery path. |
 | JSON objects were decoded into maps before repeated fields were checked. | Conflicting message kinds or recipients could be silently overwritten. | The existing MCP duplicate-field decoder is shared with both judge transports and tool-argument decoding. |
 | A background question had no answer path. | The operator was asked to construct a review instead of answer the actual question. | The existing repair command displays the question and context, saves the answer in PostgreSQL and restarts from the stored source. A changed question rejects a stale answer. Existing database notifications wake the watcher. |
-| Several questions shared one notification identity. | A later question could be suppressed as a repeated alert. | PostgreSQL assigns each question's UUID. Repeated delivery of that question reuses it; a new question gets its own alert. Saving an answer clears that question's outstanding mail without claiming review completion. |
+| Several questions shared one notification identity. | A later question could be suppressed as a repeated alert. | PostgreSQL assigns each question's UUID. Repeated delivery of that question reuses it; a new question gets its own alert. Saving an answer cancels that question's reminders and queues its resolution email without claiming review completion. |
 
 The question record contains the request and user-provided information. It
 contains no saved program counter, partial tool queue or execution checkpoint.
@@ -146,18 +146,40 @@ external database guarantee; it does not prove PostgreSQL or the OS kernel.
 These are findings, not claims that the whole application is verified.
 No additional GitHub issues are created by this audit.
 
-### Hardcoded reconnection spacing remains
+### Approved reconnection pacing and quiet outage reporting
 
-`judge/watcher.rs` still uses a five-second database reconnect interval.
+`judge/watcher.rs` uses the explicitly approved five-second database reconnect interval.
 This is distinct from provider-declared reset times and configured mail
 delivery parameters. It spaces new connection attempts after an outage;
 it does not expire a running operation.
 
 Removing the wait alone would rapidly repeat failed connections. A disconnected
-subscriber cannot receive a database work notification. Automatic recovery
-therefore needs either explicitly user-configured retry spacing or an external
-recovery signal. That policy remains a separate user decision; this change
-does not approve the current constant or invent a replacement value.
+subscriber cannot receive a database work notification. The approved policy
+tries immediately after a live loss, then approximately twelve times per minute,
+with at most five seconds of additional recovery-detection delay. There is no
+attempt cap or operation deadline, and no new configuration requirement.
+
+The composed dispatcher reports an outage once and requires database readback
+before reporting recovery. Configuration reloads and explicit retries do not
+reset the episode. The shared notification contract queues failure mail
+immediately, reminders at elapsed 1, 8 and 24 hours and daily thereafter,
+and one recovery email. Pending deliveries keep their configured SMTP budget;
+missed reminder times coalesce into one message. Repeated delivery errors are
+logged only when their status changes. Delivery bookkeeping survives restart;
+it is not a checkpoint for unfinished review execution.
+
+Focused verification of this policy: 28 notification tests passed, including
+the elapsed reminder schedule, restart, coalescing, immediate recovery and
+preservation of exhausted SMTP budgets. All 76 judge unit tests passed (five
+database-dependent checks were not selected). The real watcher test passed
+against an owned disposable PostgreSQL: repeated connection failures and
+explicit retries retained one outage report; three outages each produced
+exactly one readback-confirmed recovery report. Its container and copied
+build artifacts were removed. Rust warnings and structural coverage passed.
+The changed safe Agda modules were checked interactively with no warnings,
+open goals or constraints; aggregate Agda verification was not run. These
+results concern local source and fixtures, not installed services or inbox
+delivery.
 
 ## Proof and verification limits
 

@@ -633,12 +633,192 @@ async fn exhaustion_and_latest_status_replacement_are_per_incident() {
     );
     assert_eq!(
         notifier
-            .submit_with(&recovery("judge", "project-a"), 202, |_| async {
-                panic!("unsent failure has no recovery alert")
-            })
+            .submit_with(&recovery("judge", "project-a"), 202, |_| async { Ok(()) })
             .await
             .unwrap(),
+        Outcome::Sent
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn failure_reminders_follow_elapsed_schedule_across_restarts() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "scheduled", "blocked");
+    let start = 100;
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    assert_eq!(
+        notifier
+            .submit_with(&event, start, |_| async { Ok(()) })
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    for elapsed in [3600, 28800, 86400, 172800, 259200] {
+        // A new notifier reads the original anchor, not a new process start.
+        let notifier = Notifier::new(&settings, &path).unwrap();
+        assert_eq!(notifier.next_alert_due().unwrap(), Some(start + elapsed));
+        assert!(notifier
+            .due_messages(start + elapsed - 1)
+            .unwrap()
+            .is_empty());
+        let due = notifier.due_messages(start + elapsed).unwrap();
+        assert_eq!(due.len(), 1, "no new failure event is needed to wake mail");
+        assert_eq!(
+            notifier
+                .attempt_with(
+                    &due[0].0,
+                    start + elapsed,
+                    Some(|mail: lettre::Message| async move {
+                        assert!(
+                            String::from_utf8_lossy(&mail.formatted()).contains("Still unresolved")
+                        );
+                        Ok(())
+                    })
+                )
+                .await
+                .unwrap(),
+            Outcome::Sent
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                notifier.queue_at(&event, start + elapsed).unwrap().1,
+                Outcome::NotNeeded
+            );
+            assert!(notifier.due_messages(start + elapsed).unwrap().is_empty());
+        }
+    }
+    let healed = recovery("judge", "scheduled");
+    assert_eq!(
+        notifier
+            .submit_with(&healed, start + 259201, |_| async { Ok(()) })
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(notifier.next_alert_due().unwrap(), None);
+    assert!(notifier.due_messages(start + 864000).unwrap().is_empty());
+    assert_eq!(
+        notifier.queue_at(&healed, start + 864000).unwrap().1,
         Outcome::NotNeeded
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn late_delivery_coalesces_missed_reminders_without_resetting_smtp_budget() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "late", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier
+        .submit_with(&event, 100, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    // After several days offline, queue one current reminder, not every missed one.
+    let current = 100 + 3 * 86400 + 1;
+    let due = notifier.due_messages(current).unwrap();
+    assert_eq!(due.len(), 1);
+    let key = &due[0].0;
+    assert_eq!(
+        notifier
+            .attempt_with(
+                key,
+                current,
+                Some(|_| async { Err(SendFailure::Retryable) })
+            )
+            .await
+            .unwrap(),
+        Outcome::RetryPending
+    );
+    let before: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    let queued = before.incidents[key].outbox.as_ref().unwrap();
+    let original_id = queued.id.clone();
+    assert_eq!(queued.attempts, 1);
+    let later = current + 86400;
+    notifier.queue_at(&event, later).unwrap();
+    assert_eq!(notifier.due_messages(later).unwrap().len(), 1);
+    let saved: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert_eq!(
+        saved.incidents[key].outbox.as_ref().unwrap().id,
+        original_id
+    );
+    assert_eq!(saved.incidents[key].outbox.as_ref().unwrap().attempts, 1);
+    assert_eq!(
+        notifier
+            .attempt_with(key, later, Some(|_| async { Ok(()) }))
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    assert!(notifier.due_messages(later).unwrap().is_empty());
+    assert_eq!(notifier.next_alert_due().unwrap(), Some(100 + 5 * 86400));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn exhausted_alert_is_not_replaced_by_a_reminder_and_recovery_is_immediate() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "exhausted", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    for current in [100, 110] {
+        notifier
+            .submit_with(&event, current, |_| async { Err(SendFailure::Retryable) })
+            .await
+            .unwrap();
+    }
+    let before: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert!(notifier.due_messages(100 + 864000).unwrap().is_empty());
+    assert_eq!(
+        notifier.queue_at(&event, 100 + 864000).unwrap().1,
+        Outcome::Exhausted
+    );
+    let after: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert!(
+        before == after,
+        "reminders cannot erase SMTP exhaustion or restart the budget"
+    );
+    assert_eq!(notifier.next_alert_due().unwrap(), None);
+    let healed = recovery("judge", "exhausted");
+    assert_eq!(
+        notifier
+            .submit_with(&healed, 100 + 864001, |_| async { Ok(()) })
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(notifier.next_alert_due().unwrap(), None);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn old_notification_state_gets_one_schedule_without_losing_pending_delivery() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "old", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier.queue_at(&event, 100).unwrap();
+    let lock = StateDir::lock(&path).unwrap();
+    let mut old: Outbox = lock.read().unwrap().unwrap();
+    old.incidents.get_mut(&event.map_key()).unwrap().reminder = None;
+    let original = old.incidents[&event.map_key()].outbox.clone();
+    let encoded = serde_json::to_value(&old).unwrap();
+    assert!(encoded["incidents"][event.map_key()]["reminder"].is_null());
+    lock.write(&old).unwrap();
+    drop(lock);
+    notifier.queue_at(&event, 200).unwrap();
+    notifier.queue_at(&event, 300).unwrap();
+    let saved: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert!(saved.incidents[&event.map_key()].outbox == original);
+    assert_eq!(
+        saved.incidents[&event.map_key()]
+            .reminder
+            .as_ref()
+            .unwrap()
+            .started,
+        200
     );
     std::fs::remove_dir_all(path).unwrap();
 }

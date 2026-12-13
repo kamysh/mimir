@@ -154,7 +154,8 @@ when a required account or permission step remains unresolved.
 one selected batch through `mimir-mcp`; `mimir judge watch` starts the next
 batch immediately after successful work. An empty queue waits for database
 notifications and makes no model call. A temporary connection failure or lost
-subscription triggers an automatic database retry every five seconds. The
+subscription triggers immediate reconnection, with subsequent failed attempts
+spaced five seconds apart. The
 watcher checks pending work immediately after resubscribing. Failed attempts
 release owned work. When a failure needs a repair, edit the configuration or
 send `kill -HUP WATCHER_PID` after correcting the reported problem.
@@ -273,8 +274,8 @@ depending on the judge. `judge run` saves complete pending messages and returns
 without waiting for SMTP. `judge watch` owns background delivery; start it with
 the same `--config` and `--state-dir` to deliver queued messages. A stalled mail
 server cannot stop reviews. Correct failed delivery settings and edit the
-configuration or send SIGHUP to retry. No delivery timeout or attempt quota is
-imposed. Daily reports require `[email].daily_report_at = "HH:MM"`; no time is
+configuration or send SIGHUP to retry. Delivery uses the configured
+`timeout_seconds`, `retry_seconds` and `max_attempts`. Daily reports require `[email].daily_report_at = "HH:MM"`; no time is
 chosen when unset. A skipped local time uses the first valid time afterward;
 a repeated local time delivers once, at its first occurrence.
 
@@ -366,6 +367,14 @@ reuses its Message-ID. Mail uses the configured `timeout_seconds`,
 `retry_seconds`, and `max_attempts`. Temporary failures retry automatically
 when their configured delay expires, even without new reviews or messages.
 Exhausted messages remain saved and are reported as needing attention.
+Failure mail is queued immediately. An unresolved incident is repeated at
+elapsed 1 hour, 8 hours, 24 hours, then every 24 hours from its first failure.
+One recovery message is queued when the component confirms recovery; future
+reminders stop. Restart preserves the schedule. Missed reminders coalesce
+into one current alert rather than a backlog burst. A reminder cannot replace
+a pending or exhausted delivery or reset its SMTP attempt budget. Database
+retry checks do not generate repeated log entries, and a recovered database
+must pass readback before its recovery email is queued.
 Network delivery runs separately from review work. SMTP acceptance means the
 relay accepted the message, not that it reached an inbox. A crash after relay
 acceptance and before the final outbox write may cause a duplicate; a crash
