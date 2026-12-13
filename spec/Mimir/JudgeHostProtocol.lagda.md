@@ -196,7 +196,18 @@ When PostgreSQL is temporarily unavailable, the watcher reconnects, including
 when a disconnect happens during the wait after a blocked batch. The
 reconnect wait exists because a disconnected subscriber cannot receive a
 work notification. The watcher reports the outage once and checks the
-queue after it reconnects.
+queue after it reconnects. The first restoration attempt after connection loss
+is immediate. Failed attempts are spaced five seconds apart: approximately
+twelve attempts per minute during an outage, with at most five seconds of
+added detection delay after recovery. This is an explicitly approved pacing
+policy, not an operation deadline or a retry-count limit.
+
+An outage is logged once. Retry clocks, configuration edits and explicit retry
+signals do not reopen that same episode. A successful subscription alone does
+not close it: a completed attempt must also confirm database readback. The
+notification policy sends failure mail immediately, reminders at elapsed
+1 hour, 8 hours and 24 hours, then daily, and recovery mail after confirmation.
+Missed reminders are coalesced; reconnect checks do not generate mail or logs.
 
 The batch returns its next action alongside its human-readable report. The
 watcher can wait for new work only when selection found no eligible review.
@@ -361,6 +372,9 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     incident status : L.Locked → R.Report → Effect
     stdout : Output → Effect
     reportDiagnostic : Text → Effect
+    reportDatabaseOutage : Text → Effect
+    reportDatabaseRecovery : Effect
+    confirmDatabaseReadback : WorkSubscription → Effect
     subscribeWork waitForReconnect : Effect
     queueAction clearAction probeRemedy : Host.Remedy → Effect
     waitForRepair : WakeCondition → Maybe WorkSubscription → Effect
@@ -378,6 +392,9 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   Reply (status held report) = Text ⊎ ⊤
   Reply (stdout _) = ⊤
   Reply (reportDiagnostic _) = ⊤
+  Reply (reportDatabaseOutage _) = ⊤
+  Reply reportDatabaseRecovery = ⊤
+  Reply (confirmDatabaseReadback _) = Bool
   Reply subscribeWork = SubscriptionFailure ⊎ WorkSubscription
   Reply (waitForWork _) = Text ⊎ WorkWake
   Reply (dropWorkSubscription _) = ⊤
@@ -477,13 +494,17 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   reconnect : Script WatchState
   reconnect = ask waitForReconnect λ where
     retryDue → done (subscribing true)
-    configurationChanged → done (subscribing false)
-    explicitRetry → done (subscribing false)
+    configurationChanged → done (subscribing true)
+    explicitRetry → done (subscribing true)
 
   awaitDatabase : Text → Script WatchState
   awaitDatabase detail = persistBlocked (toList "database_unavailable") detail >>= λ _ →
-    ask (reportDiagnostic (toList "PostgreSQL is unavailable; Mimir will retry the connection. " ++ detail))
+    ask (reportDatabaseOutage detail)
       (λ _ → reconnect)
+
+  restartDatabase : Text → Script WatchState
+  restartDatabase detail = persistBlocked (toList "database_unavailable") detail >>= λ _ →
+    ask (reportDatabaseOutage detail) (λ _ → done (subscribing true))
 
   resetSubscription : Maybe WorkSubscription → Script WatchState
   resetSubscription nothing = done (subscribing false)
@@ -512,7 +533,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   resumeRepair condition subscription configurationChanged = recheckCondition condition subscription
   resumeRepair condition subscription explicitRetry = recheckCondition condition subscription
   resumeRepair condition (just subscription) (databaseDisconnected detail) =
-    ask (dropWorkSubscription subscription) (λ _ → awaitDatabase detail)
+    ask (dropWorkSubscription subscription) (λ _ → restartDatabase detail)
 
   await : WakeCondition → Maybe WorkSubscription → Script WatchState
   await condition subscription = ask (waitForRepair condition subscription) (resumeRepair condition subscription)
@@ -531,7 +552,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterSubscription _ (inj₂ subscription) = watching subscription (once Recovery.scanQueue true)
 
   afterWork : WorkSubscription → Text ⊎ WorkWake → Script WatchState
-  afterWork subscription (inj₁ detail) = ask (dropWorkSubscription subscription) (λ _ → awaitDatabase detail)
+  afterWork subscription (inj₁ detail) = ask (dropWorkSubscription subscription) (λ _ → restartDatabase detail)
   afterWork subscription (inj₂ configurationChanged) = ask (dropWorkSubscription subscription) (λ _ → done (subscribing false))
   afterWork subscription (inj₂ (repairCompleted problem evidence)) = done (watching subscription (once Recovery.scanQueue true))
   afterWork subscription (inj₂ workAvailable) = done (watching subscription (once Recovery.scanQueue true))
@@ -544,7 +565,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterWatch : WorkSubscription → Host.Outcome → WatchState
   afterWatch subscription (Host.outcome _ (Host.scheduled work)) = serve subscription work
   afterWatch subscription (Host.outcome _ Host.whenDatabaseReturns) = controlling
-    (ask (dropWorkSubscription subscription) (λ _ → reconnect))
+    (ask (dropWorkSubscription subscription) (λ _ → restartDatabase (toList "Database connection unavailable during review work.")))
   afterWatch subscription (Host.outcome _ Host.whenProviderAvailable) =
     controlling (await providerAvailable (just subscription))
   afterWatch subscription (Host.outcome _ Host.scan) = watching subscription (once Recovery.scanQueue true)
@@ -608,6 +629,9 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     written : ∀ held report reply → Receipt (status held report) reply
     printed : ∀ output → Receipt (stdout output) tt
     diagnostic : ∀ detail → Receipt (reportDiagnostic detail) tt
+    outageDiagnostic : ∀ detail → Receipt (reportDatabaseOutage detail) tt
+    recoveryDiagnostic : Receipt reportDatabaseRecovery tt
+    databaseReadback : ∀ subscription ready → Receipt (confirmDatabaseReadback subscription) ready
     subscribed : ∀ result → Receipt subscribeWork result
     subscriptionDropped : ∀ subscription → Receipt (dropWorkSubscription subscription) tt
     workEvent : ∀ subscription event → Receipt (waitForWork subscription) event
@@ -662,13 +686,72 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       (watching subscription (once Recovery.scanQueue true))
   subscriptionStartsBatch outageReported subscription = external refl (subscribed (inj₂ subscription))
 
+  -- Reporting is gated where controller effects are assembled. A repeated
+  -- failure cannot emit another outage diagnostic through any continuation.
+  data DatabaseEpisode : Set where available disrupted verified : DatabaseEpisode
+
+  SessionState = DatabaseEpisode × WatchState
+
+  data SessionNext : Set where
+    advanceSession : SessionState → SessionNext
+    awaitSession : (effect : Effect) → (Reply effect → SessionState) → SessionNext
+
+  gate : DatabaseEpisode → WatchStep → SessionNext
+  gate episode (WatchStep.internal state) = advanceSession (episode , state)
+  gate available (WatchStep.external (reportDatabaseOutage detail) next) =
+    awaitSession (reportDatabaseOutage detail) (λ _ → disrupted , next tt)
+  gate disrupted (WatchStep.external (reportDatabaseOutage detail) next) = advanceSession (disrupted , next tt)
+  gate verified (WatchStep.external (reportDatabaseOutage detail) next) = advanceSession (verified , next tt)
+  gate episode (WatchStep.external reportDatabaseRecovery next) = advanceSession (episode , next tt)
+  gate episode (WatchStep.external effect next) = awaitSession effect (λ reply → episode , next reply)
+
+  failedReadback : WorkSubscription → WatchState
+  failedReadback subscription = controlling (ask (dropWorkSubscription subscription) (λ _ → reconnect))
+
+  nextSession : SessionState → SessionNext
+  nextSession (verified , state) = awaitSession reportDatabaseRecovery (λ _ → available , state)
+  nextSession (disrupted , watching subscription (done (Host.outcome code Host.whenDatabaseReturns))) =
+    advanceSession (disrupted , failedReadback subscription)
+  nextSession (disrupted , serving subscription rest (done (Host.outcome code Host.whenDatabaseReturns))) =
+    advanceSession (disrupted , failedReadback subscription)
+  nextSession (disrupted , watching subscription (done result)) =
+    awaitSession (confirmDatabaseReadback subscription) λ where
+      true → verified , afterWatch subscription result
+      false → disrupted , afterWatch subscription result
+  nextSession (disrupted , serving subscription rest (done result)) =
+    awaitSession (confirmDatabaseReadback subscription) λ where
+      true → verified , afterTurn subscription rest result
+      false → disrupted , afterTurn subscription rest result
+  nextSession (episode , state) = gate episode (nextWatch state)
+
+  data SessionTransition : SessionState → Maybe P.Event → SessionState → Set where
+    sessionInternal : ∀ {before after} → nextSession before ≡ advanceSession after →
+      SessionTransition before nothing after
+    sessionExternal : ∀ {before effect next reply} → nextSession before ≡ awaitSession effect next →
+      Receipt effect reply → SessionTransition before (just (effect , reply)) (next reply)
+
+  repeatedOutageIsSilent : ∀ detail next →
+    nextSession (disrupted , controlling (ask (reportDatabaseOutage detail) next)) ≡
+      advanceSession (disrupted , controlling (next tt))
+  repeatedOutageIsSilent detail next = refl
+
+  unsolicitedRecoveryIsSilent : ∀ episode next →
+    gate episode (WatchStep.external reportDatabaseRecovery next) ≡ advanceSession (episode , next tt)
+  unsolicitedRecoveryIsSilent available next = refl
+  unsolicitedRecoveryIsSilent disrupted next = refl
+  unsolicitedRecoveryIsSilent verified next = refl
+
+  verifiedRecoveryClosesEpisode : ∀ state →
+    nextSession (verified , state) ≡ awaitSession reportDatabaseRecovery (λ _ → available , state)
+  verifiedRecoveryClosesEpisode state = refl
+
   -- Delivery failure and cleanup never suspend the review controller. The
   -- public watcher combines both transition systems rather than awaiting mail
   -- inside a review step. A fresh delivery consumes the original message.
-  module Notifications = Delivery.Alongside WatchState (Maybe P.Event) WatchTransition
+  module Notifications = Delivery.Alongside SessionState (Maybe P.Event) SessionTransition
 
   watch : Notifications.State
-  watch = watchCore , Delivery.idle
+  watch = (available , watchCore) , Delivery.idle
 
   data Runs {A : Set} : Script A → List P.Event → A → Set where
     returned : ∀ result → Runs (done result) [] result

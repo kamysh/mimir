@@ -186,6 +186,30 @@ pub(super) fn shared_action(
     Ok(outcome)
 }
 
+pub(super) fn database_event(
+    config: Option<&std::path::Path>,
+    directory: &std::path::Path,
+    failure: Option<&str>,
+) -> Result<()> {
+    let email = super::config::load_email(config)?;
+    let notifier = Notifier::new(&email, directory)?;
+    let (status, details) = match failure {
+        Some(reason) => (
+            EventStatus::Failure { code: "database_unavailable".into(), summary: "PostgreSQL is unavailable; Mimir is reconnecting automatically.".into() },
+            format!("{reason}\n\nMimir retries the connection automatically. If the outage persists, restore PostgreSQL availability or the network route to the configured server. No manual retry command is required."),
+        ),
+        None => (EventStatus::Recovery, "Mimir successfully read its database-backed review state again. The watcher continues from the stored sources.".into()),
+    };
+    notifier.enqueue(&Event {
+        source: "judge-database".into(),
+        incident_key: "connection".into(),
+        status,
+        details: Some(mail_detail(&details)),
+    })?;
+    AVAILABLE.notify_one();
+    Ok(())
+}
+
 /// Translate public judge status into the shared notification API.
 pub(super) fn enqueue_batch(
     settings: &RuntimeConfig,
@@ -231,6 +255,41 @@ pub(super) fn enqueue_batch(
 }
 
 static AVAILABLE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+#[derive(Default)]
+struct DeliveryReporting {
+    outcomes: std::collections::BTreeMap<(String, String), mimir_notifications::Outcome>,
+    delivery_error: Option<String>,
+    schedule_error: Option<String>,
+}
+
+impl DeliveryReporting {
+    fn changed(
+        &mut self,
+        source: &str,
+        incident: &str,
+        outcome: mimir_notifications::Outcome,
+    ) -> bool {
+        let key = (source.to_owned(), incident.to_owned());
+        if matches!(
+            outcome,
+            mimir_notifications::Outcome::Sent | mimir_notifications::Outcome::NotNeeded
+        ) {
+            self.outcomes.remove(&key);
+            return false;
+        }
+        self.outcomes.insert(key, outcome) != Some(outcome)
+    }
+}
+
+fn changed_error(previous: &mut Option<String>, current: String) -> bool {
+    if previous.as_ref() == Some(&current) {
+        false
+    } else {
+        *previous = Some(current);
+        true
+    }
+}
 
 pub struct Worker(tokio::task::JoinHandle<()>);
 impl Drop for Worker {
@@ -315,6 +374,7 @@ pub fn start_worker(
             }
         };
         let deliver_alerts = async {
+            let mut reporting = DeliveryReporting::default();
             if check_delivery_repair {
                 if let Err(error) = notifier.verify_delivery_repair().await {
                     eprintln!("Cannot verify the corrected mail delivery: {error:#}");
@@ -322,17 +382,32 @@ pub fn start_worker(
             }
             loop {
                 match notifier.retry_pending().await {
-                Ok(outcomes) => for (source, incident, outcome) in outcomes {
-                    if !matches!(outcome, mimir_notifications::Outcome::Sent | mimir_notifications::Outcome::NotNeeded) {
-                        eprintln!("Mail for {source}/{incident}: {}. Pending deliveries retry at the configured interval; exhausted or authentication failures require attention.", outcome.as_str());
+                    Ok(outcomes) => {
+                        reporting.delivery_error = None;
+                        for (source, incident, outcome) in outcomes {
+                            if reporting.changed(&source, &incident, outcome) {
+                                eprintln!("Mail for {source}/{incident}: {}. Pending deliveries retry at the configured interval; exhausted or authentication failures require attention.", outcome.as_str());
+                            }
+                        }
                     }
-                },
-                Err(error) => eprintln!("Mail delivery unavailable: {error:#}. Reviews continue. Correct the prerequisite and send SIGHUP to retry."),
-            }
-                let due = notifier.next_alert_due().unwrap_or_else(|error| {
-                    eprintln!("Cannot schedule pending mail: {error:#}");
-                    None
-                });
+                    Err(error) => {
+                        if changed_error(&mut reporting.delivery_error, format!("{error:#}")) {
+                            eprintln!("Mail delivery unavailable: {error:#}. Reviews continue. Correct the prerequisite and send SIGHUP to retry.");
+                        }
+                    }
+                }
+                let due = match notifier.next_alert_due() {
+                    Ok(due) => {
+                        reporting.schedule_error = None;
+                        due
+                    }
+                    Err(error) => {
+                        if changed_error(&mut reporting.schedule_error, format!("{error:#}")) {
+                            eprintln!("Cannot schedule pending mail: {error:#}");
+                        }
+                        None
+                    }
+                };
                 tokio::select! {
                     _ = wait_until_due(due) => {},
                     _ = AVAILABLE.notified() => {},
@@ -381,6 +456,35 @@ pub fn start_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_delivery_problems_are_logged_only_when_the_status_changes() {
+        use mimir_notifications::Outcome;
+        let mut reporting = DeliveryReporting::default();
+        assert!(reporting.changed("judge", "connection", Outcome::RetryPending));
+        for _ in 0..1000 {
+            assert!(!reporting.changed("judge", "connection", Outcome::RetryPending));
+        }
+        assert!(reporting.changed("judge", "connection", Outcome::Exhausted));
+        assert!(!reporting.changed("judge", "connection", Outcome::Exhausted));
+        assert!(!reporting.changed("judge", "connection", Outcome::Sent));
+        assert!(reporting.changed("judge", "connection", Outcome::RetryPending));
+        assert!(changed_error(
+            &mut reporting.delivery_error,
+            "Unreadable mail state".into()
+        ));
+        for _ in 0..1000 {
+            assert!(!changed_error(
+                &mut reporting.delivery_error,
+                "Unreadable mail state".into()
+            ));
+        }
+        reporting.delivery_error = None;
+        assert!(changed_error(
+            &mut reporting.delivery_error,
+            "Unreadable mail state".into()
+        ));
+    }
 
     #[test]
     fn question_notifications_have_stable_individual_keys() {

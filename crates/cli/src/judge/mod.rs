@@ -427,6 +427,8 @@ struct RunOutcome {
     code: i32,
     degraded: bool,
     next: recovery::Next,
+    database_ready: bool,
+    failure_detail: Option<String>,
 }
 
 /// Delay until the next occurrence of the local time a provider message
@@ -508,6 +510,8 @@ async fn run_once(
             return RunOutcome {
                 code: INVALID_CONFIG,
                 degraded: true,
+                database_ready: false,
+                failure_detail: None,
                 next: recovery::Next::Correct {
                     code: "invalid_config",
                     action: format!("{error:#}. Correct the reported configuration setting."),
@@ -528,6 +532,8 @@ async fn run_once(
             return RunOutcome {
                 code: INVALID_CONFIG,
                 degraded: true,
+                database_ready: false,
+                failure_detail: None,
                 next: recovery::Next::Correct {
                     code: "invalid_state_path",
                     action: "Select an absolute, accessible judge state directory.".into(),
@@ -544,6 +550,8 @@ async fn run_once(
             return RunOutcome {
                 code: ALREADY_RUNNING,
                 degraded: false,
+                database_ready: false,
+                failure_detail: None,
                 next: recovery::Next::Lock(path),
             };
         }
@@ -566,6 +574,8 @@ async fn run_once(
             return RunOutcome {
                 code: UNAVAILABLE,
                 degraded: true,
+                database_ready: false,
+                failure_detail: None,
                 next: recovery::Next::Correct {
                     code: "state_unavailable",
                     action,
@@ -601,7 +611,7 @@ async fn run_once(
             }
         },
     };
-    if report.status != "idle" {
+    if report.status != "idle" && !(watch_mode && matches!(&next, recovery::Next::Reconnect)) {
         let logging = &settings.operations.logging;
         if let Err(error) = logging.prepare().and_then(|()| {
             logging.event(
@@ -641,6 +651,8 @@ async fn run_once(
     RunOutcome {
         code,
         degraded: report.operator_needed.unwrap_or(false),
+        database_ready: report.database_cases && !matches!(&next, recovery::Next::Reconnect),
+        failure_detail: report.failure_detail.clone(),
         next,
     }
 }

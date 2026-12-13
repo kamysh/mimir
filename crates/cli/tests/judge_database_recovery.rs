@@ -546,6 +546,19 @@ jq -c 'if (.history | length) > 0 then {message:{kind:"completion_claim",explana
             .unwrap();
         drop(connection);
     }
+    // An explicit retry must not reopen the same outage or emit another
+    // failure email/log. Exercise actual signals, not just the episode helper.
+    for _ in 0..2 {
+        assert_eq!(
+            unsafe { libc::kill(watcher.id().unwrap() as i32, libc::SIGHUP) },
+            0
+        );
+        let (connection, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .expect("watcher did not honor explicit retry")
+            .unwrap();
+        drop(connection);
+    }
     assert_eq!(fs::read(&status).unwrap(), outage_report);
     let proxy = tokio::spawn(async move {
         while let Ok((mut incoming, _)) = listener.accept().await {
@@ -614,6 +627,13 @@ jq -c 'if (.history | length) > 0 then {message:{kind:"completion_claim",explana
             .count(),
         3,
         "expected one message for each outage"
+    );
+    assert_eq!(
+        stderr
+            .matches("PostgreSQL connection restored; database readback confirmed.")
+            .count(),
+        3,
+        "each outage requires exactly one verified recovery report"
     );
 }
 
