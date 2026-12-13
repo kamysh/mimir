@@ -45,11 +45,6 @@ fn weighted_rrf(lists: &[(&[Uuid], f32)]) -> std::collections::HashMap<Uuid, f32
     scores
 }
 
-/// Cosine similarity threshold for automatic GROUNDS edge creation.
-/// A chunk and belief are auto-grounded when their embedding cosine similarity
-/// meets or exceeds this value. Corresponds to `similarEnough` in Evidence.agda.
-const GROUND_THRESHOLD: f64 = 0.80;
-
 /// Drop the source-mean column from `get_incoming_edges` rows, yielding the
 /// `(from, to, EdgeType, weight)` edge tuples the inference engine consumes.
 fn strip_source_means(
@@ -261,20 +256,22 @@ impl MimirService {
         disconnected || self.store.connection_is_closed().await
     }
 
-    /// Add a new belief. Returns the created Belief.
+    /// Publish a belief with an explicitly selected indexed supporting passage.
     pub async fn add_belief(
         &self,
         content: &str,
         probability: f64,
         confidence: f64,
         memory_type: MemoryType,
+        supporting_passage_id: Uuid,
     ) -> Result<Belief> {
         let belief = Belief::new(content.to_string(), probability, confidence)?
             .with_memory_type(memory_type);
-        self.insert_and_embed_belief(belief, None).await
+        self.publish_supported_belief(belief, None, supporting_passage_id)
+            .await
     }
 
-    /// Add a new belief scoped to a project.
+    /// Publish a project belief with an explicitly selected supporting passage.
     pub async fn add_belief_in_project(
         &self,
         content: &str,
@@ -282,6 +279,7 @@ impl MimirService {
         confidence: f64,
         project: &str,
         memory_type: MemoryType,
+        supporting_passage_id: Uuid,
     ) -> Result<Belief> {
         let belief = Belief::new_in_project(
             content.to_string(),
@@ -290,32 +288,20 @@ impl MimirService {
             project.to_string(),
         )?
         .with_memory_type(memory_type);
-        self.insert_and_embed_belief(belief, None).await
+        self.publish_supported_belief(belief, None, supporting_passage_id)
+            .await
     }
 
     /// Direct library write for a separately established source. The
     /// provenance is stored with the graph node, not inferred from its text.
     pub async fn add_independent_belief(
         &self,
-        content: &str,
-        probability: f64,
-        confidence: f64,
-        project: Option<&str>,
-        memory_type: MemoryType,
+        belief: Belief,
         provenance: &crate::learning::IndependentProvenance,
+        supporting_passage_id: Uuid,
     ) -> Result<Belief> {
-        provenance.validate()?;
-        let belief = match project {
-            Some(project) => Belief::new_in_project(
-                content.to_string(),
-                probability,
-                confidence,
-                project.to_string(),
-            )?,
-            None => Belief::new(content.to_string(), probability, confidence)?,
-        }
-        .with_memory_type(memory_type);
-        self.insert_and_embed_belief(belief, Some(provenance)).await
+        self.publish_supported_belief(belief, Some(provenance), supporting_passage_id)
+            .await
     }
 
     /// Prepare an agent-selected indexed source and embedding before any
@@ -352,32 +338,10 @@ impl MimirService {
             .await.map_err(|error| error.context("Belief publication did not complete; its transaction is rolled back. No partial belief is kept. Correct the reported problem before resubmitting the original request."))
     }
 
-    async fn insert_and_embed_belief(
-        &self,
-        belief: Belief,
-        provenance: Option<&crate::learning::IndependentProvenance>,
-    ) -> Result<Belief> {
-        let belief = self
-            .store
-            .insert_belief_with_provenance(&belief, provenance)
-            .await?;
-        if let Some(embedder) = &self.embeddings {
-            let mut vecs = embedder
-                .embed(std::slice::from_ref(&belief.content))
-                .await?;
-            if let Some(v) = vecs.pop() {
-                self.store.insert_belief_embedding(belief.id, &v).await?;
-                self.auto_ground_belief(&belief, &v).await?;
-            }
-        }
-        Ok(belief)
-    }
-
     /// Embed a belief's content and upsert the vector into `belief_embeddings`
     /// when an embedding backend is configured. No-op when `[embeddings]` is
     /// absent (the vector half of `query_relevant` simply degrades to empty).
-    /// Called by `add_belief` / `add_belief_in_project` and by the `reembed`
-    /// CLI to backfill existing beliefs.
+    /// Called by the `reembed` CLI to backfill existing beliefs.
     ///
     /// A backfill entry is checked against the store right before its vector
     /// is written: a belief (or its whole project) deleted while the embedding
@@ -393,39 +357,6 @@ impl MimirService {
                     return Ok(());
                 }
                 self.store.insert_belief_embedding(belief.id, &v).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Auto-ground a newly inserted belief against existing document chunks.
-    /// Finds chunks with cosine similarity ≥ GROUND_THRESHOLD that are
-    /// project-compatible (same project, or either side is unscoped), then
-    /// creates GROUNDS edges. No-op when embeddings are not configured.
-    /// Formalised as Evidence.autoGroundBelief in the Agda spec.
-    async fn auto_ground_belief(&self, belief: &Belief, embedding: &[f32]) -> Result<()> {
-        // Find project-scoped chunk IDs to restrict the search, then search
-        // all global (unscoped) chunks too. We do a single scored search over
-        // all chunks, then filter by project compatibility in Rust.
-        let candidates = self
-            .store
-            .query_chunks_by_vector_scored(embedding, 20, None)
-            .await?;
-        for (chunk_id, sim) in candidates {
-            if sim < GROUND_THRESHOLD {
-                break; // results are ordered by similarity desc
-            }
-            // Check project compatibility: fetch the chunk's project tag.
-            if let Some(chunk) = self.store.get_chunk_by_id(chunk_id).await? {
-                let compatible = match (&belief.project, &chunk.project) {
-                    (None, _) | (_, None) => true,
-                    (Some(bp), Some(cp)) => bp == cp,
-                };
-                if compatible {
-                    self.store
-                        .insert_evidence(chunk_id, belief.id, Probability::new(sim)?)
-                        .await?;
-                }
             }
         }
         Ok(())

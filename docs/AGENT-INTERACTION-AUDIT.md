@@ -74,6 +74,36 @@ success, failed copying, interrupted copying, an interrupted running check and
 failed build removal. It checks truthful cleanup results, retained logs and shared-cache preservation. A
 separate check confirms that a target symlink cannot delete its destination.
 
+### All service creation helpers use supported publication
+
+`MimirService::add_belief`, `add_belief_in_project` and
+`add_independent_belief` now require a selected supporting passage and delegate
+to `publish_supported_belief`. The latter validates provenance where supplied,
+prepares the embedding, then publishes the belief, vector and zero-weight source
+link atomically. PostgreSQL generates the stored belief's UUID. The old
+write-first helper, automatic similarity-based source attachment, candidate
+count of 20 and similarity threshold of 0.80 are removed from this path.
+
+This changes the Rust library signatures. The scoped and unscoped convenience
+methods take the passage UUID; independent publication takes a belief draft,
+provenance and the passage UUID. MCP and CLI requests already use supported
+publication and need no interface change. Tests intentionally needing old or
+unsupported data now use the shared, test-only `SeedLegacyBeliefs` fixture.
+That fixture inserts through the store in the disposable database and does
+not exist in the production service API.
+
+The database regression checks all three helpers with absent, failing, empty
+and invalid embeddings. Each unsuccessful request leaves no belief. Successful
+requests keep the supplied probability and confidence and record exactly the
+selected passage with zero evidence weight, even when another passage has
+an identical embedding. The existing publication rollback regression and
+affected paging and semantic-ranking fixtures are checked separately.
+The initial combined run exposed a global belief left by the new publication
+test. The test now deletes its own published beliefs and document. The corrected
+publication test followed by semantic ranking passes in one fresh database;
+the earlier rollback and paging checks also passed. Both runs removed their
+owned containers and private binary copies, retaining logs and exit records.
+
 ## Remaining findings
 
 These are findings, not claims that the whole application is verified.
@@ -92,20 +122,6 @@ disconnects. Disconnect cleanup needs a decision about work already committing.
 The reconnect interval controls how recovery is detected without a live
 database subscription. This stage does not approve these constants or silently
 choose replacement values.
-
-### Public creation helpers have a weaker publication contract
-
-`MimirService::add_belief`, `add_belief_in_project` and
-`add_independent_belief` reach `insert_and_embed_belief`. It commits the belief
-before embedding and can add source links from similarity, using a fixed
-candidate count of 20 and a similarity threshold of 0.80.
-
-The current MCP insertion and review paths use supported publication instead.
-The current CLI does not call these weaker creation helpers; repository
-callers are tests and the evaluator. This is a public Rust API inconsistency,
-not evidence of a current CLI insertion failure. Its contract should be
-aligned with supported publication or the unused public surface retired in a
-separate agreed change.
 
 ## Proof and verification limits
 
