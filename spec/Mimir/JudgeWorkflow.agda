@@ -188,7 +188,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       proceed client (later item) = revisions client mode original rest (Recovery.requeue retries item) updated
       proceed client (shared next) = finalReads next original updated true
       resume : Handshake.Contract.Ready contract model → Script Host.Batch
-      resume client with One.Outcome.obstacle result
+      resume client with One.Outcome.obstacle selected result
       ... | nothing = proceed client nextReview
       ... | just obstacle = decide chosen (phase mode) obstacle >>= proceed client
       withClient : Bool → Script Host.Batch

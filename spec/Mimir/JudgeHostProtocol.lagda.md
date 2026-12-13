@@ -25,11 +25,46 @@ remains, the watcher waits for a work event.
 deferral. [JudgeWorkflowComposition](JudgeWorkflowComposition.agda)
 connects the runner's receipts to the batch result.
 
+## Every instruction has a response and a continuation
+
+[Agent interaction](AgentInteraction.lagda.md) defines the messages the judge
+can send. Tool requests, questions, explanations, obstacles and completion
+claims retain their distinct meanings and their full text. Questions identify
+whether the application can obtain the answer or the user must make a
+decision. Obstacles include the information needed to continue and who can
+provide it.
+
+The declared response schema is generated from the same capability and field
+definitions as the message codec. Every capability has an enumeration witness.
+Adapters must preserve complete responses through encoding and decoding and
+must accept only messages admitted by that schema. Instructions are generated
+for those capabilities. A response contains an ordered, nonempty sequence of
+messages, preserving batched tool requests. An empty call list has no implicit
+meaning.
+
+The revision dispatcher receives a decoded response together with the
+decoding equation. Every message constructor requires a handler. A question
+waits on the application-owned answer operation and returns that answer to
+the same review. An explanation is delivered before the review continues.
+An obstacle is sent to its responsible recipient, and the resulting
+information goes back to the agent. These replies retain the original
+question or obstacle and its context.
+
+Pending messages prevent completion, including when an earlier tool call
+already saved the review. A completion claim is checked against PostgreSQL.
+Every successful revision outcome carries evidence of an acknowledged review
+or a changed source revision. A model statement supplies neither proof.
+
+The pending conversation belongs to the current attempt. Cleanup can discard
+that attempt and restart from the original stored source. The interaction
+contract adds no database checkpoint for unfinished work.
+
 ## Recovering a review that did not save
 
 | What happened | What Mimir does next |
 | --- | --- |
-| The judge says it is done and there is no confirmed review | Read PostgreSQL before accepting completion. If the selected revision is still pending, tell the judge to submit `review_experience` for that selection. If it again declares completion without a saved review after receiving that instruction, try the mechanical correction below before opening a repair case. If the source changed, select its new revision normally. |
+| The judge explicitly claims completion and there is no confirmed review | Preserve its explanation and read PostgreSQL before accepting completion. If the selected revision is still pending, tell the judge to submit `review_experience` for that selection. Questions and reported obstacles use their own dialogue handlers. If the source changed, select its new revision normally. |
+| The judge returns a malformed response or omits its message kind | Return the field diagnostic and declared response schema for correction. The malformed response cannot supply a completion claim or an unstated user decision. |
 | An assessment, feedback entry, or link refers to an undeclared belief candidate | Return the field path, entry index, and missing key to the judge. It can declare a supported belief under that key, reference an existing eligible belief by its database UUID, or remove the unsupported reference. A new declaration still requires an indexed supporting passage and an embedding before publication. |
 | A graph explanation is requested outside the selected project | Give the judge the scope correction and continue. It may explain a belief in the selected project or read an eligible global belief as context. The project boundary applies to the corrected request. |
 

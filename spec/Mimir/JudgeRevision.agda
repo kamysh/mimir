@@ -13,7 +13,7 @@ open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.String using (String; toList)
 open import Data.Unit using (⊤; tt)
 open import Relation.Nullary using (does)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
 open import Mimir.Text using (Text)
 open import Mimir.SourceReview using (_≟Text_)
 open import Mimir.Bits using (Byte)
@@ -30,6 +30,7 @@ import Mimir.PublicEncoding as Encoding
 import Mimir.StandardLibrary as Conversion
 import Mimir.Validation as Validation
 import Mimir.ExperienceSchema as Experience
+import Mimir.AgentInteraction as Interaction
 
 module R = Records.Over UUID
 
@@ -43,13 +44,9 @@ record Error : Set where
   constructor error
   field detail : Text; source : Maybe Source.Failure
 
-data Action : Set where
-  modelDone : Action
-  tool : Text → V.Value → Action
-  malformedTool : Text → Source.Failure → Action
-
 data Answer : Set where
-  action : Action → Answer
+  response : ∀ raw messages → Interaction.decodeResponse raw ≡ inj₂ messages → Answer
+  invalidResponse : ∀ raw failure → Interaction.decodeResponse raw ≡ inj₁ failure → Answer
   backendError : Error → Answer
   backendUnavailable : Error → Answer
   providerWaiting : Error → Policy.Signal → Answer
@@ -57,6 +54,12 @@ data Answer : Set where
 record Rejection : Set where
   constructor rejection
   field name detail : Text; source : Maybe Source.Failure
+
+-- The answer belongs to the exact recipient, question and context that were
+-- issued. It supplies information; it is never evidence of task completion.
+record Information (selected : Observation.Pin) (recipient : Interaction.Audience) (question context : Text) : Set where
+  constructor information
+  field answer evidence : Text
 
 feedback : String → Text → String → V.Value
 feedback kind message guidance = Encoding.object
@@ -74,27 +77,53 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   module Scope = Scoped.For conversion format selected
   pin = Observation.pinSnapshot selected
   identity = Observation.Pin.identity pin
+  interactionPrompt : Interaction.Prompt
+  interactionPrompt = Interaction.prepared Interaction.jsonAdapter
+    (toList "Review the pinned experience. Obtain an answer when support or information is missing. " ++
+      Display.evidenceGuidance display (Observation.Snapshot.experience selected))
 
   record Work : Set where
     constructor work
     field report : R.Report; sentCorrections : List (Text × Text); last : Maybe V.Value; lastRejection : Maybe Rejection
           submissionRequested : Bool
+          lastCompletionClaim : Maybe Text
+          pendingMessages : List Interaction.Message
+
+  data Settlement : Set where
+    reviewed : ∀ row → Observation.SnapshotValid row → Observation.Ack pin row → Settlement
+    superseded : ∀ row → Observation.SnapshotValid row → Observation.IdentityMatches pin row →
+      Observation.Snapshot.revision row ≢ Observation.Pin.sourceRevision pin → Settlement
 
   record Outcome : Set where
     constructor outcome
-    field report : R.Report; obstacle : Maybe Policy.Obstacle
+    field report : R.Report; resolution : Settlement ⊎ Policy.Obstacle
+
+    obstacle : Maybe Policy.Obstacle
+    obstacle with resolution
+    ... | inj₁ evidence = nothing
+    ... | inj₂ problem = just problem
+
+  successfulOutcomeHasEvidence : ∀ result → Outcome.obstacle result ≡ nothing → Settlement
+  successfulOutcomeHasEvidence (outcome report (inj₁ evidence)) completed = evidence
+  successfulOutcomeHasEvidence (outcome report (inj₂ problem)) ()
 
   data Effect : Set where
-    nextModel : Maybe V.Value → Effect
+    nextModel : Interaction.Prompt → Maybe V.Value → Effect
     prepareCorrection : Maybe Rejection → Effect
+    answerQuestion : Interaction.Audience → Text → Text → Effect
+    addressObstacle : Interaction.Audience → Text → Text → Effect
+    deliverExplanation : Text → Effect
     hostTool : Scoped.Effect → Effect
     stopTool releaseBackend : Effect
     observe : Effect
     clock : Effect
 
   Reply : Effect → Set
-  Reply (nextModel last) = Answer
+  Reply (nextModel prompt last) = Answer
   Reply (prepareCorrection rejected) = Maybe V.Value
+  Reply (answerQuestion recipient question context) = Error ⊎ Information pin recipient question context
+  Reply (addressObstacle recipient reason remedy) = Error ⊎ Information pin recipient reason remedy
+  Reply (deliverExplanation reasoning) = Error ⊎ ⊤
   Reply (hostTool request) = Scoped.Reply request
   Reply stopTool = ⊤
   Reply releaseBackend = ⊤
@@ -127,7 +156,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterCleanup w obstacle reason failure = done (finished (outcome
     (record (R.captureSource (Error.source failure) (Work.report w))
       { blockReason = just (toList reason) ; failureDetail = just (Error.detail failure) })
-    (just obstacle)))
+    (inj₂ obstacle)))
 
   interrupted : Work → Policy.Obstacle → String → Error → Script State
   interrupted w obstacle reason failure = closeAttempt (afterCleanup w obstacle reason failure)
@@ -138,8 +167,15 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   endsAfterCleanup w obstacle reason problem ._ result
     (replied _ _ tt (replied _ _ tt (returned _))) = refl
 
-  settled : Work → Script State
-  settled w = done (finished (outcome (Work.report w) nothing))
+  settled : Work → Settlement → Script State
+  settled w evidence with Work.pendingMessages w
+  ... | [] = done (finished (outcome (Work.report w) (inj₁ evidence)))
+  ... | _ ∷ _ = done (loop w)
+
+  pendingMessagesPreventCompletion : ∀ w evidence message rest →
+    Work.pendingMessages w ≡ message ∷ rest →
+    settled w evidence ≡ done (loop w)
+  pendingMessagesPreventCompletion w evidence message rest pending rewrite pending = refl
 
   sourceError : String → V.Value → Validation.Fault → Error
   sourceError stage value failure = error (Source.display source) (just source)
@@ -177,8 +213,10 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   ... | Observation.unavailable = readbackUnavailable w (error (toList "Review readback unavailable") nothing)
   ... | Observation.malformed failure = readbackUnavailable w (error (Display.fault display failure) nothing)
   ... | Observation.found _ _ (Observation.pending _ _ _) = done (loop w)
-  ... | Observation.found _ _ (Observation.confirmed _) = settled w
-  ... | Observation.found _ _ (Observation.corrected _ _) = settled w
+  ... | Observation.found row valid (Observation.confirmed acknowledgement) =
+    settled w (reviewed row valid acknowledgement)
+  ... | Observation.found row valid (Observation.corrected identity changed) =
+    settled w (superseded row valid identity changed)
 
   -- An empty model reply can arrive before it submits anything, or after
   -- another caller has saved a review. Read the selected experience first.
@@ -186,8 +224,10 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   -- with no saved review requires repair outside this attempt.
   submissionDetail : Work → Text
   submissionDetail w with Work.lastRejection w
-  ... | nothing = toList "There is no saved review for the selected experience revision."
-  ... | just rejected = toList "The last submission was rejected. " ++ Rejection.detail rejected
+  ... | nothing with Work.lastCompletionClaim w
+  ...   | nothing = toList "There is no saved review for the selected experience revision."
+  ...   | just claim = toList "There is no saved review for the selected experience revision. The agent's completion claim was: " ++ claim
+  submissionDetail w | just rejected = toList "The last submission was rejected. " ++ Rejection.detail rejected
 
   missingSubmission : Work → Script State
   missingSubmission w with Work.submissionRequested w
@@ -211,10 +251,10 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   ... | Observation.malformed failure =
     readbackUnavailable w (error (Display.fault display failure) nothing)
   ... | Observation.found _ _ (Observation.pending _ _ _) = missingSubmission w
-  ... | Observation.found _ _ (Observation.confirmed _) =
-    settled w
-  ... | Observation.found _ _ (Observation.corrected _ _) =
-    settled w
+  ... | Observation.found row valid (Observation.confirmed acknowledgement) =
+    settled w (reviewed row valid acknowledgement)
+  ... | Observation.found row valid (Observation.corrected identity changed) =
+    settled w (superseded row valid identity changed)
 
   pendingDoneContinuesWithSubmissionRequest :
     ∀ w snapshot stored valid identityMatches sameRevision unconfirmed →
@@ -252,7 +292,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   data Continues : State → Set where
     continue : ∀ work → Continues (loop work)
-    restartFromSource : ∀ report detail → Continues (finished (outcome report (just (Policy.noSubmission detail))))
+    restartFromSource : ∀ report detail → Continues (finished (outcome report (inj₂ (Policy.noSubmission detail))))
 
   correctionContinues : ∀ w name failure message events result →
     Runs (inputRejected w name failure message) events result → Continues result
@@ -334,16 +374,75 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     (feedback "invalid_tool_arguments" (Source.Failure.detail source)
       "Correct the tool arguments using the supplied schema and resend the call.")
 
+  answerFeedback : ∀ {recipient question context} → Information pin recipient question context → V.Value
+  answerFeedback {recipient} {question} {context} answer = Encoding.object
+    (("kind" , V.string (toList "answer")) ∷
+     ("recipient" , V.string (Interaction.audienceName recipient)) ∷
+     ("question" , V.string question) ∷ ("context" , V.string context) ∷
+     ("answer" , V.string (Information.answer answer)) ∷
+     ("evidence" , V.string (Information.evidence answer)) ∷ [])
+
+  afterInformation : ∀ {recipient question context} → Work →
+    Error ⊎ Information pin recipient question context → Script State
+  afterInformation w (inj₁ failure) = infrastructure w (toList "agent dialogue") failure
+  afterInformation w (inj₂ answer) = done (loop (record w { last = just (answerFeedback answer) }))
+
+  afterExplanation : Work → Error ⊎ ⊤ → Script State
+  afterExplanation w (inj₁ failure) = infrastructure w (toList "agent explanation") failure
+  afterExplanation w (inj₂ _) = done (loop (record w
+    { last = just (feedback "explanation_received" (toList "The explanation was delivered.")
+        "Continue the investigation, ask for information, or submit the review.") }))
+
+  toolMessage : Work → Text → Text → Script State
+  toolMessage w name args with Conversion.Contract.jsonValue conversion
+    (Conversion.Contract.encodeUTF8 conversion args)
+  ... | Conversion.parsed value = attempt w name value
+  ... | Conversion.rejected failure = malformedAttempt w name
+    (Source.Current.json conversion (toList "invalid agent tool arguments")
+      (Conversion.Contract.encodeUTF8 conversion args) failure)
+  ... | Conversion.panicked detail = malformedAttempt w name
+    (Source.Current.input conversion (toList "invalid agent tool arguments")
+      (Conversion.Contract.encodeUTF8 conversion args) detail)
+
+  -- Every expressible message is assembled here. Adding a message without a
+  -- continuation makes this definition incomplete under --safe.
+  afterMessage : Work → Interaction.Message → Script State
+  afterMessage w (Interaction.call name args) = toolMessage w name args
+  afterMessage w (Interaction.ask recipient question context) =
+    ask (answerQuestion recipient question context) (afterInformation w)
+  afterMessage w (Interaction.explain reasoning) =
+    ask (deliverExplanation reasoning) (afterExplanation w)
+  afterMessage w (Interaction.blocked recipient reason remedy) =
+    ask (addressObstacle recipient reason remedy) (afterInformation w)
+  afterMessage w (Interaction.claim explanation) =
+    ask observe (afterDone (record w { lastCompletionClaim = just explanation }))
+
+  informationPreservesTask : ∀ {recipient question context} w
+    (answer : Information pin recipient question context) →
+    Σ Work (λ continued →
+      afterInformation w (inj₂ answer) ≡ done (loop continued) ×
+      Work.report continued ≡ Work.report w ×
+      Work.pendingMessages continued ≡ Work.pendingMessages w)
+  informationPreservesTask w answer = _ , refl , refl , refl
+
+  completionClaimRequiresReadback : ∀ w explanation →
+    afterMessage w (Interaction.claim explanation) ≡
+      ask observe (afterDone (record w { lastCompletionClaim = just explanation }))
+  completionClaimRequiresReadback w explanation = refl
+
   afterModel : Work → Answer → Script State
+  afterModel w (response raw received checked) = done (loop (record w
+    { pendingMessages = Work.pendingMessages w ++ Interaction.contents received }))
+  afterModel w (invalidResponse raw failure checked) =
+    correct w (toList "agent message") (error (Display.fault display failure) nothing)
+      (feedback "invalid_agent_message" (Display.fault display failure)
+        "Use the declared message schema. Ask a question or explain an obstacle when work cannot proceed; use completion_claim only with an explanation of completion.")
   afterModel w (backendError failure) =
     interrupted w (Policy.modelStopped (Error.detail failure) nothing) "backend_error" failure
   afterModel w (backendUnavailable failure) =
     interrupted w (Policy.backendUnavailable (Error.detail failure)) "backend_configuration" failure
   afterModel w (providerWaiting failure signal) =
     interrupted w (Policy.modelStopped (Error.detail failure) (just signal)) "provider_unavailable" failure
-  afterModel w (action modelDone) = ask observe (afterDone w)
-  afterModel w (action (tool name arguments)) = attempt w name arguments
-  afterModel w (action (malformedTool name source)) = malformedAttempt w name source
 
   data Step : Set where
     internal : State → Step
@@ -351,7 +450,10 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     stopped : Outcome → Step
 
   next : State → Step
-  next (loop w) = external (nextModel (Work.last w)) (λ reply → executing (afterModel w reply))
+  next (loop w) with Work.pendingMessages w
+  ... | [] = external (nextModel interactionPrompt (Work.last w)) (λ reply → executing (afterModel w reply))
+  ... | message ∷ remaining = internal
+    (executing (afterMessage (record w { pendingMessages = remaining }) message))
   next (correcting w arguments) = internal (executing (correctedSubmission w arguments))
   next (executing (done state)) = internal state
   next (executing (ask effect continuation)) = external effect (λ reply → executing (continuation reply))
@@ -368,4 +470,4 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       Trace middle events after → Trace before (event ∷ events) after
 
   start : R.Report → State
-  start report = loop (work report [] nothing nothing false)
+  start report = loop (work report [] nothing nothing false nothing [])
