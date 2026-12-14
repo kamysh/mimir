@@ -17,6 +17,7 @@ Follow the topic's links for the transaction and proof details.
 | [Failed reviews](spec/Mimir/JudgeRevisionPolicy.lagda.md) | Database confirmation, fresh attempts, and actionable repair | Judge recovery specification |
 | [Agent interaction](spec/Mimir/AgentInteraction.lagda.md) | Expressible instructions, distinct messages, preserved response batches, and checked adapters | Agda codec, schema and dispatcher proofs |
 | [Judge watcher](spec/Mimir/JudgeHostProtocol.lagda.md) | Work selection, confirmation, deferral, outage recovery, and repair | Watcher unit tests and the isolated judge database recovery test |
+| [Judge coordination](spec/Mimir/JudgeCoordination.lagda.md) | Experience ownership, finite worker capacity, correction, and uncertain publication | Coordination laws and the existing review transaction |
 
 The [interaction audit](docs/AGENT-INTERACTION-AUDIT.md) records the checked
 runtime paths, fixes and remaining recovery findings.
