@@ -11,6 +11,7 @@ module Mimir where
 
 import Mimir.JudgeRevision
 import Mimir.JudgeWorkflow
+import Mimir.JudgeCoordination
 import Mimir.JudgeConfiguration
 import Mimir.JudgeJSON
 import Mimir.JudgeBackendComposition
