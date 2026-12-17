@@ -8,13 +8,11 @@ every input requires a result, a missing match must remain visible to the caller
 A failure to resolve one reference cannot silently shorten the requested
 operation.
 
-**Example.** A proposed change names three targets and the middle one is missing.
-Returning only two matches would make the request appear complete. Report the
-missing target before applying the change.
+**Example.** An omitted citation needs no lookup. A supplied citation that
+cannot be found fails the traversal.
 
-**Tradeoffs.** Discarding missing entries makes best-effort searches convenient.
-It is unsafe for an operation that requires every reference. Explicit absence
-costs an extra decision and prevents incomplete updates.
+**Tradeoffs.** Dropping every missing result simplifies collection but silently
+removes an explicit request.
 
 ## Formal specification
 

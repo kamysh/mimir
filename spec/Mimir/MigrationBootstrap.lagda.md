@@ -9,13 +9,10 @@ legacy records as evidence requiring validation. Keep the recorded history
 consistent with the schema change. A mismatch must identify the obstruction before
 normal operations begin.
 
-**Example.** A database contains a recorded migration whose text differs from the
-packaged one. Silently treating the matching number as success could make a later
-write depend on a missing column. Refuse startup until the history is reconciled.
+**Example.** An empty database first needs somewhere to record applied changes.
 
-**Tradeoffs.** Replaying every script makes a clean installation simple. It can
-duplicate changes on older databases. Keeping a verified history adds bookkeeping
-and permits upgrades to continue without guessing.
+**Tradeoffs.** Using application tables immediately saves setup but leaves no
+reliable starting point after interruption.
 
 ## Formal specification
 

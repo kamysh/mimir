@@ -9,15 +9,11 @@ make the entire change visible on commit and release resources on every exit. A
 refusal before publication leaves the old business state available. A lost reply
 requires an authoritative observation whenever commit is possible.
 
-**Example.** A connection breaks while a review is saving. If a later read shows
-the new review, a second save would duplicate the work. If the transaction rolled
-back, a fresh request must start with current evidence.
+**Example.** After a write loses its reply, a fresh read can reveal that the
+change already landed.
 
-**Tradeoffs.** Saving a checkpoint after each step could reduce repeated work. It
-would expose incomplete changes and require rules for invalidating partial
-evidence. Starting again costs preparation time but keeps one clear point of
-visibility. A component that assumes reliable commit delivery must state that
-assumption.
+**Tradeoffs.** Replaying immediately saves the read but risks applying the same
+change again.
 
 ## Formal specification
 

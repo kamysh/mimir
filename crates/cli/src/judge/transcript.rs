@@ -223,7 +223,7 @@ pub(super) async fn lookup(
         let rows = client
             .query(
                 "SELECT id, experience_id, source_revision, created_at
-             FROM mimir_failed_review_transcripts ORDER BY created_at DESC",
+             FROM mimir_failed_review_transcripts ORDER BY created_at DESC,id DESC",
                 &[],
             )
             .await?;

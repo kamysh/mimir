@@ -40,14 +40,11 @@ outside the set being updated. Keep a hypothetical intervention separate from a
 change to stored beliefs. Recalculation must preserve independent support and
 avoid counting the same contribution twice.
 
-**Example.** Two observations support a claim. A correction withdraws one.
-Recompute from the remaining observation and independent evidence. A prediction
-about what would happen if both disappeared must leave the stored result
-unchanged.
+**Example.** Retiring a premise can change a conclusion that it previously
+supported.
 
-**Tradeoffs.** Incrementally adjusting only the last displayed score is cheap. It
-loses the sources needed to reverse a correction. Reconstructing contributions
-costs more reads and keeps the result explainable.
+**Tradeoffs.** Removing only the premise is cheap but leaves the conclusion with
+obsolete support.
 
 ## How long is a configured hour?
 

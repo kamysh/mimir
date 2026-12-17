@@ -7,13 +7,11 @@ Associate every prepared vector with the input that produced it. Check the
 complete response before publishing missing vectors. A failure or ambiguous
 association must not cause the next vector to be assigned to the wrong source.
 
-**Example.** A provider returns positions two and zero for three passages.
-Position one is missing. Treat the response as incomplete instead of shifting the
-third passage into the second slot.
+**Example.** Two results claiming position zero cannot establish which vector
+belongs at position one.
 
-**Tradeoffs.** Trusting arrival order avoids an extra check when the provider is
-reliable. Checking identity and completeness costs a pass over the response and
-prevents plausible but unrelated search results.
+**Tradeoffs.** Trusting arrival order avoids bookkeeping but can attach a vector
+to the wrong text.
 
 ## Formal specification
 

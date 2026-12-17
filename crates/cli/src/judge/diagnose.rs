@@ -189,7 +189,11 @@ pub(super) fn overview(path: &Path, report: Option<&Report>) -> anyhow::Result<(
     Ok(())
 }
 
-pub fn show(config_path: Option<&Path>, state_dir: Option<&Path>) -> anyhow::Result<()> {
+pub fn show(
+    config_path: Option<&Path>,
+    state_dir: Option<&Path>,
+    no_current_actions: bool,
+) -> anyhow::Result<()> {
     let selected = config_path
         .map(Path::to_path_buf)
         .unwrap_or_else(mimir_core::config::Config::config_path);
@@ -204,10 +208,32 @@ pub fn show(config_path: Option<&Path>, state_dir: Option<&Path>) -> anyhow::Res
     }
     let runtime = state::read_runtime(&path)?;
     watcher_snapshot(runtime.as_ref());
-    print!("{}", summary(report.as_ref()));
+    // A current empty browser result supersedes old review instructions.
+    if no_current_actions {
+        println!("No reviews currently need your action.");
+    }
+    let stale_advice = no_current_actions
+        && report.as_ref().is_some_and(|r| {
+            matches!(
+                classified(r),
+                Some(
+                    "review_deferred"
+                        | "review_needs_answer"
+                        | "needs_input"
+                        | "review_requires_repair"
+                )
+            )
+        });
+    if !stale_advice {
+        print!("{}", summary(report.as_ref()));
+    }
     if let Some(report) = report {
         println!("Last batch recorded at {}.", local_time(report.recorded_at));
-        for held in &report.deferred_reviews {
+        for held in report
+            .deferred_reviews
+            .iter()
+            .filter(|_| !no_current_actions)
+        {
             let (owner, action) = held.repair.as_ref().map_or(
                 ("You", "Open the repair to inspect the held review."),
                 action_for_case,

@@ -9,13 +9,11 @@ which answers are meaningful and what may happen next. Replacing an abstract ste
 with a more detailed procedure must preserve its result, ordering and allowed
 effects.
 
-**Example.** A read returns an error before a proposed publication. Formatting
-that error must not run the publication or request a second read. A successful
-read still permits the remaining checks.
+**Example.** Split a read followed by a write at the reply to the read. The
+write receives that very result.
 
-**Tradeoffs.** Describing only the final value is shorter and sufficient for a
-pure calculation. It misses extra writes and abandoned resources. Recording each
-interaction makes sequencing inspectable at the cost of a larger description.
+**Tradeoffs.** Splitting by event count is simple but can assign a reply to the
+wrong request.
 
 ## Formal specification
 

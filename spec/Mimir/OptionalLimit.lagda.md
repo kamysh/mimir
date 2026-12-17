@@ -8,13 +8,10 @@ the configured retention policy. Distinguish a missing limit from a zero limit.
 Keep local operational information separate from durable task data. Respect the
 rejection rule for invalid replies.
 
-**Example.** If an old log entry is removed to honor a size limit, its unresolved
-review must still appear as pending. If the logger cannot start, report that
-condition without claiming the review itself failed.
+**Example.** An omitted limit permits a one-byte entry. A zero limit does not.
 
-**Tradeoffs.** Keeping everything forever helps investigation but consumes
-unbounded disk space. Bounded operational history can lose old detail and protects
-the records needed to continue work.
+**Tradeoffs.** Using zero for unlimited saves a setting but removes the ability
+to request empty retention.
 
 ## Formal specification
 

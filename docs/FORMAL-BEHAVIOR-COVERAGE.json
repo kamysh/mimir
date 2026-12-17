@@ -1298,7 +1298,6 @@
       "source": "crates/cli/src/main.rs",
       "step": 5,
       "existing_modules": [
-        "Documents",
         "DocumentStore",
         "EmbeddingBatch"
       ],
@@ -1317,7 +1316,6 @@
       "source": "crates/cli/src/main.rs",
       "step": 5,
       "existing_modules": [
-        "Documents",
         "DocumentStore",
         "EmbeddingBatch"
       ],
@@ -1335,7 +1333,6 @@
       "source": "crates/cli/src/main.rs",
       "step": 5,
       "existing_modules": [
-        "Documents",
         "DocumentStore",
         "EmbeddingBatch"
       ],
@@ -1428,9 +1425,9 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
@@ -1451,9 +1448,9 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
@@ -1474,9 +1471,9 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
@@ -1497,9 +1494,9 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],

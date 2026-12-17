@@ -8,13 +8,11 @@ Associate every prepared vector with the input that produced it. Check the
 complete response before publishing missing vectors. A failure or ambiguous
 association must not cause the next vector to be assigned to the wrong source.
 
-**Example.** A provider returns positions two and zero for three passages.
-Position one is missing. Treat the response as incomplete instead of shifting the
-third passage into the second slot.
+**Example.** After losing a commit reply, a fresh run checks which current
+statements still lack vectors.
 
-**Tradeoffs.** Trusting arrival order avoids an extra check when the provider is
-reliable. Checking identity and completeness costs a pass over the response and
-prevents plausible but unrelated search results.
+**Tradeoffs.** Replaying a saved batch avoids fresh selection but can overwrite
+work or use obsolete text.
 
 At commit time compare the entire missing set, including the source text.
 For example, a concurrent backfill of A while A and B are being prepared
@@ -149,4 +147,38 @@ module Operation (ids : List UUID) (material : PreparedVectors ids) where
   module Proof = R.FinalPublication call
   recovery : R.Recoverable ⊤
   recovery = Proof.finalPublication
+```
+
+## What if the acknowledgement is lost?
+
+The transaction proof above applies to a definite outcome. The caller can
+lose its connection after sending COMMIT. For example, all prepared rows
+may already be visible on a new connection even though the caller got an
+error. Report uncertainty and direct the caller to rerun `mimir reembed`.
+The retry reads the current missing set on a fresh connection. Blindly
+replaying the old batch saves a read but can overwrite newer work. Claiming
+rollback could also mislead an operator investigating already visible rows.
+
+```agda
+module Acknowledgement (ids : List UUID) (material : PreparedVectors ids) where
+  module Tx = Operation ids material
+  data Observation : Set where
+    received : Tx.Reply → Observation
+    lost : Observation
+
+  observe : Observation → Result
+  observe (received reply) = Tx.answer reply
+  observe lost = needsDecision (Data.String.toList "The backfill commit outcome is unknown.")
+    (Data.String.toList "Run mimir reembed again to check the current missing vectors.")
+
+  Possible : Store.World → Observation → Store.World → Set
+  Possible before (received reply) after = Tx.Atomic before tt reply after
+  Possible before lost after = Tx.Atomic before tt (inj₂ DB.aborted) after ⊎
+                              Tx.Atomic before tt (inj₂ DB.committed) after
+
+  noPartialOutcome : ∀ before after → Possible before lost after →
+    (after ≡ before) ⊎ (after ≡ publish material before)
+  noPartialOutcome before after (inj₁ rollback) = inj₁ rollback
+  noPartialOutcome before after (inj₂ receipt) =
+    inj₂ (Tx.succeeds before (inj₂ DB.committed) after receipt tt)
 ```

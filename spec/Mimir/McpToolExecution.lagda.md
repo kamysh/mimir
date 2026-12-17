@@ -9,15 +9,10 @@ distinguish a successful change, a successful read, a correctable refusal and a
 failure to complete. Returning a result in a different format cannot change the
 authority of the operation.
 
-**Example.** A person asks to remove a belief by its identifier. A second client
-submits the same request after the belief is gone. Both clients must observe the
-same deletion policy even if one prints text and the other receives a structured
-result.
+**Example.** A valid tool name accompanies malformed arguments. Return
+correction guidance before attempting the operation.
 
-**Tradeoffs.** Separate implementations could tailor each operation to its client
-and avoid translation. They could also disagree about scope or let one caller
-bypass validation. A shared decision costs an explicit translation at each
-boundary and keeps the safeguards consistent.
+**Tradeoffs.** Executing first risks a side effect from a rejected request.
 
 ## Formal specification
 

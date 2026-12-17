@@ -8,13 +8,11 @@ operations supplied by dependencies. An estimate describes uncertainty. Keep the
 distinction between a calculation on ideal values and a reported machine value. No
 numerical identity alone authorizes a change to an observation.
 
-**Example.** A provider supplies an infinite confidence for a proposed belief.
-Reject the value at admission. Clamping it to certainty would invent stronger
-evidence than the source supplied.
+**Example.** The next representable number above one exceeds one even if the
+screen shows 1.00.
 
-**Tradeoffs.** Converting every input to the nearest permitted value keeps an
-operation moving but conceals bad data. Explicit refusal requires correction and
-keeps the meaning of accepted scores intact.
+**Tradeoffs.** Comparing printed decimals is easy to explain but loses
+distinctions at the limit.
 
 ## Formal specification
 

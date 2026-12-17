@@ -32,18 +32,9 @@ revisions inside the locked transaction before accepting a changed review.
 
 ## Design choice
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** After an experience correction, an old draft names the previous source revision even if its review counter is unchanged.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** A review counter alone is easier to compare but cannot detect changed evidence. Check both revisions before planning the update.
 
 ## Formal specification
 

@@ -8,13 +8,11 @@ revision the author read. Validate the source, action, outcome and references
 before committing. Keep earlier revisions available for explanation while using
 the current observation for future decisions.
 
-**Example.** A check originally reported as successful actually timed out. Correct
-the same observation. A competing edit based on the old success must reread before
-changing the new account.
+**Example.** A client sees source revision four and reviewed revision three.
+Work remains pending.
 
-**Tradeoffs.** Inserting a second observation is simple but makes one incident
-look like two independent results. Revision checks add a read on conflict and
-prevent both double counting and silent replacement.
+**Tradeoffs.** A single reviewed flag would lose the revision needed to detect
+stale answers.
 
 ## Formal specification
 

@@ -8,13 +8,10 @@ original content for evidence. Use only the normalization permitted for the fiel
 being checked. A field that requires an explanation must contain more than
 spacing.
 
-**Example.** A submitted rationale consists entirely of spaces and a newline. It
-cannot tell a later reader why the decision was made. A quoted sentence containing
-spaces must still match its original passage.
+**Example.** A rationale of three spaces has length three and still gives no
+reason.
 
-**Tradeoffs.** Treating every nonempty byte sequence as meaningful is cheap but
-admits invisible answers. Character-aware rules require a clear definition of
-whitespace and make input checks consistent.
+**Tradeoffs.** Checking byte length is cheap but accepts whitespace alone.
 
 ## Formal specification
 

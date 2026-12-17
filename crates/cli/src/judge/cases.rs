@@ -284,22 +284,62 @@ fn restored_transcript(transcript: &serde_json::Value) -> bool {
     false
 }
 
-/// Only current, actionable cases may appear in mail or daily instructions.
+/// Judge obligations shared by the browser, daily report and mail worker.
+/// Quiet cases still own their recovery notification until the owner settles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Disposition {
+    Actionable,
+    Quiet,
+    Obsolete,
+}
+
+fn classify(case: &RepairCase, current: bool, reviewed: bool) -> Disposition {
+    if !current || case.obsolete_request() {
+        return Disposition::Obsolete;
+    }
+    if case.user_question() {
+        return Disposition::Actionable;
+    }
+    if reviewed || case.remedy == super::state::Remedy::AnswerQuestion {
+        return Disposition::Quiet;
+    }
+    Disposition::Actionable
+}
+
+pub(super) async fn disposition(
+    client: &Client,
+    held: &DeferredReview,
+    revision: i64,
+    reviewed: i64,
+) -> Result<Disposition> {
+    let Some(case) = &held.repair else {
+        return Ok(Disposition::Obsolete);
+    };
+    let decision = classify(case, held.revision == revision, reviewed >= revision);
+    if decision == Disposition::Actionable && handler_restored(client, held).await? {
+        return Ok(Disposition::Quiet);
+    }
+    Ok(decision)
+}
+
 pub(super) async fn actionable(client: &Client) -> Result<Vec<DeferredReview>> {
     let mut current = Vec::new();
     for (held, revision, reviewed) in list(client, &None).await? {
-        let Some(case) = &held.repair else { continue };
-        if revision != held.revision
-            || case.obsolete_request()
-            || (case.dialogue.is_none()
-                && (reviewed >= revision || case.remedy == super::state::Remedy::AnswerQuestion))
-            || handler_restored(client, &held).await?
-        {
-            continue;
+        if disposition(client, &held, revision, reviewed).await? == Disposition::Actionable {
+            current.push(held);
         }
-        current.push(held);
     }
     Ok(current)
+}
+
+#[test]
+fn answered_questions_are_no_longer_actions() {
+    use super::state::Remedy;
+    let mut case = RepairCase::new(Remedy::AnswerQuestion, "Question", "Details".into());
+    case.answers.push(serde_json::json!({"answer":"yes"}));
+    assert_eq!(classify(&case, true, false), Disposition::Quiet);
+    assert_eq!(classify(&case, true, true), Disposition::Quiet);
+    assert_eq!(classify(&case, false, false), Disposition::Obsolete);
 }
 
 #[cfg(test)]

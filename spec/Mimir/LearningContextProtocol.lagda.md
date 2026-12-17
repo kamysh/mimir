@@ -21,13 +21,11 @@ separate from the matching of procedures. Report when semantic matching was
 unavailable. A recommendation alone supplies no observation about whether the
 procedure worked.
 
-**Example.** A team looks up a rollback procedure, then elects to postpone the
-deployment. The procedure may appear in search again. Its successful use count
-stays unchanged.
+**Example.** An agent preparing a migration can request prior approaches and the
+outcomes observed for them.
 
-**Tradeoffs.** Counting retrievals as success gives immediate feedback but rewards
-popular suggestions even when nobody uses them. Waiting for an observed outcome
-produces fewer measurements with a defensible meaning.
+**Tradeoffs.** Returning only the recommended approach is shorter but hides the
+evidence behind the choice.
 
 ## Formal specification
 

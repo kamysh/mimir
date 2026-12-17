@@ -8,13 +8,11 @@ absence, an explicit empty value and malformed input when the contract
 distinguishes them. Preserve the identity of every accepted reference. Reject an
 unsupported shape before acting.
 
-**Example.** A list of references arrives as one string. Guessing a separator
-could produce a different set of targets. Return the field error so the sender can
-provide an actual list.
+**Example.** An ordered record omits a required middle position. Later values
+cannot stand in for it.
 
-**Tradeoffs.** Coercing values lets more clients appear to succeed but creates
-ambiguous requests. Explicit decoding requires a correction on mismatch and
-preserves the caller’s intended operation.
+**Tradeoffs.** Inferring positions from value types fails when adjacent fields
+share a type.
 
 ## Formal specification
 

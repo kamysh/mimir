@@ -6,15 +6,11 @@ entire response before acting. Give a precise correction once, then report a
 protocol error if correction fails. A stored handoff from an older version must be automatically
 retried from the evidence under [handoff recovery](HandoffRecovery.lagda.md).
 
-**Example.** The judge writes “please submit this for me” after a useful
-explanation. The application has no complete finding to save. Ask the judge for
-the missing structured decision. The person has no fact to supply. In contrast,
-only the operator may know which of two conflicting reports was withdrawn.
+**Example.** A request for another evidence page keeps the attempt open. It
+supplies no review to persist.
 
-**Tradeoffs.** Inferring a review from prose could save another model call but
-invents a decision. Sending every failure to a person preserves control but asks
-people to repair transport errors. Bounded correction costs another turn and
-reserves human attention for actual decisions.
+**Tradeoffs.** Ending at every reply simplifies the loop but prevents the judge
+from using requested evidence.
 
 ## Refusing a whole turn
 

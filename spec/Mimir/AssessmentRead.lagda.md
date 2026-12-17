@@ -24,15 +24,15 @@ An assessment belongs to an identified lesson, observation revision, scope and
 evaluation rule. Keep earlier judgments for audit. Compute the current view from
 eligible contributions and distinguish measured outcomes from unresolved reports.
 
-**Example.** An agent says a workaround succeeded. A later tool result shows it
-failed. History explains both records. The current assessment must not award a
-success merely because the earlier report sounded confident.
+**Example.** Two first reviews share a timestamp. Use the experience ID to
+settle their order.
 
-**Tradeoffs.** Keeping only the latest score is quick to read but hides why it
-changed. Retaining the contributing judgments costs space and allows a disputed
-score to be checked.
+**Tradeoffs.** Without the final comparison an offset page can repeat one review
+and omit the other.
 
 ## Formal specification
+
+For two assessments with equal creation time and review revision, order by experience ID. Otherwise page two could show the last assessment on page one again.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -52,7 +52,7 @@ import Data.Integer.Properties as Integer
 open import Relation.Nullary using (does; yes; no)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text; nonblank)
-open import Mimir.UUIDGroups using (UUID; _≟UUID_)
+open import Mimir.UUIDGroups using (earlierID; UUID; _≟UUID_)
 open import Mimir.SourceReview using (_≟Text_)
 import Mimir.AssessmentWrites as Writes
 import Mimir.AssessmentSelection as Selection
@@ -136,7 +136,9 @@ beforeAt first second a b with first Integer.<? second
 ... | yes earlier = true
 ... | no notEarlier with first Integer.≟ second
 ...   | no different = false
-...   | yes same = does (Writes.Row.revision (Entry.contribution a) ≤? Writes.Row.revision (Entry.contribution b))
+...   | yes same with Writes.Row.revision (Entry.contribution a) ≟ Writes.Row.revision (Entry.contribution b)
+...     | yes _ = earlierID (Writes.Row.experience (Entry.contribution a)) (Writes.Row.experience (Entry.contribution b))
+...     | no _ = does (Writes.Row.revision (Entry.contribution a) <? Writes.Row.revision (Entry.contribution b))
 
 before : Entry → Entry → Bool
 before a b with Entry.timestamp a | Entry.timestamp b

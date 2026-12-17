@@ -8,14 +8,11 @@ opening a session. Distinguish an absent credential from a failed connection or
 failed identity check. Respect the requested security mode through negotiation,
 startup and cleanup. Do not include credentials in a diagnostic.
 
-**Example.** Two accounts use the same server. A password entry for the other
-account cannot satisfy the current request. Report the missing match so the caller
-can correct the selected account or source.
+**Example.** The server accepts a socket and then rejects authentication. No
+usable connection reaches the caller.
 
-**Tradeoffs.** Trying every credential or relaxing transport requirements could
-increase connection success. It could also connect under the wrong identity or
-expose a secret. Explicit selection can require operator action but preserves the
-requested boundary.
+**Tradeoffs.** Returning at socket creation reduces startup delay but shifts the
+failure into the first query.
 
 ## Formal specification
 

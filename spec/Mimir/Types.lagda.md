@@ -9,13 +9,11 @@ operations supplied by dependencies. An estimate describes uncertainty. Keep the
 distinction between a calculation on ideal values and a reported machine value. No
 numerical identity alone authorizes a change to an observation.
 
-**Example.** A provider supplies an infinite confidence for a proposed belief.
-Reject the value at admission. Clamping it to certainty would invent stronger
-evidence than the source supplied.
+**Example.** The sentence “recheck the index” may be a session note or part of a
+durable belief.
 
-**Tradeoffs.** Converting every input to the nearest permitted value keeps an
-operation moving but conceals bad data. Explicit refusal requires correction and
-keeps the meaning of accepted scores intact.
+**Tradeoffs.** One text bucket simplifies search but loses the rules governing
+retention.
 
 ## Formal specification
 

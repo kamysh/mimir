@@ -367,3 +367,29 @@ module Question (pin : O.Pin) (identity : UUID) (need : Decision.Need) where
     Policy.RemedyApplied pin (Policy.answerQuestion (Decision.Need.question need) (Decision.Need.context need))
   releasesOnlyQuestion (matched receipt _ _) = Policy.answerReceived receipt
 ```
+
+## What belongs on the action list?
+
+An answer can be stored while review is pending. For example, after saving
+the date of an outage, a person can reopen the browser before the judge
+restarts. Exclude answered rows and cases under automatic retry. Listing
+every database row would simplify the query but offer a second answer or
+intervention with no outstanding question. Keep a real open question even
+if its accompanying review has been confirmed. The history tab shows all
+attempts for the selected revision, newest first, so a second failure
+cannot hide the cause of the first.
+
+```agda
+open import Data.Bool using (Bool; true; false)
+data Obligation : Set where
+  openQuestion answered retryInProgress needsRepair : Obligation
+
+showCase : Bool → Obligation → Bool
+showCase _ openQuestion = true
+showCase _ answered = false
+showCase _ retryInProgress = false
+showCase pending needsRepair = pending
+
+answeredIsClosed : ∀ pending → showCase pending answered ≡ false
+answeredIsClosed _ = refl
+```

@@ -3,18 +3,9 @@
 Separate refusal, an exact repeat and a fresh change. Repeating a successful
 submission after losing its reply must not create a second independent vote.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A caller repeats a successful request after losing its reply. A different request with that same old revision is stale.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Always rejecting old revisions is simple but prevents safe retries. Checking the exact request separately distinguishes a replay from a competing change.
 
 ## Formal specification
 

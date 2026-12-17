@@ -3,18 +3,9 @@
 Resolve references and prepare evidence for a fresh review. A request already
 recognized as an exact repeat should not need another embedding provider call.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** One proposed belief cites another candidate in the same review. Reserve their identities before resolving the reference.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Creating nodes one by one would depend on input order. Tentative identities use extra memory and permit validation before anything becomes visible.
 
 ## Formal specification
 

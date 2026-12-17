@@ -24,15 +24,11 @@ entire response before acting. Give a precise correction once, then report a
 protocol error if correction fails. A stored handoff from an older version can be
 retried from the evidence.
 
-**Example.** The judge writes “please submit this for me” after a useful
-explanation. The application has no complete finding to save. Ask the judge for
-the missing structured decision. The person has no fact to supply. In contrast,
-only the operator may know which of two conflicting reports was withdrawn.
+**Example.** When queued revision two has been superseded by three, the old
+assessment cannot approve three.
 
-**Tradeoffs.** Inferring a review from prose could save another model call but
-invents a decision. Sending every failure to a person preserves control but asks
-people to repair transport errors. Bounded correction costs another turn and
-reserves human attention for actual decisions.
+**Tradeoffs.** Using the newest source automatically saves a turn but applies
+reasoning to unseen material.
 
 ## The difference between ending work and accepting a result
 
@@ -272,10 +268,191 @@ replacedQuestionCannotAccept : ∀ {chosen question context}
   AnswerReceipt.displayed receipt ≢ AnswerReceipt.live receipt → ⊥
 replacedQuestionCannotAccept receipt changed = changed (AnswerReceipt.sameQuestion receipt)
 
+```
+
+## How much evidence travels in one request?
+
+A search can return several megabytes. Two successful searches used to put
+both complete replies into every subsequent request. Retrying the same
+conversation repeats the overflow. Changing accounts cannot shrink it.
+
+Keep the original successful evidence read in the attempt. Return JSON
+unchanged through 16384 encoded bytes. Above that, give the judge the first
+4096 Unicode characters of compact JSON, the total page count and an
+attempt-local result number. The judge can request any zero-based page
+using read_evidence_page with result and page. For example, page 1 starts
+at character 4096, even if that character takes four bytes. These fragments
+are partial evidence. An unseen suffix cannot justify a claim of absence.
+Prefer a narrower search when relevant. Fixed character pages keep UTF-8
+intact and support direct access. Splitting by row would leave a single
+large row unbounded. Dropping the tail would make evidence inaccessible.
+
+A page lookup never contacts the store. Unknown numbers return a read error.
+Only previously admitted results in this attempt can be read. Forget the
+index when the attempt ends. Keep original evidence in the diagnostic
+record under the usual failure policy. Never abbreviate a submission or
+a validation response to make it fit.
+
+```agda
+module EvidenceWindow where
+  open import Data.Nat using (_≤ᵇ_; _*_)
+  open import Data.List using (take; drop)
+  open import Data.List.Properties using (take++drop≡id)
+  open import Data.Nat using (zero; suc; _+_; _<ᵇ_)
+  open import Data.Nat.DivMod using (_div_)
+  open import Data.List using (length)
+  open import Data.Bool using (not; _∨_)
+  open import Mimir.SourceReview using (_≟Text_)
+  open import Data.Fin using (Fin)
+  open import Data.Vec using (Vec) renaming (lookup to atIndex)
+
+  inline : ℕ → Bool
+  inline bytes = bytes ≤ᵇ 16384
+
+  page : ℕ → Text → Text
+  page i source = take 4096 (drop (i * 4096) source)
+
+  data ResultKind : Set where
+    evidenceRead correction requestInput submission pageReply readError : ResultKind
+
+  pageable : ResultKind → ℕ → Bool
+  pageable evidenceRead bytes = not (inline bytes)
+  pageable _ _ = false
+
+  data View : Set where
+    unchanged : Text → View
+    fragment : ℕ → ℕ → ℕ → Text → View
+    badResult badPage : View
+
+  Cache = List Text
+
+  offered : Cache → Bool
+  offered [] = false
+  offered (_ ∷ _) = true
+
+  fetch : Cache → ℕ → Maybe Text
+  fetch [] _ = nothing
+  fetch (b ∷ bs) zero = just b
+  fetch (b ∷ bs) (suc i) = fetch bs i
+
+  lookupPage : Cache → ℕ → ℕ → View
+  lookupPage cache key i with fetch cache key
+  ... | nothing = badResult
+  ... | just text with (i * 4096) <ᵇ length text
+  ...   | false = badPage
+  ...   | true = fragment key i ((length text + 4095) div 4096) (page i text)
+
+  present : Cache → ResultKind → ℕ → Text → Data.Product._×_ Cache View
+  present cache kind bytes text with pageable kind bytes
+  ... | false = Data.Product._,_ cache (unchanged text)
+  ... | true = Data.Product._,_ (cache ++ text ∷ []) (lookupPage (cache ++ text ∷ []) (length cache) 0)
+
+  newAttempt : Cache → Cache
+  newAttempt _ = []
+
+  noCarry : ∀ old key i → lookupPage (newAttempt old) key i ≡ badResult
+  noCarry _ _ _ = refl
+
+  correctionIntact : ∀ cache bytes text →
+    present cache correction bytes text ≡ Data.Product._,_ cache (unchanged text)
+  correctionIntact _ _ _ = refl
+
+  read : ∀ {n} → Vec Text n → Fin n → ℕ → Text
+  read cache key i = page i (atIndex cache key)
+
+  preservesSuffix : ∀ {n} (cache : Vec Text n) key i →
+    read cache key i ++ drop 4096 (drop (i * 4096) (atIndex cache key))
+      ≡ drop (i * 4096) (atIndex cache key)
+  preservesSuffix cache key i = take++drop≡id 4096 (drop (i * 4096) (atIndex cache key))
+```
+
+A pinned source and earlier conversation must survive in full. For example,
+a two-megabyte source accepted by an API must still reach it. A local byte
+ceiling would reject that valid request and would not predict the provider's
+token budget. Instead, page evidence before it enters history. Keep every
+page already shown. Many small results or the source itself can still
+exceed a provider limit. An explicit input-length refusal goes straight to
+review editing after pending readback. For example a large pinned source
+can be reviewed manually without changing provider settings. Never infer
+an input limit from exit status alone.
+
+A provider refusal is HTTP 413, a recognized error code or a complete
+diagnostic after trimming, ASCII case folding and removing a final period.
+Read code or type from the error object and use its message when no code
+is present. Compare a failed process stream as a single diagnostic. For
+example, “maximum context length was not exceeded” leaves a backend
+failure alone. Searching for words anywhere would also match quoted
+prompts. Unknown formats stay unclassified until their meaning is known.
+
+Only successful evidence is pageable. A request for input, correction,
+error, submission or fragment cannot justify reopening even if its JSON
+is large. Count bytes of compact JSON for the decision and Unicode
+characters for the page boundaries. The cache is reset on a new attempt.
+Offer `read_evidence_page` only after insertion. Its two required arguments
+are nonnegative integer result and page, with no extra fields.
+
+A historical backend case qualifies for fresh review only when its latest
+attempt on the current pending revision ended with an explicit input-size
+failure after a read large enough to page. The original record survives
+until readback. A new failure takes the current route, so a repeated size
+failure cannot authorize another automatic release. Unrelated provider
+errors remain deferred. This extra check avoids rerunning all backend
+failures on each restart.
+
+```agda
+  data Diagnostic : Set where
+    http413 : Diagnostic
+    code message : Text → Diagnostic
+    unrelated : Diagnostic
+
+  codeMatch : Text → Bool
+  codeMatch t = does (t ≟Text toList "input_too_large") ∨ does (t ≟Text toList "context_length_exceeded")
+
+  sizeRefusal : Diagnostic → Bool
+  sizeRefusal http413 = true
+  sizeRefusal (code t) = codeMatch t
+  sizeRefusal (message t) = codeMatch t ∨ does (t ≟Text toList "input exceeds the maximum length") ∨
+    does (t ≟Text toList "prompt is too long") ∨ does (t ≟Text toList "maximum context length exceeded")
+  sizeRefusal unrelated = false
+
+  data Prior : Set where
+    resultBytes : ResultKind → ℕ → Prior
+    other : Prior
+
+  changedRead : Prior → Bool
+  changedRead (resultBytes kind size) = pageable kind size
+  changedRead other = false
+
+  record SizeRecovery : Set where
+    field
+      terminal : Diagnostic
+      earlier : List Prior
+      explicit : sizeRefusal terminal ≡ true
+      changedInput : any changedRead earlier ≡ true
+
+  correctionCannotRelease : ∀ bytes → changedRead (resultBytes correction bytes) ≡ false
+  correctionCannotRelease _ = refl
+
+  reopen : Bool → Bool → Bool → Bool
+  reopen backend terminalSize largeRead = backend ∧ terminalSize ∧ largeRead
+
+  unrelatedStaysDeferred : ∀ backend largeRead → reopen backend false largeRead ≡ false
+  unrelatedStaysDeferred false _ = refl
+  unrelatedStaysDeferred true _ = refl
+
+  overflowNeedsNoBackendChange : ∀ turn detail →
+    pending turn (oversizedInput detail) ≡ askOperator (editReview detail)
+  overflowNeedsNoBackendChange _ _ = refl
+```
+
+```agda
 data RemedyApplied (chosen : O.Pin) : Choice → Set where
   answerReceived : ∀ {question context} → AnswerReceipt chosen question context →
     RemedyApplied chosen (answerQuestion question context)
   reviewed : ∀ {detail row} → O.SnapshotValid row → O.Ack chosen row → RemedyApplied chosen (editReview detail)
+  smallerInput : ∀ {detail row} → O.SnapshotValid row → O.IdentityMatches chosen row →
+    O.StillDeferred (O.deferred (O.Pin.identity chosen) (O.Pin.sourceRevision chosen)) row →
+    EvidenceWindow.SizeRecovery → RemedyApplied chosen (chooseBackend detail)
   backendReady : ∀ {detail} → RemedyApplied chosen (chooseBackend detail)
   clientReady : ∀ {detail} → RemedyApplied chosen (restoreClient detail)
   readable : ∀ {detail row} → O.SnapshotValid row → O.IdentityMatches chosen row →
@@ -361,79 +538,3 @@ appendPreservesTurn (here later) arrivals = here (later ++ arrivals)
 appendPreservesTurn (ahead item order) arrivals = ahead item (appendPreservesTurn order arrivals)
 ```
 
-## How much evidence travels in one request?
-
-A search can return several megabytes. Two successful searches used to put
-both complete replies into every subsequent request. Retrying the same
-conversation repeats the overflow. Changing accounts cannot shrink it.
-
-Keep the original successful evidence read in the attempt. Return JSON
-unchanged through 16384 encoded bytes. Above that, give the judge the first
-4096 Unicode characters of compact JSON, the total page count and an
-attempt-local result number. The judge can request any zero-based page
-using read_evidence_page with result and page. For example, page 1 starts
-at character 4096, even if that character takes four bytes. These fragments
-are partial evidence. An unseen suffix cannot justify a claim of absence.
-Prefer a narrower search when relevant. Fixed character pages keep UTF-8
-intact and support direct access. Splitting by row would leave a single
-large row unbounded. Dropping the tail would make evidence inaccessible.
-
-A page lookup never contacts the store. Unknown numbers return a read error.
-Only previously admitted results in this attempt can be read. Forget the
-index when the attempt ends. Keep original evidence in the diagnostic
-record under the usual failure policy. Never abbreviate a submission or
-a validation response to make it fit.
-
-```agda
-module EvidenceWindow where
-  open import Data.Nat using (_≤ᵇ_; _*_)
-  open import Data.List using (take; drop)
-  open import Data.List.Properties using (take++drop≡id)
-  open import Data.Fin using (Fin)
-  open import Data.Vec using (Vec) renaming (lookup to atIndex)
-
-  inline : ℕ → Bool
-  inline bytes = bytes ≤ᵇ 16384
-
-  page : ℕ → Text → Text
-  page i source = take 4096 (drop (i * 4096) source)
-
-  read : ∀ {n} → Vec Text n → Fin n → ℕ → Text
-  read cache key i = page i (atIndex cache key)
-
-  preservesSuffix : ∀ {n} (cache : Vec Text n) key i →
-    read cache key i ++ drop 4096 (drop (i * 4096) (atIndex cache key))
-      ≡ drop (i * 4096) (atIndex cache key)
-  preservesSuffix cache key i = take++drop≡id 4096 (drop (i * 4096) (atIndex cache key))
-```
-
-A pinned source and earlier conversation must survive in full. For example,
-a two-megabyte source accepted by an API must still reach it. A local byte
-ceiling would reject that valid request and would not predict the provider's
-token budget. Instead, page evidence before it enters history. Keep every
-page already shown. Many small results or the source itself can still
-exceed a provider limit. An explicit input-length refusal goes straight to
-review editing after pending readback. For example a large pinned source
-can be reviewed manually without changing provider settings. Never infer
-an input limit from exit status alone.
-
-A historical backend case qualifies for fresh review only when its latest
-attempt on the current pending revision ended with an explicit input-size
-failure after a read large enough to page. The original record survives
-until readback. A new failure takes the current route, so a repeated size
-failure cannot authorize another automatic release. Unrelated provider
-errors remain deferred. This extra check avoids rerunning all backend
-failures on each restart.
-
-```agda
-  reopen : Bool → Bool → Bool → Bool
-  reopen backend terminalSize largeRead = backend ∧ terminalSize ∧ largeRead
-
-  unrelatedStaysDeferred : ∀ backend largeRead → reopen backend false largeRead ≡ false
-  unrelatedStaysDeferred false _ = refl
-  unrelatedStaysDeferred true _ = refl
-
-  overflowNeedsNoBackendChange : ∀ turn detail →
-    pending turn (oversizedInput detail) ≡ askOperator (editReview detail)
-  overflowNeedsNoBackendChange _ _ = refl
-```

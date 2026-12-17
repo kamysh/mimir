@@ -3,18 +3,9 @@
 Restrict changes to eligible targets. Reading a shared claim for context does not
 itself give a project review permission to rewrite it.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A global belief can explain a project result without becoming a target for an update from that project.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Treating visibility as permission saves a check but would let one project silently affect every reader. Exact ownership keeps writes local.
 
 ## Formal specification
 

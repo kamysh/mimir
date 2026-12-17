@@ -5,13 +5,11 @@ displayed draft names its exact observation and prior review. Only a deliberate
 decision on that draft can request publication. Keep the prior finding on failure
 or cancellation. Recheck authority before submitting.
 
-**Example.** A person reads a draft, asks a follow-up and closes the conversation.
-Nothing authorizes a save. If another reviewer changes the decision while the
-first person is reading, reopen the current decision before trying again.
+**Example.** Asking for a revised draft leaves it unsaved until the operator
+approves that draft.
 
-**Tradeoffs.** Treating any reply as approval would reduce interaction but turn
-questions into unintended writes. A separate confirmation takes another action and
-preserves the meaning of consent.
+**Tradeoffs.** Saving after every discussion reduces keystrokes but mistakes
+exploration for consent.
 
 ## Reading old records and interpreting fresh replies
 
@@ -24,7 +22,14 @@ cost of an endless loop. Keep that recipient only for reading old cases.
 
 ## Where to look for a diagnostic
 
-Listing local attempts works with an absent configuration. When opening a
+List saved database attempts newest first, breaking time ties by descending
+attempt ID. Append legacy attempts in reverse file order, skipping IDs already
+seen. For example, two failures of the same source produce two rows, but
+copying a trace to local storage cannot double it. A single merged timeline
+would imply comparable clocks. Keeping the legacy section last avoids that.
+When settings or PostgreSQL are unavailable, label local results partial and
+give the reason even if the list is empty. Preserve offline access and a
+successful list exit so existing local readers can still inspect their files. When opening a
 trace, prefer the ID the operator supplied. Otherwise use the first incident's
 trace, then the last local attempt. Only a selected ID missing locally needs a
 database lookup. For example, selecting A must never show a more recent B
@@ -69,20 +74,49 @@ summarize : R.Trace → Summary
 summarize trace = summary (R.Trace.identity trace) (R.Trace.status trace) (R.Trace.blockReason trace)
   (R.Trace.startedAt trace) (R.Trace.finishedAt trace) (R.Trace.selectedIds trace)
 
+data Listing : Set where completeList missingSettings missingDatabase : Listing
+
+record StoredSummary : Set where
+  field attemptID experienceID : UUID
+        revision : ℕ
+        created : Text
+
+data Listed : Set where
+  stored : StoredSummary → Listed
+  local : Summary → Listed
+
+uniqueLocal : List UUID → List Summary → List Listed
+uniqueLocal seen [] = []
+uniqueLocal seen (s ∷ ss) with Mimir.UUIDGroups.member (Summary.identity s) seen
+... | true = uniqueLocal seen ss
+... | false = local s ∷ uniqueLocal (Summary.identity s ∷ seen) ss
+
+open import Data.List using (_++_)
+
+mergeAttempts : List StoredSummary → List Summary → List Listed
+mergeAttempts rows legacy = map stored rows ++ uniqueLocal (map StoredSummary.attemptID rows) (reverse legacy)
+
+storedFirst : ∀ row rows legacy →
+  mergeAttempts (row ∷ rows) legacy ≡
+  stored row ∷ (map stored rows ++ uniqueLocal (StoredSummary.attemptID row ∷ map StoredSummary.attemptID rows) (reverse legacy))
+storedFirst row rows legacy = refl
+
 data Output : Set where
   invalidStatePath stateUnavailable invalidConfig databaseUnavailable : Output
   snapshot : Bool → Maybe R.Report → Maybe R.Incident → Output
-  attempts : Bool → List Summary → Output
+  attempts : Bool → Listing → List Listed → Output
   traceOutput : Bool → Maybe R.Trace → Output
 
 data Effect : Set where
   resolve readReport readIncident readDiagnostics : Effect
   configured : Effect
+  storedAttempts : Effect
   storedTrace : UUID → Effect
   stdout : Output → Effect
 
 Reply : Effect → Set
 Reply configured = Bool
+Reply storedAttempts = Text ⊎ List StoredSummary
 Reply (storedTrace _) = Text ⊎ Maybe R.Trace
 Reply resolve = Bool
 Reply readReport = Text ⊎ Maybe R.Report
@@ -251,7 +285,11 @@ byDefault raw (just id) traces = byID raw id traces
 
 afterDiagnostics : Bool → Maybe UUID → Bool → Reply readDiagnostics → Script ℕ
 afterDiagnostics list id raw (inj₁ error) = emit stateUnavailable 5
-afterDiagnostics true id raw (inj₂ traces) = emit (attempts raw (map summarize traces)) 0
+afterDiagnostics true id raw (inj₂ traces) = ask configured λ where
+  false → emit (attempts raw missingSettings (mergeAttempts [] (map summarize traces))) 0
+  true → ask storedAttempts λ where
+    (inj₁ _) → emit (attempts raw missingDatabase (mergeAttempts [] (map summarize traces))) 0
+    (inj₂ rows) → emit (attempts raw completeList (mergeAttempts rows (map summarize traces))) 0
 afterDiagnostics false (just id) raw (inj₂ traces) = byID raw id traces
 afterDiagnostics false nothing raw (inj₂ traces) = ask readIncident λ where
   (inj₁ error) → emit stateUnavailable 5

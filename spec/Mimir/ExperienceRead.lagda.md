@@ -9,15 +9,15 @@ revision the author read. Validate the source, action, outcome and references
 before committing. Keep earlier revisions available for explanation while using
 the current observation for future decisions.
 
-**Example.** A check originally reported as successful actually timed out. Correct
-the same observation. A competing edit based on the old success must reread before
-changing the new account.
+**Example.** A reviewed source disappears from the pending queue but remains
+available by ID.
 
-**Tradeoffs.** Inserting a second observation is simple but makes one incident
-look like two independent results. Revision checks add a read on conflict and
-prevent both double counting and silent replacement.
+**Tradeoffs.** A single view would be easier to maintain but would confuse
+completion with deletion.
 
 ## Formal specification
+
+For two sources updated simultaneously choose the smaller experience ID first. Ordering by version creation time would add an independent clock and still leave ties.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -38,7 +38,7 @@ import Data.Integer.Properties as Integer
 open import Relation.Nullary using (yes; no; does)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym)
 open import Mimir.Text using (Text)
-open import Mimir.UUIDGroups using (UUID; _≟UUID_; member)
+open import Mimir.UUIDGroups using (earlierID; UUID; _≟UUID_; member)
 open import Mimir.SourceReview using (_≟Text_)
 open import Mimir.ExperienceSchema using (Experience)
 import Mimir.ReviewObservation as Observation
@@ -92,7 +92,7 @@ before a b with Row.updatedAt a Integer.<? Row.updatedAt b
 ... | yes earlier = true
 ... | no notEarlier with Row.updatedAt a Integer.≟ Row.updatedAt b
 ...   | no different = false
-...   | yes same = true
+...   | yes same = earlierID (identity a) (identity b)
 
 insert : Row → List Row → List Row
 insert a [] = a ∷ []

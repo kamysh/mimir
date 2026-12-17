@@ -10,15 +10,10 @@ distinguish a successful change, a successful read, a correctable refusal and a
 failure to complete. Returning a result in a different format cannot change the
 authority of the operation.
 
-**Example.** A person asks to remove a belief by its identifier. A second client
-submits the same request after the belief is gone. Both clients must observe the
-same deletion policy even if one prints text and the other receives a structured
-result.
+**Example.** A document lookup fails because the provider is unavailable. Return
+that failure to the caller.
 
-**Tradeoffs.** Separate implementations could tailor each operation to its client
-and avoid translation. They could also disagree about scope or let one caller
-bypass validation. A shared decision costs an explicit translation at each
-boundary and keeps the safeguards consistent.
+**Tradeoffs.** An empty result is shorter but would suggest a completed search.
 
 ## Formal specification
 

@@ -183,7 +183,11 @@ The judge logs batch outcomes and actionable failures. Rejected model replies
 stay out of PostgreSQL. For other failures it keeps transcripts
 only for unresolved review attempts and saves them in PostgreSQL. Use Tab in the
 detail screen of `mimir judge diagnose` or run `mimir judge diagnostics --list` to find
-the transcript. The transcript may contain private source text, so review it
+the transcript. The list shows PostgreSQL attempts newest first, followed
+by older local records in reverse file order. It includes each attempt ID
+once. If settings or the database are unavailable, the list explicitly reports
+partial results and shows only local attempts. An empty partial list says
+nothing about PostgreSQL. The transcript may contain private source text, so review it
 before sharing. Successful attempts discard their transcripts. When PostgreSQL
 cannot accept a transcript, the watcher reports it as pending and retains it
 in memory until it can retry. Pending transcripts are lost if that process exits.

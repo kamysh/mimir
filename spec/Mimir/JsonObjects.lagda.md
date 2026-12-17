@@ -8,13 +8,10 @@ absence, an explicit empty value and malformed input when the contract
 distinguishes them. Preserve the identity of every accepted reference. Reject an
 unsupported shape before acting.
 
-**Example.** A list of references arrives as one string. Guessing a separator
-could produce a different set of targets. Return the field error so the sender can
-provide an actual list.
+**Example.** An object supplies two expected revisions. The decoder needs an
+explicit duplicate policy.
 
-**Tradeoffs.** Coercing values lets more clients appear to succeed but creates
-ambiguous requests. Explicit decoding requires a correction on mismatch and
-preserves the caller’s intended operation.
+**Tradeoffs.** Choosing a value after conversion to a map can hide the conflict.
 
 ## Formal specification
 

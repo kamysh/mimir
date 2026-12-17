@@ -8,13 +8,11 @@ which answers are meaningful and what may happen next. Replacing an abstract ste
 with a more detailed procedure must preserve its result, ordering and allowed
 effects.
 
-**Example.** A read returns an error before a proposed publication. Formatting
-that error must not run the publication or request a second read. A successful
-read still permits the remaining checks.
+**Example.** A procedure permitted to read a record cannot silently add a write
+to mark it seen.
 
-**Tradeoffs.** Describing only the final value is shorter and sufficient for a
-pure calculation. It misses extra writes and abandoned resources. Recording each
-interaction makes sequencing inspectable at the cost of a larger description.
+**Tradeoffs.** Giving every procedure write access simplifies reuse but makes a
+read-only guarantee impossible.
 
 ## Formal specification
 

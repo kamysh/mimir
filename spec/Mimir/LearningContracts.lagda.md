@@ -4,18 +4,9 @@ Separate what a caller must provide from what the storage operation guarantees.
 An assigned identity must come from a successful recording, never from the
 caller’s assumption.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** Correcting the source leaves its identity intact while making the previous acknowledgement stale.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Resetting all version counters simplifies replacement but allows an old request to match a new source. Monotone versions retain that distinction.
 
 ## Formal specification
 

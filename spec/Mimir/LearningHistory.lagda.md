@@ -28,13 +28,11 @@ consistent view for a combined history. Keep current lookups distinct from
 requests for every revision. A failed read must remain distinguishable from an
 empty successful result.
 
-**Example.** A correction commits while someone opens history. Showing its new
-review beside only the older observation would invent a contradiction. Read both
-histories together.
+**Example.** After a correction, the history of one experience can show both
+source revisions and their reviews.
 
-**Tradeoffs.** Separate reads can be cheaper when only one result is wanted. For a
-combined history they can cross a commit. Taking a consistent view constrains the
-read and prevents mismatched records.
+**Tradeoffs.** Returning only the latest entries is smaller but hides what the
+first reviewer saw.
 
 ## Formal specification
 

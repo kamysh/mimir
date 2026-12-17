@@ -3,18 +3,9 @@
 Preserve how the accepted review changed the active evidence. A correction should
 explain both what was added and what ceased to contribute.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A second decision corrects the first. Reading history returns the correction first and the original remains available.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Overwriting one row uses less space but prevents explaining a changed judgment. Appending history with the active change makes both views agree.
 
 ## Formal specification
 

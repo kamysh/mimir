@@ -56,15 +56,11 @@ entire response before acting. Give a precise correction once, then report a
 protocol error if correction fails. A stored handoff from an older version can be
 retried from the evidence.
 
-**Example.** The judge writes “please submit this for me” after a useful
-explanation. The application has no complete finding to save. Ask the judge for
-the missing structured decision. The person has no fact to supply. In contrast,
-only the operator may know which of two conflicting reports was withdrawn.
+**Example.** An isolated success may justify a reasoned decision to leave shared
+beliefs unchanged.
 
-**Tradeoffs.** Inferring a review from prose could save another model call but
-invents a decision. Sending every failure to a person preserves control but asks
-people to repair transport errors. Bounded correction costs another turn and
-reserves human attention for actual decisions.
+**Tradeoffs.** Requiring a new lesson on every review increases output but
+rewards unsupported generalization.
 
 ## Formal specification
 

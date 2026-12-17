@@ -163,14 +163,15 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
     match command {
         JudgeCommand::Diagnose { config, state_dir } => {
             use std::io::IsTerminal;
+            let mut no_current_actions = false;
             if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
                 match browser::run(config.as_deref(), state_dir.as_deref()).await {
                     Ok(true) => return 0,
-                    Ok(false) => {}
+                    Ok(false) => no_current_actions=true,
                     Err(e) => eprintln!("Cannot open the interactive case list ({e:#}). Showing the last recorded status."),
                 }
             }
-            match diagnose::show(config.as_deref(), state_dir.as_deref()) {
+            match diagnose::show(config.as_deref(), state_dir.as_deref(), no_current_actions) {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("Cannot read diagnostic state: {error}");
@@ -356,6 +357,19 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
                 ))
             })();
             match result {
+                Ok(value) if list => {
+                    let stored = match config::load(Some(&selected_config)) {
+                        Ok(settings) => transcript::lookup(&settings.core.database, None, true)
+                            .await
+                            .ok()
+                            .flatten()
+                            .ok_or("database_unavailable"),
+                        Err(_) => Err("invalid_config"),
+                    };
+                    let merged = diagnostic_list(value, stored);
+                    print_diagnostics(&merged, json, &selected_config, &path);
+                    0
+                }
                 Ok(value) if value["status"] == "no_diagnostics" && !value["id"].is_null() => {
                     let Ok(settings) = config::load(Some(&selected_config)) else {
                         if json {
@@ -415,6 +429,45 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
     }
 }
 
+// JudgeStatusProtocol.mergeAttempts. Database rows arrive newest first.
+fn diagnostic_list(
+    local: serde_json::Value,
+    stored: Result<serde_json::Value, &'static str>,
+) -> serde_json::Value {
+    let mut output =
+        stored.unwrap_or_else(|reason| json!({"status":"partial","reason":reason,"attempts":[]}));
+    let rows = output["attempts"]
+        .as_array_mut()
+        .expect("internal diagnostics summary");
+    let mut seen: std::collections::HashSet<_> = rows.iter().map(|row| row["id"].clone()).collect();
+    if let Some(legacy) = local["attempts"].as_array() {
+        rows.extend(
+            legacy
+                .iter()
+                .rev()
+                .filter(|row| seen.insert(row["id"].clone()))
+                .cloned(),
+        );
+    }
+    output
+}
+
+#[test]
+fn legacy_attempts_survive_outages_and_overlap_only_once() {
+    let local = json!({"attempts":[{"id":"old"},{"id":"both"},{"id":"recent"}]});
+    let combined = diagnostic_list(
+        local.clone(),
+        Ok(json!({"attempts":[{"id":"both","source_revision":8}]})),
+    );
+    assert_eq!(
+        combined["attempts"],
+        json!([{"id":"both","source_revision":8},{"id":"recent"},{"id":"old"}])
+    );
+    let partial = diagnostic_list(local, Err("database_unavailable"));
+    assert_eq!(partial["status"], "partial");
+    assert_eq!(partial["attempts"].as_array().unwrap().len(), 3);
+}
+
 fn print_diagnostics(
     value: &serde_json::Value,
     raw: bool,
@@ -427,7 +480,14 @@ fn print_diagnostics(
     }
 
     if let Some(attempts) = value["attempts"].as_array() {
-        if attempts.is_empty() {
+        if value["status"] == "partial" {
+            let cause = if value["reason"] == "invalid_config" {
+                "Cannot load the selected configuration."
+            } else {
+                "Cannot read PostgreSQL transcripts."
+            };
+            println!("{cause} Only local attempts are shown.");
+        } else if attempts.is_empty() {
             println!("No failed-review transcripts are available.");
         }
         for attempt in attempts {
@@ -507,8 +567,12 @@ fn print_diagnostics(
             .or_else(|| detail["fault"]["message"].as_str())
             .or_else(|| detail["question"].as_str())
             .or_else(|| detail.as_str());
-        match detail["process"]["stderr"].as_str() {
-            Some(stderr) if window::refused(stderr) => {
+        match &detail["process"] {
+            process
+                if ["stdout", "stderr"]
+                    .iter()
+                    .any(|key| process[key].as_str().is_some_and(window::refused)) =>
+            {
                 println!("Why it stopped: the backend rejected the review input because it exceeded its size limit.");
             }
             _ => {

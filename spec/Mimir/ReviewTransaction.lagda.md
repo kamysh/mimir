@@ -3,18 +3,9 @@
 Hold the required authority across the decisive read and write. A correct
 preliminary check is insufficient when two reviewers publish concurrently.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** Two reviewers start from the same version. The second must reread the current decision after acquiring the lock.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Preparing a write from an earlier read shortens the lock but can replace a newer judgment. Classify the request under the lock to preserve the winning update.
 
 ## Formal specification
 

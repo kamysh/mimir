@@ -9,14 +9,11 @@ capabilities, versions and required fields. Limit evidence to the selected subje
 and permitted scope. Keep preparation separate from publication authority. Close
 owned resources after a refusal, cancellation or failed handshake.
 
-**Example.** A reviewer for project Birch asks for a private claim from project
-Pine. Even if the underlying service can read it, reject the request in this
-review. A missing optional search capability may reduce the evidence available
-without changing the project boundary.
+**Example.** A child starts and its capability check fails. Stop the child
+before returning the error.
 
-**Tradeoffs.** Forwarding every service operation offers flexibility but gives an
-evaluator unrelated access. A restricted catalogue needs explicit compatibility
-checks and keeps responsibility for publication with the application.
+**Tradeoffs.** Leaving it running might speed a retry but abandons ownership of
+its resources.
 
 ## Formal specification
 

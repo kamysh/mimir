@@ -8,13 +8,10 @@ every input requires a result, a missing match must remain visible to the caller
 A failure to resolve one reference cannot silently shorten the requested
 operation.
 
-**Example.** A proposed change names three targets and the middle one is missing.
-Returning only two matches would make the request appear complete. Report the
-missing target before applying the change.
+**Example.** Replacing key A leaves the value stored under B intact.
 
-**Tradeoffs.** Discarding missing entries makes best-effort searches convenient.
-It is unsafe for an operation that requires every reference. Explicit absence
-costs an extra decision and prevents incomplete updates.
+**Tradeoffs.** Rebuilding from the changed entry alone is easy but discards
+unrelated values.
 
 ## Formal specification
 

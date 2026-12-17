@@ -8,13 +8,10 @@ configuration, directory, ownership and file requirements before trusting local
 records. Keep a missing record distinct from an unreadable or invalid one. Local
 state explains progress and never authorizes publication by itself.
 
-**Example.** An operator opens status after moving a state directory. A missing
-report means there is no local snapshot there. It gives no evidence that pending
-observations disappeared from the database.
+**Example.** An operator selects a state directory for a second watcher. Read
+that directory consistently.
 
-**Tradeoffs.** Using any available file would improve apparent availability but
-could mix operators or projects. Explicit checks can require repairing a path and
-prevent one session from acting on another session’s state.
+**Tradeoffs.** Mixing in default files can show an unrelated incident.
 
 ## Formal specification
 

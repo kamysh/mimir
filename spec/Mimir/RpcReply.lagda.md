@@ -8,13 +8,11 @@ response with its request. A notification supplies no request result. Stop
 accepting work on closure and settle previously admitted work under the shutdown
 policy. Delivery failure alone cannot establish the outcome of a write.
 
-**Example.** A client receives half a response and then a notice for a different
-request. It cannot treat either as confirmation. It must obtain the complete
-matching response or recover the actual outcome.
+**Example.** The client expects numeric 7 and receives text “7”. Those identify
+different requests.
 
-**Tradeoffs.** Assuming one read per message is simpler but fails when a stream
-splits a record. Explicit framing and matching require buffering and protect
-against attributing a reply to the wrong operation.
+**Tradeoffs.** Converting both to strings discards type information needed for
+correlation.
 
 ## Formal specification
 

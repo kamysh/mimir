@@ -8,13 +8,11 @@ original content for evidence. Use only the normalization permitted for the fiel
 being checked. A field that requires an explanation must contain more than
 spacing.
 
-**Example.** A submitted rationale consists entirely of spaces and a newline. It
-cannot tell a later reader why the decision was made. A quoted sentence containing
-spaces must still match its original passage.
+**Example.** A separator inside a value must follow the field grammar before it
+can divide two values.
 
-**Tradeoffs.** Treating every nonempty byte sequence as meaningful is cheap but
-admits invisible answers. Character-aware rules require a clear definition of
-whitespace and make input checks consistent.
+**Tradeoffs.** Splitting on every punctuation mark is easy but can change the
+number of fields.
 
 ## Formal specification
 

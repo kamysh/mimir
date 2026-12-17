@@ -60,4 +60,5 @@ diff -u <(
 ) <(sed -nE 's/^  start \(?Public\.([[:alnum:]_]+).*/\1/p' "$application" | LC_ALL=C sort -u)
 printf 'Certified dispatcher registry and public request coverage passed.\n'
 
+cd "$repo"
 exec cargo run --quiet --locked --offline --manifest-path "$repo/tools/qa/Cargo.toml" -- formal

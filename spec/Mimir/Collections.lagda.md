@@ -9,13 +9,11 @@ every input requires a result, a missing match must remain visible to the caller
 A failure to resolve one reference cannot silently shorten the requested
 operation.
 
-**Example.** A proposed change names three targets and the middle one is missing.
-Returning only two matches would make the request appear complete. Report the
-missing target before applying the change.
+**Example.** The list A, B, A repeats a reference even when each individual
+lookup succeeds.
 
-**Tradeoffs.** Discarding missing entries makes best-effort searches convenient.
-It is unsafe for an operation that requires every reference. Explicit absence
-costs an extra decision and prevents incomplete updates.
+**Tradeoffs.** Checking only membership is faster but misses duplicates far
+apart.
 
 ## Formal specification
 

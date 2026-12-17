@@ -9,13 +9,11 @@ suggestions. Prompt and tool activity can supply relevant context. Before
 stopping, surface working notes that still need consolidation. A repeated stop
 must allow exit. Missing optional context must not trap the session.
 
-**Example.** Two sessions are open for different projects. A note from the first
-must not interrupt the second solely because both sessions share a database. A
-global note can still be relevant to both.
+**Example.** A stop check with an explicit project considers it before falling
+back to the repository.
 
-**Tradeoffs.** One machine-wide project setting is easy to configure but lets
-concurrent sessions overwrite each other. Session scope requires an identifier and
-keeps their decisions independent.
+**Tradeoffs.** Always deriving the project from the directory is simple but
+loses an explicit choice.
 
 ## Formal specification
 

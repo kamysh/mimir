@@ -8,13 +8,11 @@ absence, an explicit empty value and malformed input when the contract
 distinguishes them. Preserve the identity of every accepted reference. Reject an
 unsupported shape before acting.
 
-**Example.** A list of references arrives as one string. Guessing a separator
-could produce a different set of targets. Return the field error so the sender can
-provide an actual list.
+**Example.** A caller sends a string where the operation needs a positive count.
+Identify the count field.
 
-**Tradeoffs.** Coercing values lets more clients appear to succeed but creates
-ambiguous requests. Explicit decoding requires a correction on mismatch and
-preserves the caller’s intended operation.
+**Tradeoffs.** Coercion hides a schema mismatch and permits inconsistent client
+behavior.
 
 ## Formal specification
 

@@ -8,13 +8,11 @@ associated with its section and search data. Prepare the replacement before
 switching readers to it. A failed replacement leaves the prior index usable.
 Search returns possible evidence and confers no authority to change a belief.
 
-**Example.** A handbook gains a new section. If preparation stops halfway, a
-search must not combine the old opening with the new ending. A later successful
-replacement exposes the new version together.
+**Example.** Replacing the Setup section in guide A leaves the identically
+titled section in guide B intact.
 
-**Tradeoffs.** Updating a passage at a time would reduce temporary storage but
-could mix versions and leave references pointing at removed material. An atomic
-switch needs enough space to prepare the replacement.
+**Tradeoffs.** Matching by title simplifies deletion but can remove another
+document’s data.
 
 ## Formal specification
 

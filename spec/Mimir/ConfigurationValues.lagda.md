@@ -9,13 +9,11 @@ Check the format version and the whole proposed configuration before replacing
 working settings. An inspection leaves the file alone. A failed edit must not be
 advertised as a successful upgrade.
 
-**Example.** A user changes the database port and supplies an invalid second
-setting. Applying the port alone could redirect the next session. Reject the
-combination and let the user correct it together.
+**Example.** Two edits change the host and port. Validate the resulting pair
+before publishing either change.
 
-**Tradeoffs.** Applying each field as it arrives would let independent edits
-succeed sooner. A later error would leave an ambiguous mix of settings. Checking
-the entire change takes more preparation and makes failure predictable.
+**Tradeoffs.** Saving each edit immediately can expose a mixture of old and new
+settings.
 
 ## Formal specification
 

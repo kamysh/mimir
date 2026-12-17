@@ -397,6 +397,54 @@ async fn wait_until_due(due: Option<u64>) {
     }
 }
 
+// NotificationDelivery.reviewMail distinguishes deferring a still-owned
+// incident from withdrawing one that no longer has a matching obligation.
+fn reconcile_case(
+    pending: &mut std::collections::BTreeMap<String, String>,
+    allowed: &mut std::collections::BTreeMap<String, String>,
+    key: String,
+    disposition: super::cases::Disposition,
+    expected: Option<String>,
+) {
+    use super::cases::Disposition;
+    match disposition {
+        Disposition::Quiet => {
+            pending.remove(&key);
+        }
+        Disposition::Obsolete => {}
+        Disposition::Actionable => {
+            if let Some(code) = expected.filter(|code| pending.get(&key) == Some(code)) {
+                pending.remove(&key);
+                allowed.insert(key, code);
+            }
+        }
+    }
+}
+
+#[test]
+fn retry_suppresses_delivery_without_authorizing_withdrawal() {
+    use super::cases::Disposition::{Actionable, Obsolete, Quiet};
+    for (state, expected, send, withdraw) in [
+        (Quiet, None, false, false),
+        (Quiet, Some("failed"), false, false),
+        (Obsolete, Some("failed"), false, true),
+        (Actionable, Some("failed"), true, false),
+        (Actionable, Some("changed"), false, true),
+    ] {
+        let mut pending = std::collections::BTreeMap::from([("id".into(), "failed".into())]);
+        let mut allowed = std::collections::BTreeMap::new();
+        reconcile_case(
+            &mut pending,
+            &mut allowed,
+            "id".into(),
+            state,
+            expected.map(String::from),
+        );
+        assert_eq!(pending.contains_key("id"), withdraw);
+        assert_eq!(allowed.contains_key("id"), send);
+    }
+}
+
 async fn verified_reviews(
     config: Option<&std::path::Path>,
     path: &std::path::Path,
@@ -416,18 +464,18 @@ async fn verified_reviews(
     let settings = super::config::load(config)?;
     let client = mimir_core::db::connect(&settings.core.database).await?;
     let mut allowed = std::collections::BTreeMap::new();
-    for case in super::cases::actionable(&client).await? {
-        if let Some(Event {
-            incident_key,
-            status: EventStatus::Failure { code, .. },
-            ..
-        }) = review_failure(&settings.path, path, &case)
-        {
-            if pending.get(&incident_key) == Some(&code) {
-                pending.remove(&incident_key);
-                allowed.insert(incident_key, code);
-            }
+    for (case, revision, reviewed) in super::cases::list(&client, &None).await? {
+        let key = review_key(&case);
+        if !pending.contains_key(&key) {
+            continue;
         }
+        let disposition = super::cases::disposition(&client, &case, revision, reviewed).await?;
+        let expected =
+            review_failure(&settings.path, path, &case).and_then(|event| match event.status {
+                EventStatus::Failure { code, .. } => Some(code),
+                _ => None,
+            });
+        reconcile_case(&mut pending, &mut allowed, key, disposition, expected);
     }
     for (key, code) in pending {
         notifier.withdraw_failure(REVIEW_SOURCE, &key, &code)?;

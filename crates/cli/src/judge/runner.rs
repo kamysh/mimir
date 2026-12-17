@@ -1543,16 +1543,11 @@ async fn run_inner<B: Backend + ?Sized>(
                                 repair_explanation = message.to_owned();
                                 last_rejection = Some((name.clone(), detail, None));
                             }
-                            last = Some(
-                                if correction
-                                    || name == "review_experience"
-                                    || name == super::window::READ
-                                {
-                                    value
-                                } else {
-                                    window.present(value)?
-                                },
-                            );
+                            last = Some(if !super::window::evidence(&name, &value) {
+                                value
+                            } else {
+                                window.present(value)?
+                            });
                             // The database acknowledgement is authoritative. A model
                             // need not spend another turn saying it is done.
                             if !correction && name == "review_experience" {

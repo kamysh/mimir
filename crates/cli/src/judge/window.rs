@@ -68,17 +68,56 @@ impl std::fmt::Display for TooLarge {
 }
 impl std::error::Error for TooLarge {}
 
+fn size_code(text: &str) -> bool {
+    matches!(text, "input_too_large" | "context_length_exceeded")
+}
+
+fn diagnostic(text: &str) -> bool {
+    let text = text.trim().to_ascii_lowercase();
+    let text = text.strip_suffix('.').unwrap_or(&text);
+    size_code(text)
+        || matches!(
+            text,
+            "input exceeds the maximum length"
+                | "prompt is too long"
+                | "maximum context length exceeded"
+        )
+}
+
 pub(super) fn refused(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    [
-        "input_too_large",
-        "input exceeds the maximum length",
-        "context_length_exceeded",
-        "maximum context length",
-        "prompt is too long",
-    ]
-    .iter()
-    .any(|needle| message.contains(needle))
+    if diagnostic(message) {
+        return true;
+    }
+    let Ok(value) = mimir_core::json_input::value(message.as_bytes()) else {
+        return false;
+    };
+    let error = value.get("error").unwrap_or(&value);
+    if let Some(code) = error
+        .get("code")
+        .filter(|v| !v.is_null())
+        .or_else(|| error.get("type"))
+    {
+        return code
+            .as_str()
+            .is_some_and(|s| size_code(&s.trim().to_ascii_lowercase()));
+    }
+    if value["is_error"] == true {
+        return value["result"].as_str().is_some_and(diagnostic);
+    }
+    error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("error").and_then(Value::as_str))
+        .is_some_and(diagnostic)
+}
+
+pub(super) fn evidence(tool: &str, value: &Value) -> bool {
+    !matches!(tool, "review_experience" | READ | "prepare_review")
+        && !matches!(
+            value["status"].as_str(),
+            Some("needs_correction" | "needs_input" | "error")
+        )
+        && value.get("error").is_none()
 }
 
 pub(super) fn restored(transcript: &Value) -> bool {
@@ -97,7 +136,7 @@ pub(super) fn restored(transcript: &Value) -> bool {
             e["kind"] == "tool_result"
                 && e["tool"]
                     .as_str()
-                    .is_some_and(|name| name != "review_experience" && name != READ)
+                    .is_some_and(|name| evidence(name, &e["detail"]))
                 && e["detail"].to_string().len() > INLINE
         })
 }
@@ -105,6 +144,28 @@ pub(super) fn restored(transcript: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_size_failures_change_recovery() {
+        for s in [
+            "network unavailable, maximum context length was not exceeded",
+            "example: input_too_large",
+            r#"{"error":{"code":"auth","message":"prompt is too long"}}"#,
+            r#"{"request":{"code":"context_length_exceeded"}}"#,
+        ] {
+            assert!(!refused(s), "{s}");
+        }
+        assert!(refused(r#"{"error":{"code":"context_length_exceeded"}}"#));
+        assert!(refused(" Prompt is too long.\n"));
+        for status in ["needs_input", "needs_correction", "error"] {
+            let value = json!({"status":status,"data":"x".repeat(INLINE)});
+            assert!(!evidence("query_document", &value));
+            assert!(!restored(
+                &json!({"events":[{"kind":"tool_result","tool":"query_document","detail":value},
+                {"kind":"model_error","detail":{"process":{"stderr":"input_too_large"}}}]})
+            ));
+        }
+    }
 
     #[test]
     fn full_unicode_evidence_can_be_reassembled_only_inside_its_attempt() {

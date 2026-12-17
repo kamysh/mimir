@@ -9,13 +9,11 @@ an incident. Keep the source and the supporting passage with the claim. Prepare
 required search data before publishing. A caller must be able to follow a claim
 back to the evidence that justified it.
 
-**Example.** A deployment guide requires a backup. Store the guide reference and
-the paragraph that says so. A single successful deployment cannot by itself
-establish that the guide requires a backup.
+**Example.** A manual can support a direct claim. A successful retry in one
+incident belongs in experience review.
 
-**Tradeoffs.** Saving free text immediately is fast and can work without a
-document index. It leaves the reader unable to check authority. Requiring support
-can delay publication but permits later explanation and correction.
+**Tradeoffs.** Treating an incident as an independent source is faster but can
+count one observation twice.
 
 ## Formal specification
 

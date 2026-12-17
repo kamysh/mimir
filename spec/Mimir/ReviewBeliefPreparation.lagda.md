@@ -19,13 +19,11 @@ an incident. Keep the source and the supporting passage with the claim. Prepare
 required search data before publishing. A caller must be able to follow a claim
 back to the evidence that justified it.
 
-**Example.** A deployment guide requires a backup. Store the guide reference and
-the paragraph that says so. A single successful deployment cannot by itself
-establish that the guide requires a backup.
+**Example.** If one proposed belief lacks its required passage, preparing the
+others alone changes the review.
 
-**Tradeoffs.** Saving free text immediately is fast and can work without a
-document index. It leaves the reader unable to check authority. Requiring support
-can delay publication but permits later explanation and correction.
+**Tradeoffs.** Publishing the valid subset saves work but separates the decision
+from its intended set of claims.
 
 ## Formal specification
 

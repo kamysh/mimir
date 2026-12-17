@@ -8,13 +8,11 @@ observations of the same episode together. A new question has its own identity.
 Reconcile recorded progress against the affected work before announcing recovery.
 Report local recording failures separately from the review outcome.
 
-**Example.** A service recovers while one observation still awaits an answer.
-Close the service incident after verifying recovery. Keep the unanswered question
-visible until that question is resolved.
+**Example.** Observing the same open question twice updates one obligation. A
+different question needs its own identity.
 
-**Tradeoffs.** One global failure flag is easy to display but clears unrelated
-problems on the first success. Per-incident tracking costs more state and
-preserves responsibility for each unresolved action.
+**Tradeoffs.** A fresh incident per observation preserves every sighting but
+multiplies reminders.
 
 ## Formal specification
 
