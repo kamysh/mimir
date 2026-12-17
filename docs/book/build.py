@@ -1,101 +1,188 @@
-from pathlib import Path
-from html import escape as esc, unescape
+"""Build the Mimir reader and complete formal reference in one PDF."""
+
 from collections import Counter
-import re, subprocess, os
-os.chdir(Path(__file__).resolve().parent)
-root = Path(__file__).resolve().parents[2]
-revision='799ab563324601aaf61056a33897097fba0f82f1'
-def read(p): return Path(p).read_text(encoding='utf8')
-def link(target,text): return f'<a href="#{target}">{esc(text)}</a>'
-def render(parts):
-    md='\n\nMIMIRBOOKBREAK\n\n'.join(parts)
-    out=subprocess.run(['pandoc','-f','gfm','-t','html5','--wrap=none','--no-highlight'],input=md.encode(),stdout=subprocess.PIPE,check=True).stdout.decode()
-    chunks=out.split('<p>MIMIRBOOKBREAK</p>')
-    assert len(parts)==len(chunks)
-    return chunks
-src={p.name.split('.')[0]:read(p) for p in sorted((root / 'spec').rglob('*.lagda.md'))}
-guide=read(root / 'SPEC-READING-GUIDE.md').split('## Decision index\n')[1].split('## Correspondence table')[0]
-groups={}
-for i,s in enumerate(re.split(r'^### ',guide,flags=re.M)[1:]):
-    groups[str(i)]=(s.splitlines()[0],re.findall(r'\(spec/Mimir/(\w+)\.lagda\.md\)',s))
-groups['A']=('The application contract',['Mimir','ApplicationBehavior'])
-groups['C']=('Checking the inventory',['Coverage'])
-groups['O']=('Finding the next action',['OperatorRecovery'])
-groups['H']=('Who can answer a question?',['QuestionAdmission','HandoffRecovery','ReminderHold'])
-groups['12']=(groups['12'][0],[k for k in groups['12'][1] if k not in groups['H'][1]])
-chap=[]
-for s in re.split('^# ',read('chapters.md'),flags=re.M)[1:]:
-    head,body=s.split('\n',1)
-    name,g=head.split(' | ')
-    chap.append((name,g.split(),body))
-order=[k for _,gs,_ in chap for g in gs for k in groups[g][1]]
-assert Counter(order)==Counter(src.keys()),(set(src)-set(order),[k for k,v in Counter(order).items() if v>1])
-title={k:re.search(r'^# (.*)$',s,re.M)[1] for k,s in src.items()}
-proof=re.compile(r'(?ms)^```agda[ \t]*\n(.*?)^```[ \t]*$')
-blocks=[]
-def block(m):
-    blocks.append((k,src[k].count('\n',0,m.start())+2,m[1]))
-    return '\n\nMIMIRPROOF'+str(len(blocks))+'\n\n'
-texts=[]
-for k in order:
-    texts.append(proof.sub(block,re.sub(r'^# .*$','',src[k],count=1,flags=re.M)))
-chunks=render([c[2] for c in chap]+texts)
-def ref(m):
-    target=m[1]
-    if target.startswith(('#','https://')): return m[0]
-    if target.startswith('../../'):
-        return 'href="https://github.com/kamysh/mimir/blob/'+revision+'/'+target[6:]+'"'
-    p,_,section=target.partition('#')
-    key=Path(p).name.removesuffix('.lagda.md')
-    assert key in src,target
-    return 'href="#'+key+('--'+section if section else '')+'"'
-def code(m):
-    module,start,raw=blocks[int(m[1])-1]
-    assert k==module
-    data=''
-    for i,line in enumerate(raw.splitlines(True),start):
-        val=esc(line,quote=False)
-        if k in ('ApplicationProtocol','ApplicationStore'): val=f'<span id="{k}--L{i}">{val}</span>'
-        data+=val
-    return f'<details class="proof" id="agda-{m[1]}"><summary>Agda · {len(raw.splitlines())} lines</summary><pre tabindex="0"><code>{data}</code></pre></details>'
-def heading(m):
-    name=m[2]
-    slug=re.sub(r'[^\w -]','',unescape(re.sub('<.*?>','',name)).lower()).replace(' ','-')
-    ids[slug]+=1
-    suffix='' if ids[slug]==1 else '-'+str(ids[slug]-1)
-    return f'<h5 id="{k}--{slug}{suffix}">{name}</h5>'
-articles=[]
-nav=''
-index={}
-for i,(name,gs,body) in enumerate(chap,1):
-    number=f'{i:02}'
-    cid='ch'+number
-    nav+=f'<a href="#{cid}"><b>{number}</b>{esc(name)}</a>'
-    text=f'<section id="{cid}" class="chapter"><small>Chapter {number}</small><h2>{esc(name)}</h2><div class="essay">{chunks[i-1]}</div>'
-    n=sum(len(groups[g][1]) for g in gs)
-    text+=f'<details class="library"><summary>Read the specification <em>{n} modules</em></summary>'
-    for g in gs:
-        label,keys=groups[g]
-        text+='<h3>'+esc(label)+'</h3>'
-        for k in keys:
-            ids=Counter()
-            part=chunks[len(chap)+order.index(k)]
-            part=re.sub(r'<h(\d)[^>]*>(.*?)</h\1>',heading,part)
-            part=re.sub(r'<a href="(?:\.\./){2}([^"]+)">(.*?)</a>',r'\2 (<code>\1</code>)',part)
-            part=re.sub(r'href="([^"]+)"',ref,part)
-            part=re.sub(r'<p>MIMIRPROOF(\d+)</p>',code,part)
-            index[k]=f'<li>{link(k,k)} {link(cid,number)}</li>'
-            text+=f'<details class="module" id="{k}"><summary>{esc(title[k])}<em>{k}</em></summary><div class="source">{part}<footer>{link(cid,"↑ Chapter "+number)} {link(k,"` "+k)}</footer></div></details>'
-    nxt='ch'+f'{i+1:02}' if i<len(chap) else 'glossary'
-    text+='</details><footer>'+link('top','↑ Contents')+link(nxt,(chap[i][0] if i<len(chap) else 'Glossary')+' →')+'</footer></section>'
-    articles.append(text)
-terms=''
-for line in read('terms.txt').splitlines():
-    word,target,meaning=line.split('|')
-    terms+=f'<dt>{link(target,word)}</dt><dd>{esc(meaning)}</dd>'
-page=read('template.html').replace('@@JS@@',read('reader.js'))
-for marker,value in [('NAV',nav),('TERMS',terms),('INDEX',''.join(index[k] for k in sorted(index,key=str.lower))),('ARTICLES',''.join(articles)),('HASH',revision)]:
-    page=page.replace('@@'+marker+'@@',value)
-assert 'MIMIRPROOF' not in page and page.count('class="proof"')==len(blocks)
-Path('Mimir-3.5.0.html').write_text(page,encoding='utf8')
-print(len(chap),'chapters',len(index),'modules',len(blocks),'Agda blocks')
+from pathlib import Path
+import json
+import re
+import subprocess
+import tempfile
+import textwrap
+
+HERE = Path(__file__).resolve().parent
+root = HERE.parents[1]
+PDF = HERE / "Mimir-3.5.0.pdf"
+
+
+def read(path):
+    return (HERE / path).read_text(encoding="utf8")
+
+
+def string(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+# GROUPS
+src = {
+    p.name.split(".")[0]: read(p) for p in sorted((root / "spec").rglob("*.lagda.md"))
+}
+guide = (
+    read(root / "SPEC-READING-GUIDE.md")
+    .split("## Decision index\n")[1]
+    .split("## Correspondence table")[0]
+)
+groups = {}
+for i, s in enumerate(re.split(r"^### ", guide, flags=re.M)[1:]):
+    groups[str(i)] = (
+        s.splitlines()[0],
+        re.findall(r"\(spec/Mimir/(\w+)\.lagda\.md\)", s),
+    )
+groups["A"] = ("The application contract", ["Mimir", "ApplicationBehavior"])
+groups["C"] = ("Checking the inventory", ["Coverage"])
+groups["O"] = ("Finding the next action", ["OperatorRecovery"])
+groups["H"] = (
+    "Who can answer a question?",
+    ["QuestionAdmission", "HandoffRecovery", "ReminderHold"],
+)
+groups["12"] = (
+    groups["12"][0],
+    [k for k in groups["12"][1] if k not in groups["H"][1]],
+)
+chap = []
+for s in re.split("^# ", read("chapters.md"), flags=re.M)[1:]:
+    head, body = s.split("\n", 1)
+    name, g = head.split(" | ")
+    chap.append((name, g.split(), body))
+order = [k for _, gs, _ in chap for g in gs for k in groups[g][1]]
+assert Counter(order) == Counter(src.keys()), (
+    set(src) - set(order),
+    [k for k, v in Counter(order).items() if v > 1],
+)
+title = {k: re.search(r"^# (.*)$", s, re.M)[1] for k, s in src.items()}
+proof = re.compile(r"(?ms)^```agda[ \t]*\n(.*?)^```[ \t]*$")
+
+
+def wrap(code):
+    """Keep source indentation. Hang continuations two columns further in."""
+    lines = []
+    for line in code.expandtabs(4).splitlines():
+        indent = len(line) - len(line.lstrip())
+        lines.extend(
+            textwrap.wrap(
+                line,
+                width=98,
+                subsequent_indent=" " * min(indent + 2, 32),
+                break_on_hyphens=False,
+                replace_whitespace=False,
+            )
+            or [""]
+        )
+    return "\n".join(lines)
+
+
+def render():
+    blocks = []
+    parts = [body for _, _, body in chap]
+    for key in order:
+
+        def save(match):
+            blocks.append(match[1])
+            return f"\n\nMIMIRBLOCK{len(blocks)}\n\n"
+
+        prose = proof.sub(save, src[key])
+        parts.append(re.sub(r"^# .*$", "", prose, count=1, flags=re.M))
+
+    md = "\n\nMIMIRBREAK\n\n".join(parts)
+    result = subprocess.run(
+        ["pandoc", "-f", "gfm", "-t", "typst", "--wrap=none"],
+        input=md.encode(),
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    texts = result.stdout.decode().split("MIMIRBREAK")
+    assert len(parts) == len(texts)
+
+    def reference(match):
+        target, caption = match.groups()
+        if target.startswith("https://"):
+            return match[0]
+        if target.startswith("../../"):
+            return f"{caption} (#raw({string(target[6:])}))"
+        key = (
+            Path(target.split("#")[0]).name.removesuffix(".lagda.md")
+            if not target.startswith("#")
+            else target[1:]
+        )
+        assert key in src, target
+        fragment = target.partition("#")[2]
+        if fragment and not target.startswith("#"):
+            if re.fullmatch("L[0-9]+", fragment):
+                caption += f" (line {fragment[1:]})"
+            else:
+                key += "-" + fragment
+        return f"#xref(<{key}>)[{caption}]"
+
+    def body(text, key):
+        text = re.sub(
+            r"(?m)^==+ (.+)\n<([^>]+)>",
+            lambda m: f"#subhead[{m[1]}] <{key}-{m[2]}>",
+            text,
+        )
+        text = re.sub(r'#link\("([^"]+)"\)\[([^\]]*)\]', reference, text)
+        text = re.sub(r"#link\(<(\w+)>\)", r"#xref(<\1>)", text)
+
+        def listing(m):
+            n = int(m[1])
+            return f'#listing("{n:03}", {string(wrap(blocks[n-1]))})'
+
+        return re.sub(r"MIMIRBLOCK(\d+)", listing, text)
+
+    out = [read("layout.typ")]
+    emit = out.append
+    for i, (name, _, _) in enumerate(chap, 1):
+        emit(f'#row("{i:02}", {string(name)}, <ch{i}>, <ref{i}>)')
+    emit("#endcontents()")
+    for i, (name, _, _) in enumerate(chap, 1):
+        emit(f'#chapter("{i:02}", {string(name)}) <ch{i}>')
+        emit(body(texts[i - 1], f"ch{i}"))
+        emit(f"#nextref(<ref{i}>)")
+    emit('#part("Reading aid", "Glossary") <glossary>')
+    for line in read("terms.txt").splitlines():
+        word, key, meaning = line.split("|")
+        emit(f"#term({string(word)}, <{key}>, {string(meaning)})")
+    emit("#set text(size: 11pt)\n#set par(leading: 0.52em, spacing: 0.75em)")
+    for i, (name, gs, _) in enumerate(chap, 1):
+        emit(f'#part("Reference  /  {i:02}", {string(name)}) <ref{i}>')
+        for g in gs:
+            group, keys = groups[g]
+            emit(f"#group({string(group)})")
+            for key in keys:
+                emit(f'#topic("{key}", {string(title[key])}) <{key}>')
+                emit(body(texts[len(chap) + order.index(key)], key))
+    emit('#part("Reference", "Module index") <index>\n#columns(2, gutter: 24pt)[')
+    for key in sorted(src, key=str.lower):
+        emit(f'#entry("{key}", <{key}>)')
+    emit("]")
+    document = "\n\n".join(out)
+    assert document.count("#listing(") == len(blocks)
+    return document
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "book.typ"
+        source.write_text(render(), encoding="utf8")
+        subprocess.run(
+            [
+                "typst",
+                "compile",
+                "--ignore-system-fonts",
+                "--creation-timestamp",
+                "0",
+                "--diagnostic-format",
+                "short",
+                str(source),
+                str(PDF),
+            ],
+            check=True,
+        )
+    print(f"{PDF.name} · {len(chap)} chapters · {len(order)} modules")

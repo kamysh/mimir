@@ -1,22 +1,44 @@
 # Mimir 3.5.0 — How a team learns from experience
 
-Open [Mimir-3.5.0.html](Mimir-3.5.0.html) in a modern browser. The book runs locally without a server or network. Press / to search by chapter, module, phrase or Agda name. Enter follows the first result. Escape closes search.
+[Read the PDF](Mimir-3.5.0.pdf). Page 2 lists each chapter twice, once by the
+page where the story begins and once by the page where its formal rules begin.
+The glossary follows the story. The alphabetical index at the back gives a
+page number for each module. Download the file to use the PDF bookmarks and
+internal links in a reader that supports them.
 
 ## Rebuild
 
-From this directory, use Python 3 and Pandoc on your PATH. This edition was built with Python 3.13.18 and Pandoc 3.7.0.2. No Python packages are required.
+Run these commands from `docs/book/` in a checkout of this edition. The build
+uses Python 3.13.18, Pandoc 3.7.0.2 and Typst 0.14.2. Typst uses its bundled
+fonts and a fixed creation timestamp. Verification also needs the Python
+package `pypdfium2` 5.7.0.
 
 ```sh
 python3 build.py
 python3 verify.py
+git diff --exit-code -- Mimir-3.5.0.pdf
 ```
 
-The first command writes Mimir-3.5.0.html here. The second checks internal links, unique IDs, index coverage and the exact text of each Agda block against the repository sources. Run with assertions enabled. The checks concern the book. They do not type-check Agda or exercise the application.
+The last command checks that rebuilding produces the committed PDF byte for
+byte. Run it from a clean checkout using the same tool versions.
 
-## Sources and editorial choices
+The verifier reads the PDF itself. It checks text margins, running headers,
+page numbers, internal link destinations, the printed contents, module bookmarks
+and index entries. It compares all 346 Agda listings with the source in order,
+ignoring whitespace because long lines wrap. Use the original literate files
+for type checking and for indentation-sensitive code.
 
-The [specification](../../spec/) contains all 271 literate Agda files from Mimir revision 799ab563324601aaf61056a33897097fba0f82f1. The [reading guide](../../SPEC-READING-GUIDE.md) supplies the original decision groups.
+## How the book is assembled
 
-`chapters.md` contains the fictional case study. Each heading ends with the decision groups in reading order. Numbers refer to the zero-based position in the guide. A covers the aggregate and application contract, C the inventory and O operator recovery. H collects the human-question and handoff rules from the worker group. The builder checks that each module belongs to exactly one chapter.
+The twelve chapters in [chapters.md](chapters.md) follow a fictional team.
+The [glossary](terms.txt) links the vocabulary of the story to the relevant
+formal modules. The [layout](layout.typ) sets the typography, bookmarks and
+navigation.
 
-The source sections use module titles as disclosure labels, render Markdown, and preserve Agda in place. Local specification links lead to modules, sections or lines. References to implementation files display their repository paths. The original external pgvector documentation link requires a network connection if followed. The glossary lives in terms.txt. The layout and search logic live in template.html and reader.js.
+The formal reference comes from all 271 [literate Agda modules](../../spec/)
+at revision `799ab563324601aaf61056a33897097fba0f82f1`. Each chapter heading
+ends with the groups it covers, numbered from zero in the [reading guide’s
+decision index](../../SPEC-READING-GUIDE.md#decision-index). A adds the
+aggregate and application contract, C the inventory and O operator recovery.
+H brings the human-question, handoff and reminder rules together. The builder
+checks that every module belongs to exactly one chapter.
