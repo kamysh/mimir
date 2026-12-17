@@ -305,8 +305,8 @@ module Batch where
 ```
 
 ```agda
-module Run (ops : R.F32) (unicode : R.Unicode) where
-  module F = R.Fusion ops
+module Run (unicode : R.Unicode) where
+  module F = R.Fusion
 
   finish : Context → State
   finish c = finished (report (Request.query r)

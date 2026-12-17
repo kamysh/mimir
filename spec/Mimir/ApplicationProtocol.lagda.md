@@ -91,12 +91,12 @@ import Mimir.Recovery as Recovery
 import Mimir.ReviewBeliefPreparation as ReviewMaterial
 import Mimir.Reembedding as Reembedding
 
-record Environment : Set₁ where
+record Environment : Set where
   field
     database dimension : ℕ
     embeddingsEnabled : Bool
     retirementGraceHours : Maybe Float
-    f32 : Ranking.F32
+    -- RetrievalRanking fixes the score arithmetic for every environment.
     documentDistance : DocumentQuery.Distance
     unicode : Ranking.Unicode
     databaseTextBefore : Text → Text → Bool
@@ -127,8 +127,8 @@ module Run (environment : Environment) where
     using (Outcome; PreparationEffect; PreparationReply; PreparationResult;
       invalidPreparation; invalidRequest; transacted; transactionPrepared; prepare; stage;
       module Stage; module T)
-  module Retrieve = Retrieval.Run f32 unicode
-  module LearningContext = Context.Run f32 unicode databaseTextBefore
+  module Retrieve = Retrieval.Run unicode
+  module LearningContext = Context.Run unicode databaseTextBefore
   module Reembed (ids : List UUID) (material : Reembedding.PreparedVectors ids) = Reembedding.Operation ids material
 
   data ReviewMaterialReply : Set where

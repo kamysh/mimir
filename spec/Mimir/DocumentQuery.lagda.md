@@ -12,7 +12,7 @@ A result includes its passage UUID, document, section, and text. Parent
 text is included when the parent still belongs to the same document
 and project in that snapshot.
 
-[PostgreSQL cosine distance](https://github.com/pgvector/pgvector#vector-operators) · [Rust document search](../../crates/core/src/lib.rs#L1001)
+[PostgreSQL cosine distance](https://github.com/pgvector/pgvector#vector-operators) · [Rust document search](../../crates/core/src/lib.rs#L993)
 
 A query for restart instructions can return the matching passage
 and its ID for a later citation.

@@ -65,13 +65,13 @@ fn unscoped_descendants(
 /// per-id contributions sum. Score-agnostic (ranks only), so lists on
 /// incompatible scales — cosine, token-overlap, probability — fuse cleanly, and
 /// the weights set each signal's relative pull. Used by `query_relevant` to
-/// combine the semantic, lexical, and probability-prior rankings.
-fn weighted_rrf(lists: &[(&[Uuid], f32)]) -> std::collections::HashMap<Uuid, f32> {
-    const K: f32 = 60.0;
-    let mut scores: std::collections::HashMap<Uuid, f32> = std::collections::HashMap::new();
+/// combine positions in binary64 even when the embedding components are binary32.
+fn weighted_rrf(lists: &[(&[Uuid], f64)]) -> std::collections::HashMap<Uuid, f64> {
+    const K: f64 = 60.0;
+    let mut scores: std::collections::HashMap<Uuid, f64> = std::collections::HashMap::new();
     for (list, weight) in lists {
         for (rank, id) in list.iter().enumerate() {
-            *scores.entry(*id).or_insert(0.0) += weight / (K + rank as f32);
+            *scores.entry(*id).or_insert(0.0) += weight / (K + rank as f64);
         }
     }
     scores
@@ -865,9 +865,9 @@ impl MimirService {
         // prior is a gentle nudge — enough to reorder similarly-relevant beliefs,
         // never enough to lift an irrelevant-but-confident belief over a strong
         // semantic match (the exact failure of the old `rrf × probability`).
-        const W_VECTOR: f32 = 1.0;
-        const W_TOKEN: f32 = 0.3;
-        const W_PRIOR: f32 = 0.1;
+        const W_VECTOR: f64 = 1.0;
+        const W_TOKEN: f64 = 0.3;
+        const W_PRIOR: f64 = 0.1;
         // Type-preference leg: only present when the caller passes prefer_type.
         // Deliberately higher than W_TOKEN+W_PRIOR combined (0.4), not just
         // W_PRIOR alone: token and prior are both derived from the same
@@ -879,7 +879,7 @@ impl MimirService {
         // test at 0.1 before this was raised. 0.5 clears the combined bias
         // with margin while staying far below W_VECTOR (1.0), so a real
         // semantic match still always wins over type preference alone.
-        const W_TYPE: f32 = 0.5;
+        const W_TYPE: f64 = 0.5;
         // Prior list: the candidate set ranked by probability descending.
         let prob_of: std::collections::HashMap<Uuid, f64> = matched
             .iter()
@@ -915,15 +915,7 @@ impl MimirService {
             (prior_ranked.as_slice(), W_PRIOR),
             (type_ranked.as_slice(), W_TYPE),
         ]);
-        matched.sort_by(|a, b| {
-            let sa = fused.get(&a.id).copied().unwrap_or(0.0);
-            let sb = fused.get(&b.id).copied().unwrap_or(0.0);
-            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        if limit > 0 {
-            matched.truncate(limit);
-        }
+        rank_and_limit(&mut matched, &fused, limit);
         Ok(RetrievalReport {
             context: query.to_string(),
             beliefs: matched,
@@ -1111,3 +1103,67 @@ impl MimirService {
 }
 
 pub mod operations;
+
+fn rank_and_limit(
+    matched: &mut Vec<Belief>,
+    fused: &std::collections::HashMap<Uuid, f64>,
+    limit: usize,
+) {
+    matched.sort_by(|a, b| {
+        let sa = fused.get(&a.id).copied().unwrap_or(0.0);
+        let sb = fused.get(&b.id).copied().unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if limit > 0 {
+        matched.truncate(limit);
+    }
+}
+
+#[cfg(test)]
+mod fusion_tests {
+    use super::*;
+
+    fn belief(text: &str) -> Belief {
+        Belief::new(text.into(), 0.5, 0.5).unwrap()
+    }
+
+    #[test]
+    fn close_scores_are_distinct_before_the_cutoff() {
+        let a = belief("A");
+        let b = belief("B");
+        let ranked = |i: usize, j: usize| {
+            let mut ids: Vec<_> = (0..=i.max(j)).map(|_| Uuid::new_v4()).collect();
+            ids[i] = a.id;
+            ids[j] = b.id;
+            ids
+        };
+        // RetrievalRanking's worked example. Binary32 accumulation ties these two.
+        let scores = weighted_rrf(&[
+            (&ranked(3, 4), 1.0),
+            (&ranked(27, 16), 0.3),
+            (&ranked(8, 22), 0.1),
+        ]);
+        assert_eq!(scores[&a.id], 1.0_f64 / 63.0 + 0.3 / 87.0 + 0.1 / 68.0);
+        assert_eq!(scores[&b.id], 1.0_f64 / 64.0 + 0.3 / 76.0 + 0.1 / 82.0);
+        let winner = b.id;
+        let mut matched = vec![a, b];
+        rank_and_limit(&mut matched, &scores, 1);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, winner);
+    }
+
+    #[test]
+    fn exact_ties_keep_input_order_with_and_without_a_limit() {
+        let a = belief("A");
+        let b = belief("B");
+        let expected = [b.id, a.id];
+        let scores = [(a.id, 0.125), (b.id, 0.125)].into_iter().collect();
+        let mut matched = vec![b, a];
+        rank_and_limit(&mut matched, &scores, 0);
+        assert_eq!([matched[0].id, matched[1].id], expected);
+        rank_and_limit(&mut matched, &scores, 1);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, expected[0]);
+    }
+}

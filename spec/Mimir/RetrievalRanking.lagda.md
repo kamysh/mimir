@@ -17,16 +17,11 @@ entries.
 
 ```agda
 {-# OPTIONS --safe #-}
--- Dependency operations are explicit parameters, not application callbacks.
--- F32 denotes IEEE binary32 operations (Rust f32); UnicodeLower denotes Rust's
--- full Unicode lowercase, which may expand one scalar into several scalars.
--- No implementation or correctness axiom for those standard dependencies is
--- asserted here. All Mimir selection, weights and accumulation are defined.
 module Mimir.RetrievalRanking where
 
 open import Data.Bool using (Bool; true; false; _∧_; _∨_; not)
 open import Data.Char using (Char)
-open import Data.Float.Base using (Float; _<ᵇ_)
+open import Data.Float.Base using (Float; fromℕ; _+_; _÷_; _<ᵇ_)
 open import Data.List using (List; []; _∷_; _++_; map; filterᵇ; foldl; length; take; reverse)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Nat using (ℕ; zero; suc; _≟_; _≤?_; _*_; _⊔_)
@@ -39,14 +34,6 @@ open import Mimir.SourceReview using (_≟Text_)
 import Mimir.CandidateGraph as Graph
 import Mimir.LearningCandidates as Candidates
 open import Mimir.Collections using (limitResults; validSelection) public
-
-record F32 : Set₁ where
-  field
-    Value : Set
-    fromNat : ℕ → Value
-    decimal : ℕ → ℕ → Value -- nearest binary32 to numerator / denominator
-    add divide : Value → Value → Value
-    less : Value → Value → Bool -- unordered compares false
 
 record Unicode : Set where
   field
@@ -151,26 +138,52 @@ typeRanking (just wanted) all = map Graph.BeliefValues.identity
 cap : ∀ {A : Set} → Maybe ℕ → List A → List A
 cap = limitResults
 
-module Fusion (ops : F32) where
-  open F32 ops
-  Scores = List (UUID × Value)
+```
 
-  get : UUID → Scores → Value
-  get id [] = fromNat 0
+## How much precision does a place in the list need?
+
+PostgreSQL compares embeddings whose components use binary32. Once it has
+returned the ordered identities, fusion uses their positions. It never adds
+the components or the distances to the scores. We can therefore keep the
+stored vectors and change how we add up credit for each belief.
+
+Consider two beliefs with zero-based positions (3, 27, 8) and (4, 16, 22)
+in the vector, token and prior lists. With no type preference, binary32
+rounds both accumulated scores to the same value. Binary64 gives about
+0.02079187997 and 0.02079188062. The second belief wins even if it came
+later in the input. At a page boundary this can change which belief appears.
+
+A binary32 accumulator saves four bytes per score. We choose binary64 to
+resolve close scores and to give every caller the same arithmetic through
+Agda’s standard `Float`. An abstract record of operations would let callers
+supply a different comparison or rounding rule. The remaining `Unicode`
+parameter controls how text is interpreted before scoring.
+
+`leg` converts each position with `fromℕ`, adds 60, then divides the weight
+by that sum. `credit` adds this contribution to the running score, starting
+at zero. Each operation rounds separately. Changing the order of additions
+can change the last bits even with the wider representation.
+
+```agda
+module Fusion where
+  Scores = List (UUID × Float)
+
+  get : UUID → Scores → Float
+  get id [] = 0.0
   get id ((key , value) ∷ rest) with id ≟UUID key
   ... | yes _ = value
   ... | no _ = get id rest
 
-  credit : UUID → Value → Scores → Scores
-  credit id delta [] = (id , add (fromNat 0) delta) ∷ []
+  credit : UUID → Float → Scores → Scores
+  credit id delta [] = (id , 0.0 + delta) ∷ []
   credit id delta ((key , value) ∷ rest) with id ≟UUID key
-  ... | yes _ = (key , add value delta) ∷ rest
+  ... | yes _ = (key , value + delta) ∷ rest
   ... | no _ = (key , value) ∷ credit id delta rest
 
-  leg : Value → ℕ → List UUID → Scores → Scores
+  leg : Float → ℕ → List UUID → Scores → Scores
   leg weight rank [] scores = scores
   leg weight rank (id ∷ ids) scores = leg weight (suc rank) ids
-    (credit id (divide weight (add (fromNat 60) (fromNat rank))) scores)
+    (credit id (weight ÷ (60.0 + fromℕ rank)) scores)
 
 ```
 
@@ -178,19 +191,21 @@ Track one identity through the nested calls. The vector list has weight one, the
 token list three tenths, the prior one tenth and the preferred memory kind one half.
 A missing preference contributes no entries. The cap applies after fusion so an
 early cut in one list cannot by itself remove a candidate from every other list.
+For equal scores the comparison permits the earlier input to come first.
+The right-to-left insertion sort preserves that order before the cut.
 
 ```agda
   scores : List UUID → List UUID → List UUID → List UUID → Scores
   scores vector token prior preferred =
-    leg (decimal 5 10) 0 preferred
-      (leg (decimal 1 10) 0 prior
-        (leg (decimal 3 10) 0 token (leg (fromNat 1) 0 vector [])))
+    leg 0.5 0 preferred
+      (leg 0.1 0 prior
+        (leg 0.3 0 token (leg 1.0 0 vector [])))
 
   rank : List UUID → List UUID → Maybe Candidates.Memory → Maybe ℕ →
     List Graph.BeliefValues → List Graph.BeliefValues
   rank vector token preferred limit matched = cap limit
-    (sort (λ b c → not (less (get (Graph.BeliefValues.identity b) fused)
-      (get (Graph.BeliefValues.identity c) fused))) matched)
+    (sort (λ b c → not (get (Graph.BeliefValues.identity b) fused <ᵇ
+      get (Graph.BeliefValues.identity c) fused)) matched)
     where fused = scores vector token (priorRanking matched) (typeRanking preferred matched)
 
 unlimited : ∀ {A : Set} (xs : List A) → cap nothing xs ≡ xs
