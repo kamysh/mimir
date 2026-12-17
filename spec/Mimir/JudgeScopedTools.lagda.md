@@ -1,14 +1,9 @@
 # Which evidence belongs to the selected observation?
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A reviewer for Birch asks for a graph explanation about Pine.
+A reviewer for Birch asks for a graph explanation about Pine.
 Return the scope correction.
 
-**Tradeoffs.** Global access to context can aid reasoning but does not establish
+Global access to context can aid reasoning but does not establish
 project ownership.
 
 ## Absence does not establish visibility
@@ -24,8 +19,6 @@ History must concern the selected observation. Two observations can share a
 project. If a lookup for one returns the other, reject the result before
 requesting history. A project check alone would allow unrelated evidence.
 
-## Formal specification
-
 ## Reads within the pinned observation
 
 A search without a limit returns all matches. Giving an omitted field a zero
@@ -36,6 +29,11 @@ For example, a report containing no matches is valid even when semantic
 search is unavailable. Require both revision counters on experience and
 history preflight reads. Checking just the project would let a later correction
 silently replace the observation being judged.
+
+A tool catalogue says what a client knows how to request. The pinned task says which
+information it may see. Allowing a query to choose a second project would turn an
+evidence lookup into a way to change the subject. `visible` and `within` express the
+boundary imposed before accepting the request.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -271,6 +269,14 @@ module For (conversion : Conversion.Contract) (format : Encoding.Formatting) (se
   keepEdge true edge rest = edge ∷ rest
   keepEdge false edge rest = rest
 
+```
+
+A graph response can include a permitted starting node and an edge leading outside
+the task. Checking the starting UUID alone misses the disclosure at the far end.
+Follow `keepEdge` through `filterEdges` and compare `checkTargets` with
+`filterPairs` to see how the reply is constrained as well as the request.
+
+```agda
   filterEdges : List V.Value → Script (Failure ⊎ List V.Value)
   filterEdges [] = done (inj₂ [])
   filterEdges (edge ∷ rest) with V.asString (get "from_id" edge)

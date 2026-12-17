@@ -3,16 +3,15 @@
 Evaluate the contribution written for the observation. Recomputing it later from
 a changed rubric could silently change what an earlier reviewer said.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** An assessment names evidence from the wrong source version.
+An assessment names evidence from the wrong source version.
 Evaluate it against the recorded version.
 
-**Tradeoffs.** Using the latest text can change what the earlier reviewer meant.
+Using the latest text can change what the earlier reviewer meant.
 
-## Formal specification
+One row can contribute to the incident count without settling either correctness or
+usefulness. `add` increments the incident count independently and checks the two
+unresolved axes separately. A single “unknown” flag would lose the ability to
+resolve one axis while leaving the other open.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -71,6 +70,14 @@ add m t = Scores.totals
 -- Input order is explicit: floating aggregation is not asserted commutative.
 -- SQL may supply any permitted aggregation order; callers cannot rely on a
 -- canonical bitwise sum that the database does not promise.
+```
+
+Dropping a row whose number cannot be evaluated would change the apparent sample
+silently. The failing branch stops with no total. A successful fold uses the
+supplied order. `eachRowCountsOnce` is an integer count property, without any claim
+that reordering floating additions preserves every bit.
+
+```agda
 accumulate : Scores.Totals → List Writes.Row → Maybe Scores.Totals
 accumulate t [] = just t
 accumulate t (entry ∷ rows) with evaluate (Writes.Row.calculated entry)

@@ -3,17 +3,14 @@
 Retain the distinctions among a missing field, a null value and a value of the
 wrong type until the field’s own rule resolves them.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** An empty list and an empty object contain no entries but represent
+An empty list and an empty object contain no entries but represent
 different inputs.
 
-**Tradeoffs.** Flattening both loses the information needed for validation.
+Flattening both loses the information needed for validation.
 
-## Formal specification
+Omission, a JSON null and a malformed value can all leave a caller without a usable
+field. Replacing all three with a default hides mistakes. The constructors of
+`Value` preserve those differences until the consumer chooses a policy.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -102,6 +99,14 @@ required name decode view with view name
 ... | nothing = inj₁ (fault (fieldKey name ∷ []) malformedInput "required field is missing")
 ... | just value = withField name (decode value)
 
+```
+
+Compare the ordinary default rule with the nullable and optional cases.
+`missingUsesDefault` identifies where a fallback is appropriate.
+`presentNeverUsesDefault` prevents a supplied value from being silently discarded.
+`nullOptionalIsAbsent` records the deliberate exception for optional input.
+
+```agda
 defaulted : ∀ {A : Set} → Text → A → (Value → Fault ⊎ A) → Object.View → Fault ⊎ A
 defaulted name fallback decode view with view name
 ... | nothing = inj₂ fallback

@@ -4,18 +4,16 @@ Recompute support and disagreement from the original prior. Adding yesterday’s
 evidence to yesterday’s result again would increase confidence without any new
 observation.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** With equal support and opposition, one more supporting observation
+With equal support and opposition, one more supporting observation
 shifts the estimate upward.
 
-**Tradeoffs.** Updating a cached estimate is faster but risks counting old
+Updating a cached estimate is faster but risks counting old
 observations twice.
 
-## Formal specification
+Consider one observation in favor and one against a claim. A single average hides
+whether that balance comes from two observations or two thousand. `Beta` retains
+both masses. `strength` and `betaMean` reveal different properties of the same pair.
+The nonzero and sign premises are essential to the inequalities that follow.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -146,6 +144,14 @@ support-mono b d = goal
 -- recompute that ignores its Beta argument — applying it twice = once.
 -- ---------------------------------------------------------------------------
 
+```
+
+An update that adds the complete current evidence to yesterday’s posterior would
+count unchanged evidence twice. Rebuilding from the base and the current positive
+and negative contributions costs a fresh aggregation. `recompute-idempotent` states
+the benefit of repeating that calculation with the same inputs.
+
+```agda
 recompute : (α₀ β₀ pos neg : ℚ) → Beta → Beta
 recompute α₀ β₀ pos neg _ = mkBeta (α₀ + pos) (β₀ + neg)
 
@@ -288,6 +294,15 @@ withinRetention : ∀ low high chosen → ValidDecayFactor low → ValidDecayFac
 withinRetention low high chosen (lower , _) (_ , upper) left right =
   ≤-trans lower left , ≤-trans right upper
 
+```
+
+The endpoints make the policy intelligible. At zero retention the prior is restored,
+with both parameters equal to one. At full retention the old pair survives.
+`zeroDecayMeanIsHalf` shows why total forgetting still gives a defined neutral mean.
+These rational identities describe the ideal model. [Graph
+numerics](GraphNumerics.lagda.md) specifies the application’s finite calculations.
+
+```agda
 betaDecay : Beta → ℚ → Beta
 betaDecay b f = mkBeta (1ℚ + f * (α b - 1ℚ)) (1ℚ + f * (β b - 1ℚ))
 

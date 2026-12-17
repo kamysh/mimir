@@ -3,11 +3,15 @@
 Check references against the state protected by the transaction. A claim removed
 since draft preparation can no longer receive the proposed feedback.
 
-**Example.** A submitted link names two candidates. Resolve both and check their eligibility before accepting the link.
+A submitted link names two candidates. Resolve both and check their eligibility before accepting the link.
 
-**Tradeoffs.** Checking the JSON shape first gives quick feedback but cannot establish the identity of a reserved candidate. Transactional validation adds reads while protecting the whole decision.
+Checking the JSON shape first gives quick feedback but cannot establish the identity of a reserved candidate. Transactional validation adds reads while protecting the whole decision.
 
-## Formal specification
+A review can name the right experience and still point to a belief owned by another
+project. It can also pass a check on the original text and lose a quotation when a
+candidate is assigned an identity. Checking only the submitted form misses the
+second risk. Checking only the final form loses evidence of what the reviewer
+actually supplied.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -100,6 +104,15 @@ module For (env : Environment) (requested : Review) where
   materialized : Apply.Prepared requested → Review
   materialized p = Apply.apply requested (Apply.Prepared.resolution p)
 
+```
+
+Each field answers a question a later writer would otherwise need to ask again. The
+pin binds the request to the observed source, retention protects earlier evidence,
+and the source checks straddle resolution. The last two fields check the resulting
+targets and recorded evidence against the environment. Constructing the record costs
+several checks but gives the writer their conclusions together.
+
+```agda
   record Admitted : Set where
     constructor admitted
     field

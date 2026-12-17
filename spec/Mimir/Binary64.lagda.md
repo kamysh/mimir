@@ -3,18 +3,16 @@
 Interpret a stored finite value exactly when checking its range. A rounded
 display of 1 can hide a value just above the allowed maximum.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** The next representable number above one exceeds one even if the
+The next representable number above one exceeds one even if the
 screen shows 1.00.
 
-**Tradeoffs.** Comparing printed decimals is easy to explain but loses
+Comparing printed decimals is easy to explain but loses
 distinctions at the limit.
 
-## Formal specification
+Two words with identical fractions can require different interpretations because of
+their exponent. `Word` keeps the sign, exponent and fraction visible. `Finite`
+places a restriction on the exponent before the rational interpretation is used. No
+approximation is needed to decide whether the encoding belongs to the finite family.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -92,6 +90,13 @@ applySign : Sign → ℚ → ℚ
 applySign positive value = value
 applySign negative value = - value
 
+```
+
+Carrying the evidence with the word avoids checking it repeatedly. `Number` also
+preserves rejected encodings. The distinction allows `isFinite?` to decide
+admissibility without forcing an infinity or a NaN into an ordinary rational value.
+
+```agda
 record FiniteNumber : Set where
   constructor finiteNumber
   field word : Word; finite : Finite word

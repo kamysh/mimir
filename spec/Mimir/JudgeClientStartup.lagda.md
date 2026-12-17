@@ -4,18 +4,17 @@ Own the child from launch through negotiation. When negotiation fails, clean up
 that child before retrying. A second child would otherwise outlive the failed
 attempt.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A child starts and its capability check fails. Stop the child
+A child starts and its capability check fails. Stop the child
 before returning the error.
 
-**Tradeoffs.** Leaving it running might speed a retry but abandons ownership of
+Leaving it running might speed a retry but abandons ownership of
 its resources.
 
-## Formal specification
+A child can start successfully and still fail to establish a usable session.
+`Started` separates inability to spawn, cleanup during startup and a failed
+handshake from the ready case. A single Boolean would leave the caller guessing
+whether it owns a child. Readiness assumes the handshake evidence supplied by the
+binding.
 
 ```agda
 {-# OPTIONS --safe #-}

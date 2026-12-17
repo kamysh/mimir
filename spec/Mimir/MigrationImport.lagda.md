@@ -3,19 +3,16 @@
 Import accepted historical records without running their changes a second time. A
 failure during import cannot be reported as a clean installation.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A legacy record claims the same migration as a current entry with
+A legacy record claims the same migration as a current entry with
 different contents. Resolve the conflict before importing.
 
-**Tradeoffs.** Copying everything is simpler but turns incompatible histories
+Copying everything is simpler but turns incompatible histories
 into apparently trusted records.
 
-## Formal specification
+An absent legacy table is a normal possibility on a newer installation. An existing
+but invalid table is evidence that needs investigation. `Import` represents these
+outcomes separately so an error while reading a table cannot be treated like
+evidence of absence.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -103,6 +100,15 @@ module Import (Problem Version Checksum Name Schema Migration Payload : Set)
     ... | no absent with absent present
     ...   | ()
 
+```
+
+Keeping the legacy record until its replacement is accounted for leaves an
+explanation available if preparation fails. Read the script in call order from
+`start`. `absentLegacyOnlyQueriesExistence` bounds the absent branch and
+`rejectedHistoryHasNoFurtherEffects` prevents a rejected history from reaching the
+writing path.
+
+```agda
     writeThenDrop : List Name → Schema → List H.Entry → Script (Result ⊤)
     writeThenDrop snapshot schema applied = entries snapshot schema nothing applied >>= λ where
       (inj₁ error) → done (inj₁ error)

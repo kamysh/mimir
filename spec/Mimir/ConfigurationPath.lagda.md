@@ -4,17 +4,17 @@ An explicit Mimir path takes precedence even when empty. Without one, use the XD
 location, then the home configuration directory. Guessing a fallback for an
 explicit broken path could open the wrong database.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
-
-**Example.** A command names a configuration explicitly while an environment
+A command names a configuration explicitly while an environment
 default also exists. Use the explicit selection.
 
-**Tradeoffs.** Combining both could send a command to the wrong database.
+Combining both could send a command to the wrong database.
 
-## Formal specification
+Take a process launched with an explicit native path and a different XDG location.
+Searching for whichever file happens to exist first could make an unrelated user
+configuration win. `select` fixes precedence before any read.
+`configuredPathPreserved` keeps the native path intact, `xdgPrecedence` resolves the
+second choice and `homeFallback` describes the home-based case when that value
+exists.
 
 ```agda
 {-# OPTIONS --safe #-}

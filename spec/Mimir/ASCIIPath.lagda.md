@@ -4,17 +4,17 @@ Only fixed path fragments with an ASCII encoding use this conversion. The letter
 A contributes one byte. Replacing an unsupported letter with a question mark
 could select a different file.
 
-Preserve the operating system’s path identity. Check path components and file
-metadata at the boundary required by the operation. A convenient display spelling
-cannot substitute for a checked path when deciding which directory to use.
-
-**Example.** The fixed name log uses three ASCII bytes. A name containing é
+The fixed name log uses three ASCII bytes. A name containing é
 needs a different conversion.
 
-**Tradeoffs.** Replacing unsupported letters with a question mark is convenient
+Replacing unsupported letters with a question mark is convenient
 but can collapse distinct names.
 
-## Formal specification
+The fixed component “mimir” has one byte per character. An arbitrary path supplied
+by a person may have a different encoding. `ASCII` limits this shortcut to the
+former case. `encodeExact` compares the natural number of every output byte with the
+original character value. The `literal` helper requires a successful check before
+that conversion is available.
 
 ```agda
 {-# OPTIONS --safe #-}

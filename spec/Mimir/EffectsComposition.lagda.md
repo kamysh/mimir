@@ -3,18 +3,16 @@
 Join consecutive runs at the value actually returned by the first. A second step
 using an unrelated revision would break the causal link between read and update.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** A lookup returns key K and a follow-up uses K. The combined history
+A lookup returns key K and a follow-up uses K. The combined history
 contains both interactions in order.
 
-**Tradeoffs.** Separate success flags are compact but cannot show which key
+Separate success flags are compact but cannot show which key
 reached the second operation.
 
-## Formal specification
+A combined computation hides where the first one finished. `Split` exposes the
+middle value and an exact decomposition of the event sequence. `splitBind` recovers
+those facts from an existing run. They let a reviewer attribute a refusal to the
+correct stage even when both stages use the same operation names.
 
 ```agda
 {-# OPTIONS --safe #-}

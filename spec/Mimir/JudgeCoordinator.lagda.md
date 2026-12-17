@@ -3,18 +3,21 @@
 Leave unclaimed work in the database when the last slot fills. A waiting backend
 must not prevent a correction from withdrawing a worker’s authority.
 
-One owner admits work for a given observation revision. Every worker has a bounded
-slot and an identity that changes on reuse. An owner must handle corrections and
-shutdown while workers are busy. Retire the old authority before a replacement can
-act. Settle any write already sent.
-
-**Example.** With the last worker occupied, another pending item stays available
+With the last worker occupied, another pending item stays available
 in the database.
 
-**Tradeoffs.** Claiming it early can reduce startup time but ties work to a
+Claiming it early can reduce startup time but ties work to a
 worker that cannot start.
 
-## Formal specification
+A slot number answers “where is the work?” It cannot answer “whose reply is this?”
+Suppose a slow worker sends a result just after its slot has been reused. Even
+checking the experience UUID fails on a retry of the same incident. The price of
+accepting asynchronous completions is a generation counter per slot and a separate
+number for each submission within an attempt.
+
+The first two lemmas about `replace` explain the choice of a function as a table.
+Updating one key yields its new value there and preserves every other lookup. Both
+slot reuse and corrections rely on this separation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -54,6 +57,20 @@ replaceOther equal previous key value other different with equal key other
 ... | yes same = Data.Empty.⊥-elim (different same)
 ... | no _ = refl
 
+```
+
+Consider a worker holding revision 4 while the coordinator learns of revision 5. Its
+slot is still occupied. It can own an obsolete attempt without being entitled to
+publish it. `Owns` compares the ticket with the cell. `Current` consults the source
+table instead. Requiring both checks prevents an old result from crossing the
+correction boundary.
+
+`Admission` also demands evidence that the snapshot was valid and eligible and that
+no cell already owns that source revision. The type `Fin capacity` limits the slot
+names. It admits zero capacity, so the application must separately require a
+positive configured limit.
+
+```agda
 data Phase : Set where
   evaluating ready submitting : ℕ → Phase
   draining : Phase
@@ -154,6 +171,23 @@ module Pool (capacity : ℕ) where
     unjust : ∀ {x y : ℤ} → just x ≡ just y → x ≡ y
     unjust refl = refl
 
+```
+
+Follow a successful result as far as submission. The integer carried by a phase
+counts requests sent in this attempt. Reading more evidence preserves that number.
+Sending advances it. A refusal for request 1 arriving while request 2 is outstanding
+therefore cannot revive request 1.
+
+| Starting point | Event and required evidence | Result |
+| --- | --- | --- |
+| Free slot | Dispatch with admission evidence | Evaluate with zero submissions |
+| Evaluating | Current owner returns a result | Ready for another read or submission |
+| Ready | Resume or submit while current | Evaluate again or wait for the numbered write |
+| Submitting | Matching refusal with proof of no write | Evaluate again under the same ticket |
+| Any occupied phase | Owner retires | Drain outstanding work |
+| Draining | Cleanup certified for that ticket | Free the slot with a fresh generation |
+
+```agda
   data Message : Set where
     observed : O.Snapshot → Message
     dispatch result resume retire cleaned : Ticket → Message
@@ -187,6 +221,20 @@ module Pool (capacity : ℕ) where
       reclaim : ∀ {s t} → Owns s t draining → Settled t →
         Step s (cleaned t) (setCell s (slot t) (free (suc (generation t))))
 
+```
+
+To read these proofs, ask which constructor could have produced the event. Only
+`send` produces a submission, so its currency premise can be recovered by matching
+the step. No constructor processes a committed or uncertain publication as a
+correction. The empty patterns rule out precisely that route. They do not decide
+whether a remote write succeeded.
+
+The correction itself takes a different route. `observe` changes only the source
+table. This permits a correction even with every slot busy, while reserving cleanup
+for the owner. Progress still depends on the service actually settling the work and
+delivering messages.
+
+```agda
     resultRequiresCurrent : ∀ {s t next} → Step s (result t) next → Current s (pin t)
     resultRequiresCurrent (accept _ current) = current
 
@@ -273,6 +321,15 @@ module Pool (capacity : ℕ) where
 
 -- After an uncertain publication, a fresh PostgreSQL read is the only source
 -- of confirmation. Unavailable or malformed readback never permits replay.
+```
+
+After a restart there may be no usable ticket. The durable question is whether this
+particular revision still needs review. Replaying every lost reply risks duplicating
+a commit. Assuming success loses uncommitted work. `recover` instead consumes a
+receipt for the pinned observation. Read `retryRequiresPending` backwards from a
+retry decision to the evidence it must have had.
+
+```agda
 data Recovery : Set where
   confirmed considerPending scanCurrent noPending verifyRead : Recovery
 

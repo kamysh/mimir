@@ -3,17 +3,15 @@
 Reject a negative count before using it as a size. Reinterpreting its bits could
 turn it into a very large request.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
+An offset of minus one cannot be interpreted as an unsigned count.
 
-**Example.** An offset of minus one cannot be interpreted as an unsigned count.
-
-**Tradeoffs.** Reinterpreting the bits would request a very large positive
+Reinterpreting the bits would request a very large positive
 offset.
 
-## Formal specification
+A successful parse has to identify both the natural number and the limit under which
+it fits. `UInt` packages the two. `Parser` returns a separate error for empty input,
+an invalid digit or overflow. A function of this type can still reject a valid
+spelling. Completeness of a particular implementation is a further question.
 
 ```agda
 {-# OPTIONS --safe #-}

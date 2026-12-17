@@ -3,17 +3,16 @@
 Preserve each digit’s position. Reversing two bytes can change a small counter
 into a much larger value while keeping the same length.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
+In decimal 105 the middle zero holds the tens position.
 
-**Example.** In decimal 105 the middle zero holds the tens position.
-
-**Tradeoffs.** Discarding it changes the value to 15 even though no nonzero
+Discarding it changes the value to 15 even though no nonzero
 digit was removed.
 
-## Formal specification
+In a fixed-width field the leading zero in 07 is part of the representation. `Base`
+supplies the radix and `power` determines how many values fit at a given width.
+`valueInjective` explains why two expansions of that width cannot encode the same
+number differently. The two round trips distinguish recovering the value from
+recovering the digits, and `valueAppend` handles concatenation.
 
 ```agda
 {-# OPTIONS --safe #-}

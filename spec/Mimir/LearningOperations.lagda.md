@@ -3,18 +3,16 @@
 Carry the correct transaction through recording, correction and review. A new
 observation has no prior revision to replace, while a correction does.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** Recording an observation does not authorize the author to publish a
+Recording an observation does not authorize the author to publish a
 review.
 
-**Tradeoffs.** Combining both requests would shorten the exchange but blur
+Combining both requests would shorten the exchange but blur
 responsibility for the decision.
 
-## Formal specification
+Creating an experience, correcting it and reviewing it can all return snapshots.
+Choosing a transaction by the expected output type would therefore be ambiguous.
+`Request` determines the operation and `payload` determines what must be prepared
+for that particular input.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -191,6 +189,14 @@ module Protocol (database : ℕ) (request : Request)
   -- Standard serialization is external. Its failure is reported before any
   -- transaction. Successful encoding imposes no payload-size limit;
   -- allocation and canonical validation remain in Plan.start.
+```
+
+A client can fail to encode its own proposal before a database transaction exists.
+Starting the transaction first would hold resources while discovering a fault that
+storage cannot repair. The final laws distinguish an encoding failure and an
+admission failure from a transaction that started but did not commit.
+
+```agda
   data Serialization : Set where
     encoded : List Byte → Serialization
     serializationFailed : Text → Serialization
@@ -291,6 +297,14 @@ module Protocol (database : ℕ) (request : Request)
 
   -- This is the complete public operation, including raw serialization,
   -- expected-revision admission, locked allocation and canonical validation.
+```
+
+Work backwards from the claim that a change was applied. The proof connects the
+public execution to the prepared plan and a commit event. A previously accepted
+request can return an existing receipt through its replay branch. It does not
+establish a second application.
+
+```agda
   publicSuccessRequiresCommit : ∀ events value →
     E.Runs start events (transacted (T.applied value)) → PublicCommitReceipt events
   publicSuccessRequiresCommit events value (E.replied _ _ reply execution)

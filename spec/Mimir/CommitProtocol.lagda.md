@@ -4,18 +4,18 @@ A commit and delivery of its reply are separate events. A caller who receives a
 result needs evidence of that publication. A lost connection alone cannot
 establish a rollback.
 
-Keep preparation private. Serialize conflicting changes under the required lock,
-make the entire change visible on commit and release resources on every exit. A
-refusal before publication leaves the old business state available. A lost reply
-requires an authoritative observation whenever commit is possible.
-
-**Example.** A database can commit a review just before the connection drops.
+A database can commit a review just before the connection drops.
 The caller has no confirmation.
 
-**Tradeoffs.** Treating silence as refusal simplifies retries but can repeat a
+Treating silence as refusal simplifies retries but can repeat a
 completed operation.
 
-## Formal specification
+Consider an old client resending the proposal that has already been accepted. An
+unconditional write would add its contribution again. Inside `ReviewCommit`,
+`planned` determines the proposed cell first and `publish` separates its fate from
+the observation returned to the caller. The two delivery constructors cover abort
+before commit and commit with receipt. A missing receipt after commit requires
+readback in the surrounding protocol.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -81,6 +81,14 @@ module ReviewCommit (Payload : Set) (same : DecidableEquality Payload) where
   receiptIsDurable before (just after) commitDeliverReceipt .after refl = refl
 
   -- Repeating the same review cannot apply its evidence twice.
+```
+
+A replay can carry yesterday’s expected revision even though the commit already
+advanced the cell. `exactRetryPlan` recognizes that original request.
+`exactRetryDurable` considers both delivery outcomes. Change the underlying source
+instead and `changedSourceRefused` requires a fresh decision.
+
+```agda
   originalRequest : Cell → Payload → Bool → Request
   originalRequest before p valid = request (R.Cell.project before)
     (R.Cell.current before) (R.Cell.review before) p valid

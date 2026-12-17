@@ -3,19 +3,16 @@
 Report the outcome of the transaction as well as the work it encloses. Successful
 statements followed by a failed commit do not establish a completed migration.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** Creating a column succeeds, then commit fails. Startup cannot
+Creating a column succeeds, then commit fails. Startup cannot
 announce success.
 
-**Tradeoffs.** Reporting only the statement result hides the failure that
+Reporting only the statement result hides the failure that
 determines whether later clients can use the column.
 
-## Formal specification
+If application fails and unlock also fails, reporting only the last error misdirects
+the investigation. If application succeeds, ignoring the unlock error hides a
+genuine failure. `precedence` captures the asymmetry. `originalErrorWins` and
+`successfulApplyStillChecksUnlock` give both directions.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -67,6 +64,14 @@ module Finalize (Problem : Set) where
   receiptDecodeFailed : Problem → Script Result
   receiptDecodeFailed problem = close (inj₁ problem)
 
+```
+
+A dropped open transaction needs a queued rollback. A transaction whose commit has
+already been entered cannot be retried this way. The open, commit-entered and
+finished branches express ownership at drop time. A request enqueued for cleanup is
+weaker evidence than a receipt saying the server completed it.
+
+```agda
   dropTransaction : TransactionPhase → Script ⊤
   dropTransaction openTransaction = ask enqueueRollback (λ receipt → done tt)
   dropTransaction commitEntered = done tt

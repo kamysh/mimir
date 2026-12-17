@@ -4,18 +4,16 @@ Choose the credential source for the selected connection before attempting
 authentication. A password for the same user on a different server is not
 interchangeable.
 
-Resolve the destination, permitted credential source and transport policy before
-opening a session. Distinguish an absent credential from a failed connection or
-failed identity check. Respect the requested security mode through negotiation,
-startup and cleanup. Do not include credentials in a diagnostic.
-
-**Example.** A password saved for Alice on the reporting database does not
+A password saved for Alice on the reporting database does not
 authorize Bob on that database.
 
-**Tradeoffs.** Trying every saved password might find a match but would send
+Trying every saved password might find a match but would send
 unrelated credentials.
 
-## Formal specification
+A connection has two choices to make before opening a socket. `firstAvailable`
+selects among supplied values. `admissible` separately asks whether a proposed
+transport meets the selected policy. Finding credentials must never count as
+evidence of a verified server.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -46,6 +44,14 @@ fallback-preserved : ∀ {A : Set} (fallback : Maybe A) →
   firstAvailable nothing nothing fallback ≡ fallback
 fallback-preserved fallback = refl
 
+```
+
+Certificate trust and hostname matching answer different questions. A trusted
+certificate for another host distinguishes CA verification from full verification.
+The laws below vary those inputs independently. `uniform-policy` then relates the
+policy to the supported connection paths.
+
+```agda
 data Mode : Set where
   disable allow prefer require verifyCa verifyFull : Mode
 

@@ -3,18 +3,17 @@
 Each additional confirmed identifier needs its own receipt. A single confirmed
 review cannot settle all entries in a failed batch.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** A successful batch concerns another project. It cannot resolve this
+A successful batch concerns another project. It cannot resolve this
 review’s incident.
 
-**Tradeoffs.** Global success flags hide failures that remain specific to one
+Global success flags hide failures that remain specific to one
 observation.
 
-## Formal specification
+A count of five after a count of four is ambiguous if the underlying identities
+changed. The ledger already records the relevant subjects. `previous` and
+`newlyAdded` let an incident report distinguish earlier evidence from the receipts
+added in this step. The validity of each acknowledgement is inherited from the
+ledger.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -4,17 +4,16 @@ Inspect only the selected bits. Other flags can remain set even when every
 forbidden permission is clear. Comparing the entire word to zero would reject
 that case.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
+An owner can write while group and other write bits are clear.
 
-**Example.** An owner can write while group and other write bits are clear.
-
-**Tradeoffs.** Testing the masked bits accepts this private file. Testing for a
+Testing the masked bits accepts this private file. Testing for a
 zero mode rejects it.
 
-## Formal specification
+A mask selects the bits whose absence matters. An unselected permission may remain
+set. The `ignored` branch of `Clear` permits either value in that position. A
+selected position needs evidence of zero. `numericSound` and `numericComplete`
+connect the structural property with the numerical test in both directions so a
+check cannot reject unrelated flags or overlook a forbidden one.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -20,20 +20,17 @@ send that revision number. This prevents one correction from overwriting
 another. An unknown experience UUID directs the caller to its saved receipt.
 Storage failures and invalid stored state follow operation recovery.
 
-## Design choice
-
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** An author corrects a timeout recorded as success. Keep the original
+An author corrects a timeout recorded as success. Keep the original
 revision available for inspection.
 
-**Tradeoffs.** An in-place edit costs less storage but changes what an older
+An in-place edit costs less storage but changes what an older
 review appears to describe.
 
-## Formal specification
+A correction can arrive twice because the acknowledgement of the first write was
+lost. Treating the second delivery as a new observation would double the evidence.
+`Decision` distinguishes rejection, replay and a fresh proposal. Keep the proposed
+snapshot separate from the source ledger until the decision has accounted for all
+references.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -181,6 +178,15 @@ checkTargets calculation before e expected now old with Targets.validate (Experi
 ... | Validation.rejected failure refutation = rejected (invalid failure)
 ... | Validation.accepted valid = checkPattern calculation before e expected now old
 
+```
+
+A well-formed snapshot can still disagree with the store being changed. `coherent`
+makes that comparison explicit before planning against an existing row.
+`retryPreservesAllState` and `rejectionPreservesAllState` have the same storage
+conclusion for different reasons. The caller needs the decision to distinguish the
+recovered receipt from a refusal.
+
+```agda
 coherent : Store.World → Observation.Snapshot → Bool
 coherent before old =
   does (Ledger.R.Cell.project cell ≟Text Experience.project (Observation.Snapshot.experience old)) ∧

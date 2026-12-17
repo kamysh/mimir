@@ -13,18 +13,10 @@ this boundary.
 
 [Exchange protocol](McpExchange.lagda.md) · [Typed tool handler](McpToolExecution.lagda.md) · [Application protocol](ApplicationProtocol.lagda.md)
 
-## Design choice
-
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A document hit would push the serialized result over one MiB.
+A document hit would push the serialized result over one MiB.
 Return guidance to narrow the query.
 
-**Tradeoffs.** Truncating the response might break JSON or hide matching
+Truncating the response might break JSON or hide matching
 passages.
 
 If a deletion has no ID, the only effect is delivery of the refusal.
@@ -32,7 +24,10 @@ The database may already be connected or disconnected. Neither that state
 nor any stored data changes. Checking only after opening the database
 would simplify the handler but make a protocol error depend on availability.
 
-## Formal specification
+Treat a tool request as a proposed application action. Connection reuse can save
+startup work, but a cached session cannot turn a rejected request into an authorized
+one. `Database` and `Admission` make the session choice explicit before the
+application is allowed to run.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -86,6 +81,15 @@ data Admission : Database → Set where
 searchResultLimit : ℕ
 searchResultLimit = 1048576
 
+```
+
+The serialized result is the quantity the receiver must handle. Counting rows alone
+would admit one enormous passage and reject a useful set of short ones.
+`oversizedSearchResult` supplies the correction path for the bounded searches.
+Returning a truncated success instead would conceal that the requested result did
+not fit.
+
+```agda
 boundedSearch : Text → Bool
 boundedSearch name with name ≟Text toList "query_document"
 ... | yes _ = true
@@ -355,6 +359,15 @@ forgetting the database and application evidence.
     failedAdmissionPreserves {identityValue = identityValue} valid reason (unavailable .reason _ _ reply) =
       afterToolPreserves identityValue (noConnection reason) reply
 
+```
+
+A successful dispatch followed by failed delivery must not lead this exchange to
+dispatch again. This bound concerns a single trace. A new request from a
+reconnecting client is a separate trace and still needs application-level replay
+rules. The initialization and tool-list lemmas below also identify work that can
+finish without storage.
+
+```agda
     toolDispatchesAtMostOnce : ∀ {database before events final after result identityValue name args} (valid : Envelope.Supported identityValue) →
       Runs database (Exchange.dispatch identityValue valid (Envelope.callTool name args)) before events final after result →
       (dispatches events ≡ []) ⊎ (dispatches events ≡ ((identityValue , name , args) ∷ []))
@@ -403,8 +416,8 @@ forgetting the database and application evidence.
 
 ## Where Rust implements the boundary
 
-The [MCP request loop](../../crates/mcp/src/main.rs#L1197) reads the tool name and
-arguments and passes them to [the handler](../../crates/mcp/src/main.rs#L648).
+The [MCP request loop](../../crates/mcp/src/main.rs#L1306) reads the tool name and
+arguments and passes them to [the handler](../../crates/mcp/src/main.rs#L756).
 The handler checks the arguments before dispatching through the Rust operation
 table. The request loop then returns a value or a structured status through
-the [tool response formatter](../../crates/mcp/src/main.rs#L1254).
+the [tool response formatter](../../crates/mcp/src/main.rs#L174).

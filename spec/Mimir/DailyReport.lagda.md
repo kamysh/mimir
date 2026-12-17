@@ -9,16 +9,21 @@ The watcher’s last local status is a separate observation. Say when it is
 unavailable. Include the current action for each verified outstanding case.
 Never include a rejected turn or private draft in mail.
 
-**Example.** A new observation on Tuesday is corrected twice on Wednesday.
+A new observation on Tuesday is corrected twice on Wednesday.
 One automatic review on Thursday can clear that observation. This accounts
 for one arrival, two revisions and one judge review. The number of sources
 replaced while a particular batch ran answers a different question.
 
-**Tradeoffs.** One total for all events is inexpensive to explain but makes
+One total for all events is inexpensive to explain but makes
 correction look like new work. Three counts with separate running totals
 make the change visible. Use one consistent database snapshot for the
 baseline, each day and the backlog. The report cannot combine numbers
 read on opposite sides of an intervening commit.
+
+Take an observation entered on Monday and corrected on Tuesday. Counting every
+revision as an arrival would inflate Tuesday’s workload. `revisionIsNotArrival`
+records that distinction. The snapshot and day selection then separate work
+outstanding at a boundary from events that happened during the day.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -221,6 +226,14 @@ completeRange : ∀ {snapshot previous through} (report : Report snapshot previo
 completeRange {snapshot} {previous} {through} report =
   everyDay snapshot (Report.first report) (suc (through ∸ Report.first report)) (Snapshot.beforeFirst snapshot)
 
+```
+
+An old delivery receipt may arrive after a newer reporting interval has become
+current. Advancing the cursor using any successful send would risk skipping an
+interval. `onlyCurrentDelivery` ties that change to the relevant delivery. A cursor
+cannot establish exactly-once receipt at a mailbox.
+
+```agda
 data Save {snapshot previous through} (report : Report snapshot previous through) :
   Maybe ℕ → Completion → Maybe ℕ → Set where
   confirmed : Save report previous (receipt (Report.first report) through acknowledged) (just through)

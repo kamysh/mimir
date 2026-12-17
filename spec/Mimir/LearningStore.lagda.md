@@ -4,18 +4,17 @@ Recording and review share one view of incident identity. Two separate histories
 would leave a reviewer unable to tell whether a correction superseded the
 selected observation.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** History contains two decisions for one experience. Only the current
+History contains two decisions for one experience. Only the current
 pointer selects active effects.
 
-**Tradeoffs.** Scanning and accumulating all rows is straightforward but doubles
+Scanning and accumulating all rows is straightforward but doubles
 influence after corrections.
 
-## Formal specification
+An experience has a current view, a sequence of source versions and times associated
+with its reviews. Storing only the current payload would make it impossible to
+explain what a prior reviewer saw. `World` keeps those projections distinct.
+`newSource` changes the current observation while `sourceHistoryPreserved` accounts
+for the earlier source data.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,19 +3,17 @@
 Bind each known script to the change it represents. An unfamiliar body under a
 known name cannot inherit the old meaning by filename alone.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A packaged script retains its filename but drops a constraint. Its
+A packaged script retains its filename but drops a constraint. Its
 contract must no longer match.
 
-**Tradeoffs.** Ignoring outer whitespace tolerates packaging differences.
+Ignoring outer whitespace tolerates packaging differences.
 Ignoring internal changes could silently weaken the schema.
 
-## Formal specification
+File order says when a script might run. It cannot say which application change the
+script represents. `Statement` distinguishes application work from search-path setup
+and removal of the legacy ledger. `Meaning` and `meaning` relate those cases to the
+embedded bodies. This binding is a place to compare source and model, rather than a
+SQL interpreter.
 
 ```agda
 {-# OPTIONS --safe #-}

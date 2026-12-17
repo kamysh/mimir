@@ -3,19 +3,17 @@
 Check notification settings when reading the configuration. A misspelled
 destination field must not silently send the message somewhere else.
 
-Validate delivery settings and the destination before attempting delivery. A
-notice identifies the problem, who can act and how to proceed. Supervise each
-delivery with its own timeout, cleanup and configured retry allowance. Keep review
-work independent of delivery failure. Protect credentials throughout refresh and
-delivery.
-
-**Example.** A misspelled recipient setting should be caught when the
+A misspelled recipient setting should be caught when the
 configuration is read.
 
-**Tradeoffs.** Ignoring unknown fields eases upgrades but hides a typo that
+Ignoring unknown fields eases upgrades but hides a typo that
 prevents delivery.
 
-## Formal specification
+A serialized OAuth configuration has to survive a change of representation before a
+transport can use it. The `oauth` conversion and `Decode` module locate that
+handoff. Recognizing the provider fields establishes a candidate configuration.
+Follow [notification configuration](NotificationConfig.lagda.md) for the rules about
+which credentials can coexist.
 
 ```agda
 {-# OPTIONS --safe #-}

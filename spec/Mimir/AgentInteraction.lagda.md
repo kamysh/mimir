@@ -10,21 +10,17 @@ text for the ordinary application decoder. Questions, context, explanations
 and proposed remedies are unrestricted text. The contract makes no prediction
 about which conclusion an investigation will reach.
 
-## Design choice
-
-Mimir owns persistence. A judge supplies its assessment, asks for permitted
-evidence or identifies a specific decision that requires a person. Check the
-entire response before acting. Give a precise correction once, then report a
-protocol error if correction fails. A stored handoff from an older version can be
-retried from the evidence.
-
-**Example.** An agent can describe a proposed review without supplying the
+An agent can describe a proposed review without supplying the
 decision needed to submit it.
 
-**Tradeoffs.** Inferring intent from an explanation accepts more replies but can
+Inferring intent from an explanation accepts more replies but can
 authorize a change the agent never specified.
 
-## Formal specification
+The evaluator and the host need a common vocabulary before they can disagree
+usefully about a malformed reply. `Kind` names the alternatives. `Member` witnesses
+that a chosen kind belongs to the advertised collection. Distinguishing the audience
+from the kind of need lets the protocol express legacy dialogue without granting
+every decoded message permission to create a case.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -267,6 +263,14 @@ decodeResponse = Record.readRecord Objects.forbid Objects.rejectKnownRepeated
 -- The generated schema's required names, value types and recipient enums
 -- also constrain the encoder. Codec round-tripping alone would allow an
 -- encoder to use a representation that its declared schema cannot carry.
+```
+
+A producer could emit an object that its own decoder accepts because both share a
+mistaken field name. `Fits` and `Conforms` compare the values with a separate field
+description. This makes agreement with the advertised shape an independent
+requirement.
+
+```agda
 data Fits : List Field → List (Text × V.Value) → Set where
   empty : Fits [] []
   textual : ∀ name value {rest actual} → Fits rest actual →
@@ -340,6 +344,14 @@ missingKindHasDiagnostic : ∀ fields →
   Σ Validation.Fault (λ fault → decode (V.object fields) ≡ inj₁ fault)
 missingKindHasDiagnostic fields absent rewrite absent = _ , refl
 
+```
+
+The record imposes obligations in both directions. Outgoing messages must have the
+specified encoding and survive a round trip. An incoming value in the declared
+language must also be understood. The first property by itself would allow an
+adapter that rejects every message it did not generate.
+
+```agda
 record Adapter : Set where
   field
     outgoing : Response → V.Value
@@ -379,13 +391,19 @@ keeps its original question and context. Reading an old case never treats it
 as a newly admitted reply. A historical question without a need remains
 readable in the case store but cannot be submitted as a new model message.
 
-**Example.** In automatic review, the evaluator can send a finding and a
+In automatic review, the evaluator can send a finding and a
 question. In preparation it returns a single draft through the preparation
 operation. Supplying the automatic instructions to both tasks could invite
 an unintended save. Separate instructions cost an extra distinction at
 prompt construction. Even a reply matching the field schema must pass
 [whole-turn admission](ReviewDecision.lagda.md) for order, tool identity,
 authority, nonblank text and validated changes.
+
+An operator asking for a proposal has given a different instruction from a watcher
+requesting an assessment. `Prompt` carries the purpose alongside the adapter and
+context. `promptUsesCheckedSchema` connects the invitation to the wire contract.
+`promptResponsePreservesMeaning` concerns the conversion of a response. A model’s
+willingness to follow the invitation remains an empirical question.
 
 ```agda
 data Purpose : Set where assess prepareDraft : Purpose

@@ -4,18 +4,16 @@ Locate the boundary between the first action and the action it selected. A
 failure in the second must not be attributed to a first action that already
 succeeded.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** Split a read followed by a write at the reply to the read. The
+Split a read followed by a write at the reply to the read. The
 write receives that very result.
 
-**Tradeoffs.** Splitting by event count is simple but can assign a reply to the
+Splitting by event count is simple but can assign a reply to the
 wrong request.
 
-## Formal specification
+A continuation can depend on the actual response to the first request. Splitting a
+trace after a fixed number of events would be wrong when that request takes an extra
+branch. `Split` names the intermediate result and the evidence on both sides.
+`splitRun` extracts that evidence from execution of the combined script.
 
 ```agda
 {-# OPTIONS --safe #-}

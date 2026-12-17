@@ -3,18 +3,17 @@
 Conflicting publications must use the same lock. Two different locks for a review
 and its correction permit both writers to read the same prior revision.
 
-Keep preparation private. Serialize conflicting changes under the required lock,
-make the entire change visible on commit and release resources on every exit. A
-refusal before publication leaves the old business state available. A lost reply
-requires an authoritative observation whenever commit is possible.
-
-**Example.** A review and its correction must contend for the same lock when
+A review and its correction must contend for the same lock when
 they replace the same decision.
 
-**Tradeoffs.** Separate locks permit more simultaneous work but let both
+Separate locks permit more simultaneous work but let both
 operations rely on an outdated revision.
 
-## Formal specification
+Two sessions can each observe that an identity is unused. A check followed by a
+later insert would leave both believing they had won. `Held` and `Ended` put a
+lifetime on the exclusion claim. `noCompetingProtectedWrite` depends on the
+contract’s exclusivity and on both writers participating in the same protection
+scheme. A writer bypassing that scheme is outside this guarantee.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,11 +3,14 @@
 Distinguish what was requested from what was applied. Fresh identifiers assigned
 during publication must remain available when an identical request is repeated.
 
-**Example.** A candidate called sample receives a stored ID. Retrying the original request still uses sample.
+A candidate called sample receives a stored ID. Retrying the original request still uses sample.
 
-**Tradeoffs.** Comparing only the materialized row would reject an identical retry. Recording the request alongside its applied result costs storage but preserves idempotence.
+Comparing only the materialized row would reject an identical retry. Recording the request alongside its applied result costs storage but preserves idempotence.
 
-## Formal specification
+The cell answers which review currently applies. The history answers which versions
+were recorded. A corrected source can have a nonempty history and no applicable
+assessment. Treating the most recent historical payload as automatically active
+would restore the very conclusion the correction withdrew.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -86,6 +89,14 @@ append identity before requested applied = world
   (Cells.write identity (R.commit (World.cells before identity) (Keys.review requested)) (World.cells before))
   (Histories.write identity (next identity before requested applied ∷ World.histories before identity) (World.histories before))
 
+```
+
+Appending a version has two obligations. The new head must agree with the new cell,
+and earlier entries must remain accessible. Follow the identity comparison in the
+proof to see why changing one experience preserves the agreement for all other
+experiences.
+
+```agda
 appendConsistent : ∀ identity before requested applied → Consistent before → Consistent (append identity before requested applied)
 appendConsistent identity before requested applied consistent queried with queried ≟UUID identity
 ... | yes refl = J.newest refl (proj₁ (consistent identity)) , refl , refl , refl

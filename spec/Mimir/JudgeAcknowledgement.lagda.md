@@ -3,17 +3,16 @@
 Require a valid stored observation and an acknowledgement for the same selected
 revision. A worker reporting success for a different revision provides neither.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** The receipt names a different experience from the selection. It
+The receipt names a different experience from the selection. It
 cannot confirm this item.
 
-**Tradeoffs.** Counting replies alone cannot establish identity.
+Counting replies alone cannot establish identity.
 
-## Formal specification
+If the source is unchanged, an old review might still be present. Looking up only
+the experience identifier will find it. `Evidence` carries the observed snapshot and
+its validity together with the acknowledgement. The projections `sameExperience`,
+`sameSourceRevision` and `newReviewRevision` identify the three comparisons a caller
+can rely on.
 
 ```agda
 {-# OPTIONS --safe #-}

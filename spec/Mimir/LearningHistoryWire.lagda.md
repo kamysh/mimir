@@ -4,18 +4,17 @@ Return both the identity of the review and its recorded contents. Presenting an
 earlier payload under the current header would make a correction impossible to
 audit.
 
-A reader must be able to associate a review with the observation it judged. Use a
-consistent view for a combined history. Keep current lookups distinct from
-requests for every revision. A failed read must remain distinguishable from an
-empty successful result.
-
-**Example.** A decision recorded against revision two retains that revision when
+A decision recorded against revision two retains that revision when
 revision three becomes current.
 
-**Tradeoffs.** Relabeling every result with the current revision saves a lookup
+Relabeling every result with the current revision saves a lookup
 but misstates the historical record.
 
-## Formal specification
+Joining a head to a review on experience UUID alone would attach every past review.
+Matching only the latest review revision would still admit a judgment written before
+the source changed. `joined` therefore compares experience identity, review revision
+and source revision. `readCurrent` can report the head even when there is no
+corresponding current review payload.
 
 ```agda
 {-# OPTIONS --safe #-}

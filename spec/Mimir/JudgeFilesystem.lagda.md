@@ -4,18 +4,17 @@ Treat opening a state file and inspecting the opened object as separate
 interactions. A successful path lookup does not establish that a subsequent read
 will succeed.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** A metadata read fails. The application cannot infer that the file
+A metadata read fails. The application cannot infer that the file
 is absent.
 
-**Tradeoffs.** Separate outcomes cost more branches but preserve the reason for
+Separate outcomes cost more branches but preserve the reason for
 failure.
 
-## Formal specification
+A read of the state file and creation of its replacement require different
+privileges. `Open` names those modes explicitly. In particular, exclusive creation
+prevents reusing an existing temporary object. A generic open operation would leave
+that distinction hidden inside an adapter. `finallyClose` describes the obligation
+that survives both a normal result and an error.
 
 ```agda
 {-# OPTIONS --safe #-}

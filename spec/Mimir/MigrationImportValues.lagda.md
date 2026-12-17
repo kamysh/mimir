@@ -4,19 +4,18 @@ Preserve the correspondence between a historical row and the fields used to
 reconstruct it. Dropping its identity would make two distinct versions
 indistinguishable.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A historic migration has a recorded execution time. Preserve the
+A historic migration has a recorded execution time. Preserve the
 supplied value during conversion.
 
-**Tradeoffs.** Substituting the import time avoids conversion but rewrites when
+Substituting the import time avoids conversion but rewrites when
 the change happened.
 
-## Formal specification
+An older database may carry a description chosen by a different tool. Comparing that
+prose as though it were the script would make harmless wording changes block
+upgrades. `prepare` reconstructs the receipt from the available history.
+`originalChecksumPreserved` and `originalScriptPreserved` identify evidence that
+must survive. `databaseDescriptionDoesNotAffectAdmission` identifies what may safely
+vary.
 
 ```agda
 {-# OPTIONS --safe #-}

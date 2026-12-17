@@ -3,18 +3,16 @@
 Preserve the heading context that gives a passage meaning. Identical instructions
 under different headings can answer different questions.
 
-The source path identifies the document being replaced. Keep each passage
-associated with its section and search data. Prepare the replacement before
-switching readers to it. A failed replacement leaves the prior index usable.
-Search returns possible evidence and confers no authority to change a belief.
-
-**Example.** A line saying “run once” under Installation has different context
+A line saying “run once” under Installation has different context
 from the same line under Recovery.
 
-**Tradeoffs.** Dropping headings makes passages shorter but removes the clue
+Dropping headings makes passages shorter but removes the clue
 that tells readers when to act.
 
-## Formal specification
+Take a document with a level-one heading, a level-three heading and a second
+level-one heading. Simply remembering the last heading would attach the second
+top-level section to a child of the first. `parents` uses heading depth and
+`parentIsShallower` states the condition an ancestor must satisfy.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -151,6 +149,15 @@ module Parse (document : Text) (project : Maybe Text) (supply : ℕ → UUID) wh
     parent (beginHeading s h line) ≡ parentID (parents (Heading.depth h) (stack s))
   headingParentFromStack s h line = refl
 
+```
+
+Chunk identity is assigned when structure changes. Incrementing on every ordinary
+line would give a paragraph different identifiers depending on line wrapping.
+Compare this lemma with `ordinaryLineKeepsIdentity`. The subsequent validity
+argument follows the metadata through flushing, scanning and reversal into the
+emitted chunks.
+
+```agda
   headingAllocatesOnce : ∀ s h line →
     nextAllocation (beginHeading s h line) ≡ suc (nextAllocation s)
   headingAllocatesOnce s h line = refl

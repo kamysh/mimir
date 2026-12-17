@@ -3,18 +3,16 @@
 Preserve the source reference and its selection across the interface. A passage
 with no identifiable source cannot be checked later.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** An input supplies a malformed source object. Return the field that
+An input supplies a malformed source object. Return the field that
 needs correction.
 
-**Tradeoffs.** Coercing an arbitrary value into a source string loses its
+Coercing an arbitrary value into a source string loses its
 attribution.
 
-## Formal specification
+A tool result and an agent's account of that result can contain identical words. The
+wire format must preserve the origin so the two records still have different
+meanings after decoding. `provenanceRoundTrip` checks the spelling in both
+directions for each supported constructor.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -84,6 +82,14 @@ encode s = object
    (toList "provenance" , string (provenanceText (Source.provenance s))) ∷
    (toList "text" , string (Source.text s)) ∷ timestampFields (Source.recordedAt s))
 
+```
+
+Start with a source, encode it, then read the fields back, including the optional
+timestamp. This direction protects data written by Mimir. It does not imply that
+arbitrary external documents have one canonical spelling. `checkedDecode` also
+requires the decoded record to meet the source admission rules.
+
+```agda
 roundTrip : ∀ duplicates s → decode duplicates (encode s) ≡ inj₂ s
 roundTrip rejectKnownRepeated (source reference actor text userFeedback nothing) = refl
 roundTrip rejectKnownRepeated (source reference actor text userFeedback (just timestamp)) = refl

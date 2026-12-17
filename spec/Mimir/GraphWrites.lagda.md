@@ -3,18 +3,15 @@
 Specify which rows each direct change creates or replaces. Updating an existing
 statement cannot silently replace an unrelated relationship.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
+A new support link changes which beliefs depend on its target.
 
-**Example.** A new support link changes which beliefs depend on its target.
-
-**Tradeoffs.** Recording only the edge is cheaper but leaves affected values
+Recording only the edge is cheaper but leaves affected values
 stale.
 
-## Formal specification
+If A contradicts B, a lookup from B should also find A.
+`contradictionBothDirections` puts the cost of symmetry on the writer. Storing one
+direction would save a row but require every reader to search for reversed links.
+Applying the same shortcut to a cause would assert a second causal claim.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -87,6 +84,13 @@ insertEdge from to relation weight w with Numeric.number weight
 ...     | just _ | nothing = missingEndpoint
 ...     | just _ | just _ = applied (addEdges (directEdges from to relation weight) w)
 
+```
+
+Project ownership answers a narrower question than visibility. A global belief can
+appear in a project's search results. `globalNotOwned` explains why deleting that
+project must leave the global belief available to others.
+
+```agda
 tagged : Text → Maybe Text → Bool
 tagged project nothing = false
 tagged project (just actual) = does (project ≟Text actual)

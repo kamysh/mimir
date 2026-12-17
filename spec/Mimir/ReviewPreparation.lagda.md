@@ -3,11 +3,15 @@
 Resolve references and prepare evidence for a fresh review. A request already
 recognized as an exact repeat should not need another embedding provider call.
 
-**Example.** One proposed belief cites another candidate in the same review. Reserve their identities before resolving the reference.
+One proposed belief cites another candidate in the same review. Reserve their identities before resolving the reference.
 
-**Tradeoffs.** Creating nodes one by one would depend on input order. Tentative identities use extra memory and permit validation before anything becomes visible.
+Creating nodes one by one would depend on input order. Tentative identities use extra memory and permit validation before anything becomes visible.
 
-## Formal specification
+A candidate name makes sense inside a review. A stored edge needs an identity that
+will still make sense in a later session. Reserving identities during preparation
+lets the validator inspect the graph that would result before making it visible.
+Allocating independently for each mention could turn a repeated name into two
+beliefs.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -87,6 +91,15 @@ module For (before : Input) (requested : Review) (clock : Candidate → ℤ) whe
   originalEnvironment = Admission.environment current (Input.sourceRevision before) (Input.prior before)
     [] (beliefs (Input.nodes before))
 
+```
+
+Read this record as the evidence needed to hand off a proposal. The reservation
+supplies the bindings. Ownership and uniqueness restrict what can be added, and the
+quotation and target checks follow the references through materialization. The price
+of retaining this evidence is a larger intermediate value. A writer can then use the
+same decisions that were checked.
+
+```agda
   record Prepared : Set where
     constructor prepared
     field

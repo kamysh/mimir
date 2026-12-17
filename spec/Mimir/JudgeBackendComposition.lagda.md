@@ -3,18 +3,16 @@
 Keep the provider reply connected to the request that produced it. A successful
 process exit without a decision cannot supply a finding for the service.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A worker exits successfully with no finding. The caller still lacks
+A worker exits successfully with no finding. The caller still lacks
 a decision to save.
 
-**Tradeoffs.** Using the exit code alone avoids parsing but mistakes process
+Using the exit code alone avoids parsing but mistakes process
 success for completed work.
 
-## Formal specification
+A harness and a direct provider can report the same finding through different
+mechanisms. Duplicating the conversation rules in the two clients would allow
+correction and cancellation to drift apart. `interpret` handles the provider
+representation and `BackendState` records the backend being used.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -113,6 +111,14 @@ module Bound (conversion : Conversion.Contract) (format : Encoding.Formatting)
       Receipt before T.stopTool tt before
     ordinary : ∀ before effect reply → Ordinary effect → Receipt before effect reply before
 
+```
+
+A pure continuation can take a step without an outbound call. An external step must
+account for an issued operation. Follow `traceIssued` and `runnerTrace` to see which
+part of a backend run survives translation. The model starts with the provider
+response supplied to it.
+
+```agda
   data Trace : BackendState → T.State → List (Maybe T.P.Event) → BackendState → T.State → Set where
     empty : ∀ {backend state} → Trace backend state [] backend state
     internal : ∀ {backend before middle after final events} →

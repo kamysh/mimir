@@ -3,17 +3,16 @@
 Decide duplicate field handling before interpreting a record. Choosing the last
 of two contradictory revisions silently discards the sender’s other instruction.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** An object supplies two expected revisions. The decoder needs an
+An object supplies two expected revisions. The decoder needs an
 explicit duplicate policy.
 
-**Tradeoffs.** Choosing a value after conversion to a map can hide the conflict.
+Choosing a value after conversion to a map can hide the conflict.
 
-## Formal specification
+There are two different places to decide what a repeated key means. During loading
+the original sequence is still available. After conversion to a lookup function only
+the surviving value is visible. `lastOccurrenceWins` describes the latter view. A
+caller that needs to reject duplicate input must retain enough information to do so
+earlier.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -94,6 +93,14 @@ module Object (Value : Set) where
   ... | yes _ = name ∷ knownKeys allowed rest
   ... | no _ = knownKeys allowed rest
 
+```
+
+A key can be unique and still be unrecognized, or recognized and repeated.
+`checkUnknowns` and `checkDuplicates` therefore apply separate policies.
+`unknownNeverCreatesKnownField` gives a narrower assurance about the effect of
+accepting an extra field.
+
+```agda
   UnknownsAllowed : UnknownPolicy → List Text → Fields → Set
   UnknownsAllowed ignore allowed fields = ⊤
   UnknownsAllowed forbid allowed fields = All (λ entry → Names.Present (proj₁ entry) allowed) fields

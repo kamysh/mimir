@@ -15,6 +15,13 @@ A draft requested by a person still requires their approval. Replaying old
 dialogue would risk repeating the same request. Start from the current
 evidence and genuine saved answers for that revision.
 
+A protocol mistake has an owner. If the evaluator says “ask the host to save this”,
+the missing input is the finding itself. The operator has no fact to supply.
+Starting a fresh evaluation on every such instruction would also give the evaluator
+an unlimited series of first attempts. `Attempt` therefore counts the opportunity to
+correct across error kinds. `bounded` starts from any stage, including one already
+paused.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.HandoffRecovery where
@@ -86,6 +93,15 @@ automatic (editWithoutDialogue text) with text ≟Text firstCode
 ...   | yes _ = true
 ...   | no _ = false
 
+```
+
+Two predicates are needed for old records. An item can be ineligible for a human
+answer without being safe to release automatically. Consider a service failure.
+Asking a person for a review would be pointless, but retrying without restoring
+service could fail indefinitely. Read the cases of `automatic` and `answerable`
+separately before following the release path.
+
+```agda
 answerable : Reason → Bool
 answerable (question false) = true
 answerable _ = false

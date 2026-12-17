@@ -4,18 +4,17 @@ A detailed operation may need several external replies. For example, a read plus
 a validation can implement a lookup. Its result must reach the original
 continuation.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** A single request to load settings can expand into opening a file
+A single request to load settings can expand into opening a file
 and reading it.
 
-**Tradeoffs.** Keeping only the outer request makes traces shorter but hides
+Keeping only the outer request makes traces shorter but hides
 what the reader actually did.
 
-## Formal specification
+A logical request may require several smaller requests. For example, a read may
+involve opening a handle and fetching its contents. `expand` supplies the detailed
+program. `Translation` relates the two traces without requiring equal event counts.
+`translateRun` and `reflectRun` address opposite directions so an implementation
+cannot justify extra abstract outcomes merely by introducing more steps.
 
 ```agda
 {-# OPTIONS --safe #-}

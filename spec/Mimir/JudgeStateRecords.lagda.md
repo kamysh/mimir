@@ -3,17 +3,16 @@
 Preserve which observations were selected separately from which were confirmed. A
 status view must not infer completion from the length of the selection.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** One source is confirmed and a second remains pending. Record both
+One source is confirmed and a second remains pending. Record both
 facts.
 
-**Tradeoffs.** Keeping only a batch total cannot identify the work that remains.
+Keeping only a batch total cannot identify the work that remains.
 
-## Formal specification
+An operator looking at an old failure needs the attempt that actually ran. A live
+status alone could show the next worker’s timestamps. Inside `Over`, compare the
+deferred work record, `FailureDiagnostic` and the event-bearing `Trace`. They answer
+respectively what must wait, what went wrong and how the attempt unfolded. None
+substitutes for a review acknowledgement.
 
 ```agda
 {-# OPTIONS --safe #-}

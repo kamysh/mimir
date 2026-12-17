@@ -3,17 +3,15 @@
 Require distinct identities for the pieces of evidence. Two excerpts with the
 same name would leave a later citation ambiguous.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** Two sources use the same local reference. A citation cannot
+Two sources use the same local reference. A citation cannot
 distinguish them.
 
-**Tradeoffs.** Keeping the last declaration silently changes earlier references.
+Keeping the last declaration silently changes earlier references.
 
-## Formal specification
+A source reference is the handle by which a later reviewer finds a passage. Two
+reports with the same words may have different origins. Giving them distinct
+references preserves that distinction. Reusing a reference for different reports
+would force a lookup to pick whichever report happened to come first.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -120,6 +118,14 @@ validSourcesNeverRejected : ∀ sources → SourcesValid sources →
   reported (validateSources sources) ≡ []
 validSourcesNeverRejected sources proof = noFalseRejection (validateSources sources) proof
 
+```
+
+Validation retains the original records alongside evidence that each is valid and
+the references are unique. A reader can therefore go back to the submitted content.
+A table built by overwriting repeated keys would erase the very ambiguity the
+validator needs to detect.
+
+```agda
 record AcceptedSources : Set where
   constructor acceptedSources
   field

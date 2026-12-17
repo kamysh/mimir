@@ -3,18 +3,17 @@
 Preserve the parsing stage of a failure. A malformed input from the provider and
 a failure to encode a local report call for different corrections.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** The provider returns an incomplete object. Identify the reply
+The provider returns an incomplete object. Identify the reply
 decoder as the failing stage.
 
-**Tradeoffs.** A generic error is shorter but could send the operator to edit
+A generic error is shorter but could send the operator to edit
 valid local files.
 
-## Formal specification
+When a parser rejects a record, an operator needs the stage that supplied the bytes.
+Both a rejected parse and a library panic produce a revision error with a structured
+source failure. Follow `convert` into `read` and `text` to find the precise library
+boundary. A successful conversion supplies a structured value. The record decoder
+still decides whether that value describes a usable judge record.
 
 ```agda
 {-# OPTIONS --safe #-}

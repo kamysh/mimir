@@ -3,18 +3,16 @@
 Wait for a line boundary or the specified end of input. A short read is common
 and cannot by itself close a request.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A final line ends at EOF with no newline. Keep its accumulated
+A final line ends at EOF with no newline. Keep its accumulated
 bytes for the reader.
 
-**Tradeoffs.** Requiring a delimiter everywhere would discard the last complete
+Requiring a delimiter everywhere would discard the last complete
 value in a file.
 
-## Formal specification
+The first newline determines where the next request begins. A split at any later
+newline could combine two valid calls. `Boundary` distinguishes a delimiter from the
+final unterminated input. `Line` carries the evidence needed to recover how the
+remainder was obtained.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -117,6 +115,13 @@ decode library input with scan input
   where result = line (first ∷ prefix) rest (exactSplit meaning) (boundaryOfNonempty meaning)
           (λ same ordinary → noLFMeansEOF meaning ordinary)
 
+```
+
+Reassembling the bytes rules out loss but would also hold for many incorrect splits.
+`splitUnique` addresses that second problem by fixing the admissible boundary. Test
+the reasoning on an empty line followed immediately by a nonempty one.
+
+```agda
 scanConservesBytes : ∀ input → input ≡ Scanned.bytes (scan input) ++ Scanned.remainder (scan input)
 scanConservesBytes input = exactSplit (Scanned.meaning (scan input))
 

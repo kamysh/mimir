@@ -3,17 +3,15 @@
 Check the quoted passage against the specified source. A matching phrase in a
 different observation cannot support the claim about this incident.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** A quotation matches the text of a different speaker. Check the
+A quotation matches the text of a different speaker. Check the
 selected source and actor together.
 
-**Tradeoffs.** Text matching alone cannot establish who made a statement.
+Text matching alone cannot establish who made a statement.
 
-## Formal specification
+Two sources and two coverage rows can still leave one source unexamined if both rows
+describe the first. `CoverageIntegrity` combines the count with valid references and
+distinctness. Allowing an explicit unresolved status preserves the difference
+between an examined source that needs work and one silently omitted.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -178,6 +176,14 @@ validateCoverageIntegrity sources coverage = combine
     (check (fault [] duplicate "coverage references must be distinct")
       (distinct? (map Coverage.reference coverage))))
 
+```
+
+With no sources there can be no source coverage or extracted items. Once sources
+exist, legacy contributions would bypass the evidence checks, so that branch
+excludes them. Fresh identities and per-item checks then connect each extraction to
+coverage, quotations and assessments.
+
+```agda
 ReviewIntegrity : List Source → List UUID → Review → Set
 ReviewIntegrity [] existing r = Review.coverage r ≡ [] × Review.extracted r ≡ []
 ReviewIntegrity sources@(_ ∷ _) existing r = Review.legacyContributions r ≡ false ×

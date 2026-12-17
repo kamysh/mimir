@@ -3,18 +3,16 @@
 Preserve who introduced each item. A later observation cannot claim an existing
 identifier merely because it quotes the same words.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** An observation cites an item from another source. A reference does
+An observation cites an item from another source. A reference does
 not transfer ownership.
 
-**Tradeoffs.** Treating every mention as ownership would let later records
+Treating every mention as ownership would let later records
 rewrite earlier attribution.
 
-## Formal specification
+An item belongs to an experience across revisions. A repeat by the same owner should
+be harmless while a request by another experience must fail. `reserve` makes those
+two paths distinguishable. `existingOwnershipImmutable` addresses conflicting
+reassignment and `sameOwnerIsIdempotent` handles repetition.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -89,6 +87,13 @@ sameOwnerIsIdempotent registry identity owner original rewrite original with own
 ... | no impossible = Data.Empty.⊥-elim (impossible refl)
 
 -- Explicit experience deletion cascades its ownership rows. Corrections do not.
+```
+
+Releasing a reservation by item name alone could delete someone else’s claim. These
+deletion laws quantify separately over items of the departing experience and items
+of any different owner.
+
+```agda
 deleteExperience : UUID → Registry → Registry
 deleteExperience experience registry identity with registry identity
 ... | nothing = nothing

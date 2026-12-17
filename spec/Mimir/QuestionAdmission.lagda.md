@@ -16,6 +16,16 @@ the declared responsibility. It cannot prove the truth or relevance of a
 natural language premise. Only the human can supply the actual answer.
 Historical dialogue is read separately and never grants fresh authority.
 
+A question mark alone admits “Will you run this tool?” and even meaningless
+punctuation. `openings` makes acceptable beginnings depend on the declared kind of
+need. `direct` checks the end of the trimmed text before comparing the beginning.
+The extra restriction can turn away a perfectly reasonable paraphrase. It makes the
+accepted shape predictable.
+
+`noContext` rules out acceptance without an explanation. `requiresDirectQuestion`
+establishes a necessary syntactic condition. Neither proves that the answer really
+requires a human or that the explanation is true.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.QuestionAdmission where

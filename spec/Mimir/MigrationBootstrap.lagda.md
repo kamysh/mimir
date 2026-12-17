@@ -3,18 +3,16 @@
 Establish a usable schema before admitting ordinary operations. An empty database
 and a database whose history cannot be read require different responses.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
+An empty database first needs somewhere to record applied changes.
 
-**Example.** An empty database first needs somewhere to record applied changes.
-
-**Tradeoffs.** Using application tables immediately saves setup but leaves no
+Using application tables immediately saves setup but leaves no
 reliable starting point after interruption.
 
-## Formal specification
+The migration machinery needs tables of its own before it can check the application
+history. Demanding a current ledger immediately would reject a valid older
+installation. Blindly creating tables would risk overwriting evidence of its earlier
+shape. `SelfMigration` describes the smaller bootstrap sequence needed to resolve
+this dependency.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -153,6 +151,15 @@ module Bootstrap (Problem Schema SearchPath : Set) where
       (inj₁ problem) → done (inj₁ problem)
       (inj₂ before) → upgradeThenRestore before schema path
 
+```
+
+The search path is session state. Running application work while the bootstrap path
+is still installed can direct a later statement to the wrong schema.
+`pathReadFailureCannotChangeSchema` protects the start of the sequence.
+`failedRestoreCannotBackfill` protects its other end. The path returned by the
+database remains an external observation.
+
+```agda
   capturePath : Schema → Script (Result ⊤)
   capturePath schema = ask searchPath λ where
     (inj₁ problem) → done (inj₁ problem)

@@ -16,18 +16,10 @@ absence the operator gets an immediate email with the cause and a choice
 they can act on. A request for an actual human decision goes directly to
 the operator. A hold belongs to its exact source revision.
 
-## Design choice
-
-Mimir owns persistence. A judge supplies its assessment, asks for permitted
-evidence or identifies a specific decision that requires a person. Check the
-entire response before acting. Give a precise correction once, then report a
-protocol error if correction fails. A stored handoff from an older version can be
-retried from the evidence.
-
-**Example.** When queued revision two has been superseded by three, the old
+When queued revision two has been superseded by three, the old
 assessment cannot approve three.
 
-**Tradeoffs.** Using the newest source automatically saves a turn but applies
+Using the newest source automatically saves a turn but applies
 reasoning to unseen material.
 
 ## The difference between ending work and accepting a result
@@ -44,7 +36,11 @@ of an observation may survive a confirmed review. A host request never does.
 Keeping every message would preserve more detail but would create false
 obligations. The choice type therefore has no recipient selector for answers.
 
-## Formal specification
+There are three independent questions after a failure. Which revision still needs
+work? Who has the next decision? Is there anything useful to send by mail? A single
+failed flag would make the same incident authorize a retry, an interruption and a
+reminder. The policy keeps those decisions distinct. Start with the evidence that
+selects a remedy, then follow the receipts that discharge it.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -237,7 +233,7 @@ question, context and previous answers together when saving. Refuse an
 empty answer. Only a successful save releases the corresponding question
 and cancels its reminders. Closing a dialog or starting a save has no effect.
 
-**Example.** A person begins answering “Was this planned?” while another
+A person begins answering “Was this planned?” while another
 operator replaces the question. It is later asked again with the same
 wording. The first window still addresses the withdrawn question. Comparing
 only the text would accept an obsolete answer. Checking the question
@@ -325,6 +321,23 @@ module AfterAnswer (Selection Answer : Set) where
 
   -- Decode an answer record with no open dialogue. A released request
   -- retains history but no question ID. A completed source always wins.
+```
+
+Work through a restart with an unanswered question, then with a saved answer. The
+same unreviewed source first needs a person and later needs a draft. Marking it
+eligible as soon as an answer exists would let the watcher take the decision back
+from the operator. `restore` gives the source status priority over the old reason.
+`scan`, `mail` and `visible` then project different consequences from one phase.
+
+| Observation on restart | Phase | Queue and communication |
+| --- | --- | --- |
+| Superseded source | discard | Forget the case and withdraw mail |
+| Complete with a human question | followup | Hold for an answer without redoing the review |
+| Unreviewed with a saved answer | draft | Keep visible and held, with quiet mail |
+| Unreviewed with an old handoff | release | Withdraw the obsolete request before running |
+| Unreviewed with incomplete evidence | inspectOnly | Retain for inspection without reminders |
+
+```agda
   restore : Maybe Selection → Answer → Bool → Stage
   restore nothing _ true = finished
   restore nothing _ false = unheld
@@ -626,6 +639,15 @@ data Ordinary : Choice → Set where
 questionNeedsItsOwnIdentity : ∀ question context → Ordinary (answerQuestion question context) → ⊥
 questionNeedsItsOwnIdentity _ _ ()
 
+```
+
+A decision to open a case can race with a completed review. `Publication` is indexed
+by the case under consideration, so each constructor records what justifies its
+disposition. A rescue needs an acknowledgement for the selected pin. A superseding
+observation changes which revision deserves attention. Neither event is evidence
+that a person supplied an answer.
+
+```agda
 data Publication (problem : Case) : Set where
   openedQuestion : UUID → ∀ question context row →
     Case.choice problem ≡ answerQuestion question context →
@@ -695,6 +717,15 @@ restoredHandlerReleasesPendingCase : ∀ chosen detail row valid identity pendin
     (remedyApplied (handlerRestored {row = row} valid identity pending repaired)) ∷ rest) ≡ exclusions rest
 restoredHandlerReleasesPendingCase chosen detail row valid identity pending repaired rest = refl
 
+```
+
+A fresh turn belongs behind the work already waiting. Sending it to the front makes
+repeated failures expensive for every other observation. `BeforeTurn` records the
+prefix ahead of the selected entry. `freshBehindWaiting` and `appendPreservesTurn`
+explain why adding later arrivals need not cost this entry its place. This ordering
+result assumes the queue is actually serviced.
+
+```agda
 requeue : List Entry → Entry → List Entry
 requeue waiting item = waiting ++ item ∷ []
 
@@ -904,6 +935,20 @@ Repeating an unconfirmed submission could publish twice.
   data Effect : Set where
     refuse runAutomatic recordAnswer provisional prepareAnswered verifyService publish : Effect
 
+```
+
+The same keystroke can mean different things depending on the case. Preparing a
+draft after an answer uses `prepareAnswered`. Preparing after a backend failure
+first requires `verifyService`. The final refusal case covers every unlisted
+combination. `dispatch` adds the current-selection check outside that table so even
+a request normally permitted in this phase can be stale.
+
+An admitted `publish` is permission to attempt the checked operation. A successful
+receipt drives `advance`. Treating those two moments as one would lose the draft
+after a failed save. Compare `failedPreparationKeepsOwner` with
+`answerAgreesWithRestart` to check that live handling and reopening agree.
+
+```agda
   admit : Phase → Request → Effect
   admit automatic background = runAutomatic
   admit question answer = recordAnswer

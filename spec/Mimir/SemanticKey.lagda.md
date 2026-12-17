@@ -3,17 +3,16 @@
 Compare values by the distinctions preserved by their validated meaning. A change
 in the targeted lesson matters even when all the feedback text is identical.
 
-Compare the fields that determine meaning after the declared normalization.
-Preserve distinctions that change ownership, evidence or effects. Do not base
-replay on how a caller happened to print an object.
-
-**Example.** Two decisions with identical wording and different target lessons
+Two decisions with identical wording and different target lessons
 have different meanings.
 
-**Tradeoffs.** Comparing only the visible sentence saves space but merges
+Comparing only the visible sentence saves space but merges
 distinct targets.
 
-## Formal specification
+Concatenating fields would let the pair “ab”, “c” collide with “a”, “bc”. `Key` uses
+constructors for distinct kinds and a nested field list for structure. `equal`
+descends through corresponding constructors while `listEqual` compares sequences.
+The caller remains responsible for including all fields that affect meaning.
 
 ```agda
 {-# OPTIONS --safe #-}

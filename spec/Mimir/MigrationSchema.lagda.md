@@ -3,19 +3,16 @@
 Describe the records that an upgrade must make available. A successful query
 against one table does not establish that all required relations exist.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A new review needs durable links from the review to its source
+A new review needs durable links from the review to its source
 revision.
 
-**Tradeoffs.** Checking a table name is fast but says nothing about the required
+Checking a table name is fast but says nothing about the required
 relationship.
 
-## Formal specification
+A migration can modify both the structure of a table and the ownership of existing
+data. A list of column names would miss defaults, deletion behavior and data repair.
+The opening declarations describe the schema vocabulary. Read the later `body` cases
+as a mapping from migration identity to the changes under review.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -223,6 +220,14 @@ body repairCases =
 
 -- PostgreSQL supplies the decoded historical rows and execution order. The
 -- application's data rule is insert-missing-only, linked to its general laws.
+```
+
+Backfilling a missing owner is different from deciding that an existing owner was
+wrong. `ownerDataPreservesExisting` and `existingPriorUntouched` give a caller a
+reason to trust an existing association across the backfill. They do not establish
+that a live SQL server executed those statements.
+
+```agda
 data OwnerDataEffect : DDL → List Historical.Row → Owners.Registry → Owners.Registry → Set where
   importedHistory : ∀ sources rows before → OwnerDataEffect (backfillHistoricalItemOwners sources)
     rows before (Historical.backfill rows before)

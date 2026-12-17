@@ -3,18 +3,15 @@
 Supervise the request through the last required reply. A successfully written
 line says nothing about whether the service accepted it.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** The child closes its output before replying to a write. The client
+The child closes its output before replying to a write. The client
 has no receipt.
 
-**Tradeoffs.** Retrying immediately might duplicate the write. Returning
+Retrying immediately might duplicate the write. Returning
 uncertainty allows readback.
 
-## Formal specification
+A high-level send expands into serialization followed by byte delivery. That
+distinction matters when encoding fails because a reader must never wait for a reply
+to a message that could not be formed. `Mapping` ties the two protocols together.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -135,6 +132,14 @@ module With (diagnostics : Diagnostics) where
       sent : Send.E.Runs (Send.Send.start body) sendingEvents (Send.delivered receipt)
       translated : SendLower.Handled sendingEvents events
 
+```
+
+Checking the final Boolean would miss a send that wrote a prefix or omitted the
+flush. The receipt is the starting point for the exact-byte and flush results.
+`serializationFailureStops` covers the earlier branch in which there are no bytes to
+deliver.
+
+```agda
   outgoingReceipt : ∀ body events → E.Runs (sendBody body) events (inj₂ tt) → Outgoing body events
   outgoingReceipt body events execution with Mapping.backward sendReply
     (SendLower.lower (Send.Send.start body)) execution

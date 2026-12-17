@@ -3,18 +3,16 @@
 Check the response envelope before reading its contents. A missing result and an
 explicit empty result carry different information.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A tool result contains text that cannot be decoded as the expected
+A tool result contains text that cannot be decoded as the expected
 JSON.
 
-**Tradeoffs.** Treating any text as success would hide the distinction between a
+Treating any text as success would hide the distinction between a
 refusal and a usable value.
 
-## Formal specification
+The outer response can be valid JSON while the tool result inside it is an error.
+`identifier` and `receive` address the exchange. The later content readers address
+the payload. Keeping the two decoders separate lets a caller distinguish a reply to
+the wrong call from a refusal by the right tool.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -107,6 +105,14 @@ readItem raw with isText "text" (get "type" raw)
 ... | false = invalidEnvelope (fault [] malformedInput "invalid MCP tool content")
 ... | true = readText (get "text" raw)
 
+```
+
+Several text items can inhabit the same result. Selecting an arbitrary string might
+hide an error marker. Compare the item traversal with `markedError` before following
+a line through the decoder. A parsed line alone gives no evidence of application
+success.
+
+```agda
 readContent : V.Value → ToolResult
 readContent (V.array (item ∷ [])) = readItem item
 readContent (V.array _) = invalidEnvelope (fault [] malformedInput "invalid MCP tool content")

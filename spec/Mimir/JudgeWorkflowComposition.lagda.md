@@ -4,18 +4,17 @@ Tie every recorded outcome to an execution from the selected source. A report
 assembled from a different worker’s successful attempt cannot satisfy this
 requirement.
 
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** A receipt for review B cannot justify marking selected review A
+A receipt for review B cannot justify marking selected review A
 complete.
 
-**Tradeoffs.** Counting receipts is cheap but misses a duplicated receipt paired
+Counting receipts is cheap but misses a duplicated receipt paired
 with a missing one.
 
-## Formal specification
+A test double could return a plausible batch report without ever running a
+selection. `Receipt` distinguishes the external services from the selection,
+revision and finalization evidence. `Runs` connects the replies to the continuation
+that consumed them. The resulting `workflowTrace` explains an admitted execution
+under these service assumptions. It does not certify a real database connection.
 
 ```agda
 {-# OPTIONS --safe #-}

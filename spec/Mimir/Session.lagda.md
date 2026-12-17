@@ -1,14 +1,9 @@
 # How does a project choice stay with its session?
 
-A session can name its project once and reuse that selection for later
-suggestions. Prompt and tool activity can supply relevant context. Before
-stopping, surface working notes that still need consolidation. A repeated stop
-must allow exit. Missing optional context must not trap the session.
-
-**Example.** A project chosen at session start remains available to a later
+A project chosen at session start remains available to a later
 prompt in that session.
 
-**Tradeoffs.** One global project is convenient but can mix suggestions across
+One global project is convenient but can mix suggestions across
 simultaneous sessions.
 
 ## Choosing a project once
@@ -21,7 +16,11 @@ leave the search unscoped. This favors recall and may include other projects.
 See [hook behavior](HookProtocol.lagda.md) for file access and exit decisions.
 The stop check uses a separate explicit or directory-based choice.
 
-## Formal specification
+A session can change project without ending. Appending another association would let
+the answer depend on which duplicate a lookup happened to encounter. `removeSession`
+and `setSessionProject` reconstruct a single current choice. `exactlyOne` rules out
+duplicates, `latestChoice` establishes which association wins and `independent`
+protects a different session.
 
 ```agda
 {-# OPTIONS --safe #-}

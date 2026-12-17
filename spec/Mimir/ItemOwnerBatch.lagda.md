@@ -3,18 +3,16 @@
 Check the whole set of item reservations. One collision makes the proposed
 ownership assignment ambiguous even when all earlier items were free.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** Two different items claim one identifier. Check the whole
+Two different items claim one identifier. Check the whole
 submission before saving either.
 
-**Tradeoffs.** Independent inserts could leave a partial record after a
+Independent inserts could leave a partial record after a
 conflict.
 
-## Formal specification
+Two valid reservations checked against an empty initial store might compete for the
+same item. `Batch` carries the intermediate store so each successive decision sees
+earlier reservations. `allOwned` checks the promised postcondition for the batch.
+`unmentionedUnchanged` protects the rest of the map.
 
 ```agda
 {-# OPTIONS --safe #-}

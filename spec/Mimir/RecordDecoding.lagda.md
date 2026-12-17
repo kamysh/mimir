@@ -4,18 +4,18 @@ Decode the required records and optional values separately. A missing optional
 field can take its defined default. A malformed provided value requires a
 correction.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** A nested assessment lacks its target. Point to that entry in the
+A nested assessment lacks its target. Point to that entry in the
 request.
 
-**Tradeoffs.** A record-wide rejection is easier to produce but gives no
+A record-wide rejection is easier to produce but gives no
 location to correct.
 
-## Formal specification
+With a heterogeneous record the first error often explains why every subsequent
+projection is impossible. `readRecord` and `inspect` let that failure propagate. In
+an array, `readElementsFrom` additionally tracks which element failed.
+`failureIsPreserved` protects the reason across composition, while
+`validDecodedAccepted` addresses the independent risk of refusing an already valid
+decoded value.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -4,17 +4,16 @@ Validate a complete configuration after parsing. A readable file can still
 contain a port outside its field range. Accepting syntax alone delays the error
 until connection.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
+A database port must fit the supported numeric range.
 
-**Example.** A database port must fit the supported numeric range.
-
-**Tradeoffs.** Accepting any numeric string moves the error into connection
+Accepting any numeric string moves the error into connection
 setup.
 
-## Formal specification
+A table in the parsed document can be syntactically valid yet describe a port or
+batch size the service cannot use. The schema gives the surrounding fields names
+before `Decode` checks the values. Follow `batchSelection` to distinguish a choice
+of batching policy from merely parsing an integer. The maximum supplied to the
+decoder determines its representable domain.
 
 ```agda
 {-# OPTIONS --safe #-}

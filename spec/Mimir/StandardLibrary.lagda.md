@@ -4,18 +4,17 @@ State the obligations of external operations explicitly. A formatter must
 preserve the identity it renders. Treating every possible formatter as correct
 would make an invalid round trip invisible.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** Two different identifiers must remain distinguishable after
+Two different identifiers must remain distinguishable after
 formatting.
 
-**Tradeoffs.** Trusting the formatter keeps the model small but requires a
+Trusting the formatter keeps the model small but requires a
 separate check of the library.
 
-## Formal specification
+At this boundary the application asks a library to parse, encode or format data. A
+syntax error and a schema error call for different repairs. A panic is a third
+outcome that should not be reported as a user typo. `JSONResult` and `ReadResult`
+expose these distinctions. The fields of `Contract` are assumptions about the
+library interface. Checking this module cannot certify an external parser.
 
 ```agda
 {-# OPTIONS --safe #-}

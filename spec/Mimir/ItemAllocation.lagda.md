@@ -4,18 +4,16 @@ Allocate durable identities while preparing the accepted change. A temporary
 position in the incoming list cannot identify an item after the author reorders
 it.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** A report supplies two local item keys. The database assigns a
+A report supplies two local item keys. The database assigns a
 persistent identity to each.
 
-**Tradeoffs.** Using the keys globally makes unrelated observations compete for
+Using the keys globally makes unrelated observations compete for
 names.
 
-## Formal specification
+A local item key can recur when the caller corrects an experience. Allocating a new
+UUID each time would break previous references. Treating the key as globally unique
+would make unrelated experiences collide. `writeKey` and the lookup lemmas show why
+the experience is part of the association.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -135,6 +133,14 @@ data References (keys : Keys) (experience : UUID) : List Text → List UUID → 
     References keys experience names identities →
     References keys experience (name ∷ names) (identity ∷ identities)
 
+```
+
+Resolution must keep the number of references while replacing local names. A
+matching length alone would still allow an identifier collision.
+`allocationCollisionRefused` addresses that case, and the rollback results explain
+why a failed attempt can retain neither half of a new key and owner pair.
+
+```agda
 resolveReferences : ∀ keys experience names → Fault ⊎ Σ (List UUID) (References keys experience names)
 resolveReferences keys experience [] = inj₂ ([] , none)
 resolveReferences keys experience (name ∷ names) with keys experience name in found

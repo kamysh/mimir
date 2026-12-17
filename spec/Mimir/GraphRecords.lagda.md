@@ -4,19 +4,16 @@ A count and a page may come from separate committed reads. An intervening
 deletion can make a short page valid. Treating both as one snapshot would promise
 more consistency than the reader obtains.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
-
-**Example.** An insertion between a count and its page can make the reported
+An insertion between a count and its page can make the reported
 total inconsistent.
 
-**Tradeoffs.** One coherent read costs coordination but gives the page a
+One coherent read costs coordination but gives the page a
 meaningful total.
 
-## Formal specification
+Creating a belief from a probability and a confidence requires an evidence
+representation that later updates can consume. `newBeliefHasValidEvidence` lets a
+caller rely on that representation after successful admission. It gives no assurance
+that the belief itself is true.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -73,6 +70,15 @@ pageBefore a b with G.BeliefValues.created a Integer.≟ G.BeliefValues.created 
 ... | yes _ = true
 ... | no _ = does (G.BeliefValues.created a Integer.≤? G.BeliefValues.created b)
 
+```
+
+A limit of zero could produce the same empty page indefinitely. The positive lower
+bound removes that case. The upper bound on the offset serves a different purpose.
+Agda can represent a position beyond the signed integer range the database accepts.
+The total is supplied separately so a caller can retain the count it actually
+observed.
+
+```agda
 pageAdmitted : ℕ → ℕ → Bool
 pageAdmitted limit offset = does (1 ≤? limit) ∧ does (offset ≤? Bounds.i64Maximum)
 

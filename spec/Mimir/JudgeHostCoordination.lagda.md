@@ -4,18 +4,16 @@ The server incarnation distinguishes a new owner from the old one at the same
 address. After a restart, a delayed command addressed to the former owner must be
 refused.
 
-One owner admits work for a given observation revision. Every worker has a bounded
-slot and an identity that changes on reuse. An owner must handle corrections and
-shutdown while workers are busy. Retire the old authority before a replacement can
-act. Settle any write already sent.
-
-**Example.** A delayed command addressed to the previous server cannot rely on a
+A delayed command addressed to the previous server cannot rely on a
 reused socket address.
 
-**Tradeoffs.** Checking the address alone saves a field but confuses two
+Checking the address alone saves a field but confuses two
 successive owners.
 
-## Formal specification
+A second terminal may point at another project on the same machine. Starting a
+private watcher for it would make a second queue owner. Forwarding blindly could
+repair the wrong project. `Endpoint` represents the machine owner separately from
+its scope, and `route` needs a comparison for an existing owner.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -61,6 +59,16 @@ data LifecycleEvent : Set where
 -- includes its state directory, database identity and project. Requests carry
 -- scope evidence without including database credentials.
 module For (Scope : Set) (equal : (x y : Scope) → Dec (x ≡ y)) where
+```
+
+Follow a repair request through the lifetime of a watcher. While the endpoint is
+vacant, only a watch command can start a server. A live owner forwards work in the
+matching scope and refuses other scopes. Once draining begins, the old owner refuses
+all new work but still prevents a second watcher from starting. Treating that
+interval as a vacancy would let two owners act during shutdown. `Accepted` ties the
+work to the live generation so an old message cannot cross a restart.
+
+```agda
   data Endpoint : Set where
     vacant : ℕ → Endpoint
     live draining : ℕ → Scope → Endpoint
@@ -210,6 +218,15 @@ module For (Scope : Set) (equal : (x y : Scope) → Dec (x ≡ y)) where
       forwardingRequiresOwnership (issue ownership inScope step) =
         ownership , inScope , submissionRequiresCurrent step
 
+```
+
+A stopped listener is a poor witness for a clean shutdown. One worker may still be
+publishing and a reply may still be in transit. `DrainReceipt` requires both an
+inactive pool belonging to this owner and settlement of replies. These facts are
+parameters supplied by the service. Even with both, the replacement host uses
+`settle` to learn the outcome of a database write.
+
+```agda
     record DrainReceipt (OwnsPool : ℕ → State → Set)
         (RepliesSettled : ℕ → Set) (owner : ℕ) : Set where
       field

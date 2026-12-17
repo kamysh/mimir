@@ -3,18 +3,17 @@
 Stop accepting new requests after input closure and drain accepted work. Dropping
 a pending response would leave the caller uncertain about an earlier write.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** Input closes after two requests while the first is running. Drain
+Input closes after two requests while the first is running. Drain
 the accepted work while replies remain possible.
 
-**Tradeoffs.** Stopping immediately on input closure can abandon the second
+Stopping immediately on input closure can abandon the second
 caller.
 
-## Formal specification
+Input and output can close independently. A client may finish sending requests while
+still reading responses. If the server cancelled on input closure, accepted work
+could vanish. If it ignored loss of the reply channel, owned work might continue
+indefinitely with no reader. `InputState` and `Destination` keep those decisions
+independent.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -83,6 +82,14 @@ acceptedQueuePreservesTail : ∀ inputState pending {input} value →
       inputState pending (Exchange.exchange (Input.request value))
 acceptedQueuePreservesTail inputState pending {input} value = refl
 
+```
+
+Assume a request is executing, two more lines arrive and the input then closes. The
+first completion must still account for the queue. `finish` skips exhausted or blank
+inputs, transfers the tail to a new execution and exits on a closed empty queue. The
+decrease in the pending list explains why skipping blanks makes progress.
+
+```agda
 finish : InputState → List HeldInput → Exchange.Outcome → State
 finish accepting [] Exchange.nextLine = reading
 finish closed [] Exchange.nextLine = exited eof
@@ -103,6 +110,21 @@ data Event : Set where
   -- No unsuccessful cleanup reply can release the stopping state.
   released : Exchange.Script Exchange.Outcome → ⊤ → Event
 
+```
+
+A cancellation is addressed to one active request. Entering a stopping state retains
+its script so the service has to account for the right cleanup. Exiting immediately
+would hide an outstanding child or database scope from the next request.
+
+| While executing | Decision | After cleanup if required |
+| --- | --- | --- |
+| Input ends | Keep working with closed input | Drain accepted lines |
+| Different ID cancelled | Keep the current exchange | No cleanup requested |
+| Active ID cancelled | Stop with resume destination | Continue with the queue |
+| Reply channel lost | Stop with termination destination | Exit with reply closure |
+| Read fails | Stop with the read error | Exit with that error |
+
+```agda
 data Step : State → Event → State → Set where
   received : ∀ input wholeLine → Step reading (read input wholeLine)
     (readOutcome accepting (Input.Parser.read input))
@@ -150,6 +172,14 @@ queuedRequestsPreserved : ∀ identity pending script input wholeLine after →
   after ≡ executing identity accepting (pending ++ ((input , wholeLine) ∷ [])) script
 queuedRequestsPreserved identity pending script input wholeLine after (held _ _ _ _ _) = refl
 
+```
+
+This theorem restricts the next event out of a stopping state. It cannot promise
+that such an event arrives or that an external process was actually killed. Those
+are obligations of the component providing the release receipt.
+`exitHasNoLaterEffect` then extends terminality to whole traces.
+
+```agda
 cleanupCannotBeSkipped : ∀ destination identity inputState pending script event after →
   Step (stopping destination identity inputState pending script) event after → event ≡ released script tt
 cleanupCannotBeSkipped .resume identity inputState pending script event after (stopped _ _ _ _) = refl

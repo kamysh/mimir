@@ -3,19 +3,18 @@
 Require the information needed to prepare the chosen notification. A daily
 summary and an outstanding decision have different reasons for being sent.
 
-Validate delivery settings and the destination before attempting delivery. A
-notice identifies the problem, who can act and how to proceed. Supervise each
-delivery with its own timeout, cleanup and configured retry allowance. Keep review
-work independent of delivery failure. Protect credentials throughout refresh and
-delivery.
-
-**Example.** A reminder needs enough information to identify the open decision.
+A reminder needs enough information to identify the open decision.
 A daily summary serves a different purpose.
 
-**Tradeoffs.** A single loose set of optional fields is easy to extend but
+A single loose set of optional fields is easy to extend but
 permits incomplete messages.
 
-## Formal specification
+A summary is used where a single line must identify the problem. Detail can carry
+more context. A common free-form string validator would admit characters in
+identifiers that belong only in descriptive text. Compare `IdentifierChar` and
+`DetailChar` with the summary check. `validEventNeverRejected` establishes
+completeness relative to those predicates, without assessing the usefulness of the
+advice.
 
 ```agda
 {-# OPTIONS --safe #-}

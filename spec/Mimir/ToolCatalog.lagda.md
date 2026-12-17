@@ -3,19 +3,17 @@
 Each advertised name identifies a specific application operation. A new spelling
 must have an explicit mapping before it can be dispatched.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A client requests a name missing from the catalogue. It cannot
+A client requests a name missing from the catalogue. It cannot
 select a different operation by similarity.
 
-**Tradeoffs.** An explicit registry requires maintenance but prevents accidental
+An explicit registry requires maintenance but prevents accidental
 dispatch.
 
-## Formal specification
+One internal operation should have one spelling wherever it is advertised. Keeping
+strings independently in prompts and request dispatch would allow two spellings to
+drift. `Tool` fixes the alternatives and `wireName` makes the spelling decision
+exhaustive. The catalogue does not confer permission to invoke every listed
+operation.
 
 ```agda
 {-# OPTIONS --safe #-}

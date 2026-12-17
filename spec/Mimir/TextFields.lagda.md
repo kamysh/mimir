@@ -3,18 +3,17 @@
 Split at the boundary specified by the field grammar. Treating every separator as
 equivalent can divide a single value into unrelated fields.
 
-Interpret blank text, separators and control characters consistently. Preserve the
-original content for evidence. Use only the normalization permitted for the field
-being checked. A field that requires an explanation must contain more than
-spacing.
-
-**Example.** A separator inside a value must follow the field grammar before it
+A separator inside a value must follow the field grammar before it
 can divide two values.
 
-**Tradeoffs.** Splitting on every punctuation mark is easy but can change the
+Splitting on every punctuation mark is easy but can change the
 number of fields.
 
-## Formal specification
+A separator can occur in the remainder of a field as well as at its boundary. A
+parser that discards the remainder cannot later explain the original input. `Cut`
+retains both portions and the evidence for their split. `maximalSplit` characterizes
+where scanning stops. `splitRetainsEverything` rules out a character silently
+disappearing in the process.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,17 +3,15 @@
 Keep incident recording separate from observing time. Reading the clock alone
 cannot establish that a failure has been recorded.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
+Inspecting status must leave the saved incident untouched.
 
-**Example.** Inspecting status must leave the saved incident untouched.
-
-**Tradeoffs.** Combining inspection with cleanup reduces calls but loses
+Combining inspection with cleanup reduces calls but loses
 evidence during diagnosis.
 
-## Formal specification
+A clock reading can timestamp both a successful attempt and a failed one. Inferring
+success from that timestamp would allow a local status read to masquerade as an
+incident update. `IncidentExecution` gives the recording operation its own failed
+and applied cases. The surrounding host protocol decides when to request it.
 
 ```agda
 {-# OPTIONS --safe #-}

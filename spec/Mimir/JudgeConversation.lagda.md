@@ -4,18 +4,16 @@ A person can cancel while a question is in flight. Restore the previous finding
 and keep the turn number consumed. Otherwise a late reply could replace a newer
 offer.
 
-Keep a discussion, a request for a fresh draft and permission to save distinct. A
-displayed draft names its exact observation and prior review. Only a deliberate
-decision on that draft can request publication. Keep the prior finding on failure
-or cancellation. Recheck authority before submitting.
-
-**Example.** If the operator cancels a pending question, the previous finding
+If the operator cancels a pending question, the previous finding
 returns and the spent turn stays spent.
 
-**Tradeoffs.** Refunding cancelled turns is convenient but lets repeated
+Refunding cancelled turns is convenient but lets repeated
 cancellations evade the turn limit.
 
-## Formal specification
+A turn number and a review revision solve different problems. Two proposals may
+concern exactly the same revision. A late reply to the first question must still
+lose to the second. The conversation therefore carries both the current finding and
+the phase of the interaction.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -55,6 +53,22 @@ module Dialogue (Lesson : Set) where
 
   -- Fresh turn numbers are local to this conversation. Cancellation
   -- restores the preceding finding without reusing the cancelled number.
+```
+
+Suppose a reader cancels turn 7, then asks again. Reusing 7 would let the old answer
+replace the new one while the screen says “waiting”. `ask` increments the counter on
+a fresh request. `cancel` preserves it. `reply` first tests the phase and then the
+number. Even a matching failure retains the last finding for comparison.
+
+| Phase | Input | Consequence |
+| --- | --- | --- |
+| Waiting | Ask again | Keep the outstanding turn |
+| Waiting | Different reply number | Keep waiting |
+| Waiting | Matching unavailable result | Show failure with the prior finding |
+| Reading an offer | Preview | Enter confirmation with that exact offer |
+| Confirming | Cancel | Return to reading without a save |
+
+```agda
   ask : Case → Case
   ask (view n waiting f) = view n waiting f
   ask (view n _ f) = view (suc n) waiting f
@@ -84,6 +98,15 @@ module Dialogue (Lesson : Set) where
     unchanged declined : Result
     checked : DraftEffect Lesson → Result
 
+```
+
+Confirmation has two independent gates. The operator must choose to keep the offer,
+and the draft check must still authorize that lesson. Treating any exit from
+confirmation as acceptance would make Escape a write operation.
+`confirmationChecksExactLesson` identifies the object checked and
+`decliningDoesNotSubmit` covers the refusal path.
+
+```agda
   decide : Case → Choice → UUID → ℕ → ℕ → Result
   decide (view n confirming (offer p)) keep id src prior =
     checked (decideDraft (Proposal.exact p) approve id src prior)

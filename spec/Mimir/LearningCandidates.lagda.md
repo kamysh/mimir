@@ -3,18 +3,17 @@
 Keep claims and procedures distinct at every reference. A candidate action
 sequence cannot receive a link reserved for a belief.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A procedure key appears where an assessment needs a belief. The
+A procedure key appears where an assessment needs a belief. The
 caller must change the target.
 
-**Tradeoffs.** Treating all candidates alike makes references simpler but
+Treating all candidates alike makes references simpler but
 assigns confidence to the wrong kind of item.
 
-## Formal specification
+Persisting a temporary working note as a reviewed belief would give transient
+material an unintended lifetime. `Memory` makes the category visible to validation.
+A procedure is different again, since declaring one need not introduce a belief
+target. `workingNeverValid` and `patternAddsNoBeliefTarget` separate those reasons
+for exclusion.
 
 ```agda
 {-# OPTIONS --safe #-}

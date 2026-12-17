@@ -3,18 +3,15 @@
 Distinguish reachability from a direct link. If A supports B and B supports C, C
 may depend on A even though the user never entered an edge between them.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
+Adding a belief leaves unrelated nodes in place.
 
-**Example.** Adding a belief leaves unrelated nodes in place.
-
-**Tradeoffs.** Rebuilding the whole graph from the new item would discard
+Rebuilding the whole graph from the new item would discard
 existing knowledge.
 
-## Formal specification
+Suppose A supports B and B contradicts C. Changing A gives a reason to revisit B.
+Extending the same calculation to C would silently give a statement of
+incompatibility the force of evidence. Mimir records the contradiction in both
+directions with the same weight so a reader starting at either end can discover it.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -365,6 +362,15 @@ propagatesComplete label causeWeight = refl
 
 -- A directed propagation edge between two beliefs (label restricted to a
 -- propagation label by `propagates`).
+```
+
+Two decisions govern the timing and extent of work. `autoPropagate` singles out a
+defeat for immediate processing. Once processing has begun, `Reaches` admits a
+longer chain through support, cause and defeat. Starting a calculation for every
+inserted link would buy immediate updates at the cost of repeated walks. Using the
+start condition to filter the walk itself would lose legitimate downstream changes.
+
+```agda
 record PropEdge : Set where
   constructor mkPropEdge
   field

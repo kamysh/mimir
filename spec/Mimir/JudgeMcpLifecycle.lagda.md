@@ -3,18 +3,17 @@
 Associate each request with the owned child. After a broken transport, a late
 line from that child cannot answer a request made on its replacement.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** Cancellation arrives during a client read. Reap the owned process
+Cancellation arrives during a client read. Reap the owned process
 before finishing.
 
-**Tradeoffs.** Detaching the process reduces immediate latency but leaves work
+Detaching the process reduces immediate latency but leaves work
 running after cancellation.
 
-## Formal specification
+Starting the server and issuing an individual request have different lifetimes.
+Allocating an identifier for a call can fail even after a successful start.
+Distinguishing these points lets the client stop an owned child without pretending
+it sent a request. Read `Child` and `Client` before following the effects that
+transfer the pipes.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -182,6 +181,14 @@ module Calls (conversion : Conversion.Contract) (diagnostics : Transport.Diagnos
 
 -- Projection used when composing scoped calls from independent protocols.
 -- A receipt retains the actual request ID of its transport.
+```
+
+A chain of service replies is persuasive only if each request can be accounted for.
+`Issued` records the boundary crossed by an actual call. The unavailable and stopped
+cases of `Chain` keep a failed allocation or a stopped client from contributing a
+fictitious successful exchange.
+
+```agda
 data Issued : Set where
   issued : Text → Issued
   allocationUnavailable : Issued

@@ -4,18 +4,16 @@ Keep a source citation distinct from its weight. A passage can explain a claim
 without increasing its support. Treating every citation as a positive vote would
 distort confidence.
 
-A passage can be cited without increasing confidence. Keep the evidence weight on
-the relationship so the same passage can play different roles in different claims.
-A change to weighted evidence and its effect on the belief must become visible
-together.
-
-**Example.** A passage with weight zero can explain a claim without adding
+A passage with weight zero can explain a claim without adding
 support.
 
-**Tradeoffs.** Treating every citation as a vote simplifies counting but
+Treating every citation as a vote simplifies counting but
 inflates support.
 
-## Formal specification
+A citation can remain useful after a graph recomputation. Treating its contribution
+as an ordinary mutable edge value would risk erasing the source’s support.
+`inferenceSubstrate` separates the belief relationships from the evidence overlay.
+The later numerical argument asks what survives recomputation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -149,6 +147,13 @@ module Numerical where
   recompute baseα baseβ reviewα reviewβ grounding es =
     B.posteriorOf ((baseα + reviewα) + grounding) (baseβ + reviewβ) es
 
+```
+
+Follow the positive offset through a fresh calculation and compare the negative
+component separately. This separation explains how adding support can affect the
+posterior without deleting the mass of earlier disagreement.
+
+```agda
   grounding-survives-recompute : ∀ baseα baseβ reviewα reviewβ grounding es →
     B.Beta.α (recompute baseα baseβ reviewα reviewβ grounding es) ≡
     B.posteriorα (baseα + reviewα) es + grounding

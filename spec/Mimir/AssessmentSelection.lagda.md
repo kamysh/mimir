@@ -4,17 +4,15 @@ Choose contributions through their current owning reviews. After a correction,
 the former vote remains in history. Summing every row would count the same
 incident twice.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** A source correction makes a previous assessment stale. Exclude it
+A source correction makes a previous assessment stale. Exclude it
 from the current score.
 
-**Tradeoffs.** Counting all historical versions would reward repeated
+Counting all historical versions would reward repeated
 corrections.
 
-## Formal specification
+A row might match the project and the lesson yet belong to a superseded review.
+Another might be current but use a different rubric. A lookup on lesson alone admits
+both. `Matches` collects the simultaneous conditions a contribution must satisfy.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -83,6 +81,13 @@ matches? q r =
 select : Query → List Row → List Row
 select q = filter (matches? q)
 
+```
+
+Soundness would hold vacuously for a query returning no rows. `matchingRowRetained`
+prevents that shortcut. Read the individual exclusion lemmas as ways to break a
+single premise while keeping a plausible match on all the others.
+
+```agda
 everySelectedRowMatches : ∀ q rows → All (Matches q) (select q rows)
 everySelectedRowMatches q rows = All.all-filter (matches? q) rows
 

@@ -3,18 +3,16 @@
 Tie a fresh success to what was actually stored. Echoing the proposed revision
 would give the same answer after a rollback.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A proposed revision is prepared but its transaction aborts. It has
+A proposed revision is prepared but its transaction aborts. It has
 no publication receipt.
 
-**Tradeoffs.** Acknowledging the proposal early would let a client cite a
+Acknowledging the proposal early would let a client cite a
 revision that never existed.
 
-## Formal specification
+An applied result is a strong claim about the history of this request. A write
+receipt alone would leave open whether the transaction aborted immediately
+afterwards. `Receipt` looks for the commit evidence in the trace. `prepend` lets
+earlier operations be accounted for without erasing that evidence.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -60,6 +58,14 @@ module Over (State Value Failure : Set) (database key : ℕ) where
   allocationReceipt tx (reserve target next) events actual (E.replied _ _ reply execution) =
     prepend (allocateIdentity tx target , reply) (allocationReceipt tx (next reply) _ actual execution)
 
+```
+
+A prepared plan can allocate identities between reading and deciding. Trace the
+proof backwards through the allocation receipt, the read, the lock and the begin
+result. The plain plan below has no such allocation stage. Both routes expose
+`successRequiresCommit` for an applied outcome.
+
+```agda
   module WithPreparedPlan (plan : State → Allocation Decision) where
     open T.PreparedPlan plan
 

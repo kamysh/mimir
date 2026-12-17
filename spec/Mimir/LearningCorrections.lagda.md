@@ -4,18 +4,17 @@ Preserve the observation’s identity through a correction. A revised prediction
 about the same attempt belongs to its next revision. An independent attempt has
 its own history.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A corrected observation must still identify the same source
+A corrected observation must still identify the same source
 incident.
 
-**Tradeoffs.** Creating a new incident on each edit avoids version checks but
+Creating a new incident on each edit avoids version checks but
 can count one event twice.
 
-## Formal specification
+A correction may revise what a quotation means while preserving what the source
+actually said. Comparing whole reports for equality would prevent legitimate
+reinterpretation. Comparing only IDs would permit replacing the evidence under the
+same identifier. Read `sourceKey` and `itemKey` to see which properties must
+survive.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -99,6 +98,14 @@ validateReviewCorrection : ∀ old new → Checked (ReviewCorrection old new)
 validateReviewCorrection old new = at (key "extracted_items") (ItemRetention.validate
   (map itemKey (Review.extracted old)) (map itemKey (Review.extracted new)))
 
+```
+
+If a second correction preserves the first correction’s retained items, an original
+item must still be available after both. The composition result provides this longer
+view. `interpretationMayChange` identifies the deliberate freedom left after
+retention has been checked.
+
+```agda
 reviewCorrectionsCompose : ∀ first second third →
   ReviewCorrection first second → ReviewCorrection second third → ReviewCorrection first third
 reviewCorrectionsCompose first second third = ItemRetention.transitive

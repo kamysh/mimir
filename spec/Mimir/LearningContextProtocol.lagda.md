@@ -14,20 +14,16 @@ Its semantic availability report applies to the belief search. Procedure
 matching uses text, so a provider failure can leave useful procedures and
 lexical belief matches in the same reply.
 
-## Design choice
-
-Retrieve eligible material in the requested scope. Keep the ranking of beliefs
-separate from the matching of procedures. Report when semantic matching was
-unavailable. A recommendation alone supplies no observation about whether the
-procedure worked.
-
-**Example.** An agent preparing a migration can request prior approaches and the
+An agent preparing a migration can request prior approaches and the
 outcomes observed for them.
 
-**Tradeoffs.** Returning only the recommended approach is shorter but hides the
+Returning only the recommended approach is shorter but hides the
 evidence behind the choice.
 
-## Formal specification
+The caller wants both applicable beliefs and procedures worth trying. A single list
+sorted by one similarity measure would obscure the basis for recommending a
+procedure. `PatternObservation` carries its own metadata, estimate and provenance.
+`Output` keeps the semantic search report visible alongside the recommendations.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -179,6 +175,14 @@ module Run (ops : R.F32) (unicode : R.Unicode) (textBefore : Text → Text → B
     (Request.context request) (Request.limit request) (just (Request.project request)) nothing
     (Request.embeddingsEnabled request)))
 
+```
+
+Read the next state with two cases in mind. The retrieval may contain useful matches
+even when semantic ranking was unavailable. A later assessment lookup can also fail
+independently. Follow `finishAssessments` and `advance` to see where the evidence
+joins the selected patterns and which earlier result must travel with it.
+
+```agda
   afterRetrieval : Request → Retrieval.State → State
   afterRetrieval request (Retrieval.finished beliefs) = patternResults request beliefs
   afterRetrieval request (Retrieval.failed error) = failed error

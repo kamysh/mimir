@@ -3,18 +3,17 @@
 Select judgments relevant to the procedure being considered. A favorable
 assessment in another context must not silently become evidence for this use.
 
-Retrieve eligible material in the requested scope. Keep the ranking of beliefs
-separate from the matching of procedures. Report when semantic matching was
-unavailable. A recommendation alone supplies no observation about whether the
-procedure worked.
-
-**Example.** A procedure that helped during a local build may have failed during
+A procedure that helped during a local build may have failed during
 deployment. Keep the setting with each judgment.
 
-**Tradeoffs.** A single success count is easy to rank but hides when the advice
+A single success count is easy to rank but hides when the advice
 worked.
 
-## Formal specification
+A recommendation can be correct for a particular setting and useless in another.
+`Key` keeps the distinctions used to group the available assessments. `keyBefore`
+fixes how to choose among competing entries for a bounded page.
+`assessmentRetrievalPreservesState` is the reason a frequently consulted lesson
+cannot accumulate success just by being read.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,18 +3,17 @@
 Use the declared type of a field. A quoted number in an integer field is text
 even when a person could guess its intended value.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** A caller sends a string where the operation needs a positive count.
+A caller sends a string where the operation needs a positive count.
 Identify the count field.
 
-**Tradeoffs.** Coercion hides a schema mismatch and permits inconsistent client
+Coercion hides a schema mismatch and permits inconsistent client
 behavior.
 
-## Formal specification
+The caller who omits a limit and the caller who supplies a negative limit need
+different outcomes. The first may request a default. The second has supplied a
+concrete value that must be checked. Compare `required`, `defaulted` and `optional`
+before reading the explicitly loose conversions. The `Numbers` module identifies
+where the representation of a parsed number matters.
 
 ```agda
 {-# OPTIONS --safe #-}

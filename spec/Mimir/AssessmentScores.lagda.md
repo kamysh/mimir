@@ -4,16 +4,15 @@ Report the degree of support separately from practical value. A heavily supporte
 procedure that costs more than it saves should not look useful solely because it
 worked.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** A review supplies no measured benefit. Keep missing evidence
+A review supplies no measured benefit. Keep missing evidence
 distinct from measured zero benefit.
 
-**Tradeoffs.** Substituting zero penalizes an outcome that nobody measured.
+Substituting zero penalizes an outcome that nobody measured.
 
-## Formal specification
+A finite positive count and a finite negative count say nothing about whether a
+score is empirically calibrated. `Totals` is an arithmetic input. `Scores` is a
+versioned projection of it. The caller needs the outstanding counts as well as the
+estimate to judge the strength of the evidence.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -81,6 +80,15 @@ data Result : Set where
   rejected : Failure → Result
   accepted : Scores → Result
 
+```
+
+Check the rejection order. A nonfinite input prevents an ordinary comparison from
+giving useful evidence. Negative mass and excessive benefit remain distinct even
+when all values are finite. `neverClaimsCalibration` limits interpretation of an
+accepted projection. Finite inputs can still overflow in a derived expression, so
+output handling remains necessary.
+
+```agda
 calculate : Totals → Result
 calculate t with allFinite t
 ... | false = rejected nonfinite

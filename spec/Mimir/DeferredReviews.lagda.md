@@ -3,18 +3,16 @@
 Recheck the source that justified each hold. A correction creates new work.
 Keeping the old exclusion by observation identifier alone would hide it.
 
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** A hold on revision four expires when a fresh read finds revision
+A hold on revision four expires when a fresh read finds revision
 five.
 
-**Tradeoffs.** Remembering only the experience ID costs less space but blocks
+Remembering only the experience ID costs less space but blocks
 corrected work.
 
-## Formal specification
+A hold protects the work a person actually saw. Keeping an experience identifier
+forever would block its next revision. Dropping the list unconditionally on restart
+would let automatic review take a live case away from the operator. `Keep` packages
+the evidence required to retain a particular record.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -160,6 +158,14 @@ validOutput : ∀ {scope read before after} → Reconciled scope read before aft
 validOutput proof (valid , unique) =
   retainsAll proof valid , uniqueIDsPreserved proof unique
 
+```
+
+Two errors can cancel in a count. Losing one valid hold and duplicating another
+leaves the total unchanged. That is why `countDoesNotGrow` needs the separate
+identity and retention arguments. `eligibleCannotDrop` lets the caller ask about a
+particular obligation.
+
+```agda
 checkedReconcile : ∀ scope before read →
   Fault ⊎ (Σ[ after ∈ List Deferred ] (Reconciled scope read before after × ListValid after))
 checkedReconcile scope before read = result (validateList before) >>= λ valid →

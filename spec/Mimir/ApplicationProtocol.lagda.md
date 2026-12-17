@@ -4,19 +4,11 @@ Dispatch from the requested action to its complete sequence of effects. A
 document lookup cannot enter the index replacement sequence simply because both
 use the same project and text.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A request to update a belief must establish a valid operation and
+A request to update a belief must establish a valid operation and
 its recovery behavior before execution.
 
-**Tradeoffs.** Direct dispatch avoids an extra model step but leaves failures
+Direct dispatch avoids an extra model step but leaves failures
 without a defined outcome.
-
-## Formal specification
 
 ## Learning handshake
 
@@ -24,6 +16,13 @@ The service and its client speak contract version 3 and assessment model 1.
 The contract includes assigned item identities. Advertising version 2 would
 cause a client expecting this contract to refuse startup. Keeping the model
 version separate allows a protocol change without changing old scores.
+
+Imagine adding a “correct belief” operation by translating a command straight into a
+database update. Even with valid arguments that shortcut would omit what happens if
+preparation stops, whether the write is admissible and what a retry may observe.
+This module makes a new operation answer those questions together. Start with
+`Environment` to identify facts supplied by the outside world, including clocks,
+ordering and numerical operations.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -136,6 +135,15 @@ module Run (environment : Environment) where
     materialNeedsInput : Text → Text → ReviewMaterialReply
     materialReady : List ReviewMaterial.Material → ReviewMaterialReply
 
+```
+
+Results distinguish information a caller can use from failures it can act on. The
+following publication records ask a stronger question than whether an identifier was
+returned. Which prepared proposal and supporting data justify reporting a new
+object? The distinction matters when a provider succeeds and the later transaction
+fails.
+
+```agda
   data Result : Set where
     mutated : Mutation.Result → Result
     readResult : Read.Result → Result
@@ -611,6 +619,15 @@ module Run (environment : Environment) where
       includeEvidence : Bool
       evidencePerBelief : Maybe ℕ
 
+```
+
+When a caller requests citations, retrieval determines which beliefs are worth
+explaining. Looking up all passages before ranking would spend work on discarded
+candidates. `SearchPhase` retains the retrieval state until there is a selection and
+then carries the evidence script. `SearchReply` varies with the requested effect. A
+reply to a citation lookup therefore cannot stand for a ranking result.
+
+```agda
   data SearchPhase : Set where
     retrieving : Bool → Maybe ℕ → Retrieval.State → SearchPhase
     collectingEvidence : Text → Retrieval.SemanticStatus →
@@ -771,6 +788,15 @@ module Run (environment : Environment) where
   -- Every executable phase is registered here with its concrete recovery
   -- instance. The public state constructor accepts only its certified run
   -- state; adding a phase requires completing all three exhaustive mappings.
+```
+
+This is the inventory of business operations available to the dispatcher. Adding an
+untyped escape for arbitrary scripts would let new work run without recovery
+evidence. Instead follow any constructor through `Certificate`, `operation` and
+`RunState`. The constructor determines which proof is required, which computation is
+run and what progress can be represented.
+
+```agda
   data OperationRequest : Set where
     reembeddingPhase : (ids : List UUID) → Reembedding.PreparedVectors ids → OperationRequest
     learningDiscardPhase : (q : Learning.Request) → (tx : Learn.T.Transaction q) →
@@ -881,6 +907,20 @@ module Run (environment : Environment) where
   RunState (searchPhase request) = SearchRecovery.RunState (operation (searchPhase request)) request
   RunState (contextPhase input) = ContextRecovery.RunState (operation (contextPhase input)) input
 
+```
+
+A request can still need interpretation. A correctable input has already failed
+admission. A running operation has a selected recovery contract. Merging those
+states would force every later operation to recheck whether its inputs had been
+accepted.
+
+| Case | What the caller can infer |
+| --- | --- |
+| requestState | Interpretation is outstanding |
+| correcting | The request needs correction before any effect |
+| running | The operation and its progress evidence belong together |
+
+```agda
   data State : Set where
     running : (request : OperationRequest) → RunState request → State
     correcting : AdmissionFault → State
@@ -1380,6 +1420,15 @@ entry point. No transport identity is added to the business request.
   ForgetStaging (Forget.learning (Forget.T.commit tx)) = ⊥
   ForgetStaging effect = ⊤
 
+```
+
+An effect log alone can show that a command was issued. To reason about storage we
+need the state before the command and the state its reply permits. `RequestStep`
+adds those worlds. `GuardedRuns` carries them across successive replies. Read
+`correctionHasNoEffects` as a constraint on the correction path, separate from
+rollback after work has started.
+
+```agda
   data RequestStep : (effect : Effect) → State → Reply effect → Store.World → Store.World → Set where
     deletionBegins : ∀ {state reply before} →
       RequestStep (deleteEffect (Delete.T.begin database)) state reply before before

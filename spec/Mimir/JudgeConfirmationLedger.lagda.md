@@ -3,17 +3,16 @@
 Credit an observation once per relevant confirmation. Repeated readback of the
 same success must not inflate a recovery count.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
+A reconnect reports the same completed item twice. Count it once.
 
-**Example.** A reconnect reports the same completed item twice. Count it once.
-
-**Tradeoffs.** An increment per acknowledgement overstates progress after
+An increment per acknowledgement overstates progress after
 retries.
 
-## Formal specification
+A reconnect may return the very receipt already seen before disconnect. Appending
+each read would inflate the recovery count. Inside `Over`, `Updates` distinguishes a
+previously recorded confirmation from an addition. `appendAll` handles a sequence of
+such decisions and `uniquePreserved` carries an existing uniqueness invariant
+through it. The initial ledger must already satisfy that premise.
 
 ```agda
 {-# OPTIONS --safe #-}

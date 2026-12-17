@@ -3,11 +3,15 @@
 Hold the required authority across the decisive read and write. A correct
 preliminary check is insufficient when two reviewers publish concurrently.
 
-**Example.** Two reviewers start from the same version. The second must reread the current decision after acquiring the lock.
+Two reviewers start from the same version. The second must reread the current decision after acquiring the lock.
 
-**Tradeoffs.** Preparing a write from an earlier read shortens the lock but can replace a newer judgment. Classify the request under the lock to preserve the winning update.
+Preparing a write from an earlier read shortens the lock but can replace a newer judgment. Classify the request under the lock to preserve the winning update.
 
-## Formal specification
+After a timeout, a client resends exactly the same review. It needs a usable receipt
+but should not cause a second append. `fromPlan` keeps three answers distinct.
+Refusal rejects the request, replay returns the existing world, and a fresh plan
+supplies a replacement. Collapsing refusal and replay into a single unchanged
+outcome would leave the client unable to tell whether it had succeeded.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -76,6 +80,14 @@ module Over (Payload Contribution Failure : Set) (equal : DecidableEquality Payl
      (J.L.exactRetryPlan identity (J.World.active before) original
       payload valid committed))
 
+```
+
+A transaction can roll back on the successful replay path. There is no new state to
+commit. Read the transaction event separately from the answer returned to the
+reviewer. This distinction explains why counting commits is an unreliable way to
+count successful requests.
+
+```agda
   retryOnlyRollback : ∀ identity before original payload valid tx events result →
     J.current before identity ≡ J.R.commit original payload →
     T.E.Runs (T.decide tx (plan identity (J.C.originalRequest original payload valid) before)) events result →

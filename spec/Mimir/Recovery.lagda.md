@@ -4,18 +4,17 @@ Identify the last effect that could have changed durable state. A failed reply
 after a write calls for readback. An earlier admission failure can return its
 correction directly.
 
-Keep preparation private. Serialize conflicting changes under the required lock,
-make the entire change visible on commit and release resources on every exit. A
-refusal before publication leaves the old business state available. A lost reply
-requires an authoritative observation whenever commit is possible.
-
-**Example.** After a write loses its reply, a fresh read can reveal that the
+After a write loses its reply, a fresh read can reveal that the
 change already landed.
 
-**Tradeoffs.** Replaying immediately saves the read but risks applying the same
+Replaying immediately saves the read but risks applying the same
 change again.
 
-## Formal specification
+Suppose an operation makes two successful private reads and then stops. Keeping a
+checkpoint after every read would require a rule for when each checkpoint becomes
+stale. The contract instead asks what a fresh attempt can observe. `Interrupted`
+describes stopping at a prefix. `Failed` accounts for an observed failure.
+`Attempts*` permits a sequence of both before a completion.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -94,6 +93,14 @@ completedTrace (replied {effect = effect} {next = next} {reply = reply} atomic r
 
 -- Transition systems allow the existing unbounded read protocols to use the
 -- same recovery gate as finite scripts. No traversal fuel is introduced.
+```
+
+A script can describe a fixed finite computation. A service may repeatedly wait for
+replies before it can finish. `Next` exposes one decision at a time and
+`MachineRuns` gives meaning to finite evidence about that machine. This permits
+reasoning about a stopped execution without assuming a future reply.
+
+```agda
 data Next (State : Set) : Set where
   returned : Result → Next State
   perform : (effect : Effect) → (Reply effect → State) → Next State
@@ -192,6 +199,16 @@ record ScriptRecovery (Input : Set) : Set₁ where
     rollbackInterrupted : ∀ input before after → Interrupted (script input) before after → after ≡ before
     rollbackFailed : ∀ input before after → Failed (script input) before after → after ≡ before
 
+```
+
+The expected observation is indexed by the original world. Look at the arguments of
+`converges`. The caller has to exhibit a completed run after the attempts.
+Termination is not a consequence. The rollback fields say that failed and
+interrupted attempts in this model preserve the business world. `restartsFresh`
+chains those equalities. A lost acknowledgement after a possible commit cannot
+simply be classified as such a rollback.
+
+```agda
 record Recoverable (Input : Set) : Set₁ where
   field
     machine : Machine
@@ -337,6 +354,15 @@ module ReadOnly
 -- complete. The attempts being retried are therefore precisely those which
 -- left no durable change. This constructor also covers preparatory reads and
 -- external work before that final transaction.
+```
+
+Different shapes of operation justify restart differently. A read leaves no mutation
+to undo. A transaction needs evidence for the whole change. A final publication can
+allow private preparation only if the last call is the point at which the business
+result becomes visible. Compare `Transactional` with `FinalPublication` before
+choosing the weaker set of assumptions for a new operation.
+
+```agda
 record AllOrNothing (Input : Set) : Set₁ where
   field
     expected : (input : Input) → (initial : World) → (index : ObservationIndex initial) → Observation initial index
@@ -436,6 +462,15 @@ data Disposition {Input : Set} (operation : Recoverable Input)
   degraded : ∀ {Core} → Degradable operation Feature Core → Feature → Disposition operation Feature world
   fatal : ¬ Integrity world → Disposition operation Feature world
 
+```
+
+A saved program counter would be cheap to store but could point into another
+request. The index here fixes the operation and input. `advance` extends a witnessed
+prefix with the reply belonging to the requested effect. The dispatcher’s `restart`
+is deliberately `begin`. Retaining evidence about a prefix does not authorize
+resuming midway through a different request.
+
+```agda
 data RunState {Input : Set} (operation : Recoverable Input) (input : Input) : Set where
   running : ∀ events (remaining : Machine.State (Recoverable.machine operation)) →
     MachineRuns.MachinePrefix (Recoverable.machine operation) (Recoverable.initial operation input) events remaining → RunState operation input

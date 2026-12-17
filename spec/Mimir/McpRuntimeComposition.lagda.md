@@ -1,20 +1,10 @@
 # Who must finish a request after admission?
 
-Associate each accepted exchange with its own completion. Finishing the last
-request first cannot discharge another request still awaiting storage.
-
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A long operation finishes after another frame arrives. Preserve
-that frame for its own dispatch.
-
-**Tradeoffs.** A single shared buffer saves storage but risks losing accepted
-input between calls.
-
-## Formal specification
+A database restart can interrupt a search while the client still has a working
+pipe to Mimir. Terminating the request loop on every connection loss would leave
+that client waiting for a replacement process it may never launch. The model
+tracks the transport state, database connection and stored world separately so
+they can change independently.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -76,6 +66,17 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
       exchange : List Bound.Event → Exchange.Outcome → Event
       control : ∀ event → Control event → Event
 
+```
+
+Suppose the database drops while Mimir holds the next input line. The `lost` step
+changes the connection to disconnected and keeps the current request, held input
+and stored world intact. A control event cannot claim to have run the request. The
+`exchanged` case requires a trace of the application work and calls `finish` with
+the held input. The final result, `restoredExchange`, assumes successful handling
+and completion. It gives a route back to the session without guaranteeing that an
+unavailable database will return.
+
+```agda
     data Step : R.State → Composition.Database → Store.World → Event →
       R.State → Composition.Database → Store.World → Set where
       received : ∀ {database} input wholeLine after store →

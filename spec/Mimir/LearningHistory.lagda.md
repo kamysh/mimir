@@ -21,20 +21,17 @@ reconstruct an old payload from the current experience. The
 and [the Rust store](../../crates/core/src/store/learning.rs) obtains both sets
 of rows in one query.
 
-## Design choice
-
-A reader must be able to associate a review with the observation it judged. Use a
-consistent view for a combined history. Keep current lookups distinct from
-requests for every revision. A failed read must remain distinguishable from an
-empty successful result.
-
-**Example.** After a correction, the history of one experience can show both
+After a correction, the history of one experience can show both
 source revisions and their reviews.
 
-**Tradeoffs.** Returning only the latest entries is smaller but hides what the
+Returning only the latest entries is smaller but hides what the
 first reviewer saw.
 
-## Formal specification
+A caller reading prior versions may need a record even after a newer source
+invalidates its review. `references` and `referenced` identify which historical rows
+belong in the explanation. `matchingReview` is a stricter question about the current
+head. Using the historical lookup as the current answer could put superseded advice
+back into circulation.
 
 ```agda
 {-# OPTIONS --safe #-}

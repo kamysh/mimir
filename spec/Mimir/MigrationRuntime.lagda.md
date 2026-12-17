@@ -4,19 +4,16 @@ Coordinate the migration sequence with the connection that owns it. A lost
 connection ends that sequence. Continuing on a fresh one requires establishing
 the current state again.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A migration fails while a command is connecting. The requested
+A migration fails while a command is connecting. The requested
 operation must wait.
 
-**Tradeoffs.** Serving immediately reduces startup latency but can expose a
+Serving immediately reduces startup latency but can expose a
 half-prepared schema.
 
-## Formal specification
+A corrupt checksum and an unavailable connection require different action even when
+both surface during startup. `DatabaseProblem` retains that distinction. `Problem`
+adds planning and legacy import failures so a lower-level failure can be translated
+without inventing an empty migration history.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -177,6 +174,14 @@ module Runtime (NativeProblem PlanProblem : Set) where
     (EmbeddedLedger.expand (L.recordApplied LedgerWrite.nested migration (toList "public")))
   implementation (D.importLegacy receiptValue migrations) = importLegacy receiptValue migrations
 
+```
+
+The driver treats bootstrap and import as larger operations. A concrete execution
+has to account for their internal effects too. `DriverExpansion` specifies how they
+unfold. Following `migrate` into the expanded program locates where a change to the
+detailed import sequence would affect the overall run.
+
+```agda
   module DriverExpansion = Expansion.Expand D.Effect D.Reply Effect Reply
   module Expanded = DriverExpansion.With implementation
 

@@ -3,18 +3,17 @@
 Distinguish a single snapshot from a sequence of reads. A later history request
 can legitimately include a review absent from an earlier lookup.
 
-A reader must be able to associate a review with the observation it judged. Use a
-consistent view for a combined history. Keep current lookups distinct from
-requests for every revision. A failed read must remain distinguishable from an
-empty successful result.
-
-**Example.** A review committed between two history requests may appear in the
+A review committed between two history requests may appear in the
 second response alone.
 
-**Tradeoffs.** Holding a snapshot across requests stabilizes comparisons but
+Holding a snapshot across requests stabilizes comparisons but
 keeps a transaction open for the caller.
 
-## Formal specification
+A pending page and an assessment history require different database observations.
+Returning a partial score after a failed read would conceal missing contributions.
+`Statement` names what must be read for each `Request`. Trace `receive` through
+`close` and `finish` to see where the read scope ends before the caller interprets
+the result.
 
 ```agda
 {-# OPTIONS --safe #-}

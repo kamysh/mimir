@@ -3,17 +3,15 @@
 A fixed-size field must have exactly the expected number of bytes. Padding a
 short identifier would fabricate a different value.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
-
-**Example.** An identifier arrives one byte short. It lacks a complete
+An identifier arrives one byte short. It lacks a complete
 representation.
 
-**Tradeoffs.** Padding it would silently select a different identity.
+Padding it would silently select a different identity.
 
-## Formal specification
+A checksum with an extra byte can have a perfectly plausible prefix. Reading only
+that prefix would make two distinct inputs appear identical. `Read` distinguishes a
+complete vector from the wrong length. `castExact` justifies transporting an equal
+length and `acceptedLength` exposes the original length on the successful path.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -1,14 +1,9 @@
 # How does a person distinguish inspection, preparation and approval?
 
-Keep a discussion, a request for a fresh draft and permission to save distinct. A
-displayed draft names its exact observation and prior review. Only a deliberate
-decision on that draft can request publication. Keep the prior finding on failure
-or cancellation. Recheck authority before submitting.
-
-**Example.** Asking for a revised draft leaves it unsaved until the operator
+Asking for a revised draft leaves it unsaved until the operator
 approves that draft.
 
-**Tradeoffs.** Saving after every discussion reduces keystrokes but mistakes
+Saving after every discussion reduces keystrokes but mistakes
 exploration for consent.
 
 ## Reading old records and interpreting fresh replies
@@ -38,7 +33,10 @@ give a different answer during an outage. Report a broken configuration
 separately from a failed connection. Runtime details are optional for the
 human view. An unreadable incident invalidates both status views.
 
-## Formal specification
+A complete empty listing tells a different story from an empty local directory while
+the database is unavailable. `Listing` gives missing settings and missing database
+access their own cases. The summary describes what can be displayed without claiming
+that the unavailable source contained no failures.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -148,6 +146,14 @@ data RepairAction : Set where
   answer prepare approveDraft leavePending verifyBackend verifyTool inspectCase : RepairAction
 
 -- The presented draft carries the exact submission and both revision pins.
+```
+
+The operator may inspect evidence repeatedly before saving. A preview that retained
+only its display text would have to reconstruct the review at submission time.
+`Draft` carries the review value through the preparation and decision stages so a
+later check can refer to the same proposal.
+
+```agda
 record Draft (Review : Set) : Set where
   constructor draft
   field experience : UUID; source priorReview : ℕ; payload : Review
@@ -183,6 +189,17 @@ data DraftEffect (Review : Set) : Set where
   pending stale : DraftEffect Review
   submit : Draft Review → DraftEffect Review
 
+```
+
+An operator opens a draft and pauses to read the evidence. Another reviewer
+can publish while that screen stays open. Leaving the screen keeps the work
+pending. Approving it asks `decideDraft` to compare the experience, source
+revision and prior review again. A mismatch in any one makes the draft stale.
+The extra read protects the operator from approving a draft against evidence
+they never saw. A matching draft advances to submission, where the store
+still has to check for changes since that comparison.
+
+```agda
 decideDraft : ∀ {Review} → Draft Review → DraftDecision → UUID → ℕ → ℕ → DraftEffect Review
 decideDraft _ leave _ _ _ = pending
 decideDraft prepared approve experience source prior with Draft.experience prepared ≟UUID experience
@@ -347,6 +364,11 @@ also asks “Would you like to add evidence?” keeps that new question.
 Appending only new actions leaves stale ones on screen. Clearing by
 observation alone can erase a correction on a later revision. Keying the
 update by both fields costs a comparison and preserves those distinctions.
+
+Consider a confirmed review with a new follow-up. Erasing the entire report would
+lose that question. Keeping every action would invite a second answer to the old
+one. `confirmedKeepsOnlyNewAction` describes the replacement at the selected key.
+`otherKeysUnchanged` protects a neighboring incident.
 
 ```agda
 module ReportUpdate (Action : Set) where

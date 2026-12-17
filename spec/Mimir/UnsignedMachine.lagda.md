@@ -3,18 +3,17 @@
 Check whether an increment fits the stored counter. A wrapped value could
 incorrectly make an old attempt appear newer.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
-
-**Example.** Increasing a full unsigned counter needs an explicit overflow
+Increasing a full unsigned counter needs an explicit overflow
 policy.
 
-**Tradeoffs.** Machine wraparound is cheap but can turn exhaustion into apparent
+Machine wraparound is cheap but can turn exhaustion into apparent
 availability.
 
-## Formal specification
+With a maximum of 255, a mathematical increment of 255 produces 256. Wrapping,
+saturating and checked execution give the caller three different ways to handle that
+discrepancy. `Maximum` makes the limit a parameter. `wrapExact` and `saturateExact`
+describe when the alternatives agree with the input. `checkedReturnExact` requires
+that a checked evaluation actually returned.
 
 ```agda
 {-# OPTIONS --safe #-}

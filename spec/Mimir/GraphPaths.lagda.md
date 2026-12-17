@@ -3,19 +3,16 @@
 Follow paths across allowed edge kinds. A chain can cross from support to
 disagreement. Limiting traversal to the first kind drops affected beliefs.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
-
-**Example.** A cycle returns to a belief already reached. Avoid counting another
+A cycle returns to a belief already reached. Avoid counting another
 copy of that belief.
 
-**Tradeoffs.** A fixed depth bound also stops cycles but misses long valid
+A fixed depth bound also stops cycles but misses long valid
 paths.
 
-## Formal specification
+A stored edge is insufficient evidence of a usable route. For example, a row can
+still name a deleted target. `Hop` requires live endpoints and a relation allowed by
+the chosen mode. A cause followed by support can carry a propagated change, while a
+question confined to causes must stop at the support link.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -82,6 +79,15 @@ Eligible (directScoped seed project) beliefs edges b = b ∈ beliefs ×
 
 -- There is no ORDER BY here: any order of the complete distinct result set is
 -- permitted. Missing reachable beliefs and foreign additions are forbidden.
+```
+
+A diamond gives two proofs of reachability for one destination. Reporting both as
+separate results would make the answer depend on how many routes happen to lead
+there. Soundness checks every reported item, completeness checks every eligible
+item, and uniqueness rules out duplicate answers. None of the three selects a
+traversal order.
+
+```agda
 record Returned (query : Query) (beliefs : List G.BeliefValues) (edges : List E.Edge) (rows : List G.BeliefValues) : Set where
   field
     sound : All (Eligible query beliefs edges) rows

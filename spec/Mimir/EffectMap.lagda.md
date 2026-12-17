@@ -3,18 +3,17 @@
 Formatting a successful result changes what the caller sees. It must preserve the
 requests already made and cannot acquire another database write.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** Render a count of three as “three records” after one query. The
+Render a count of three as “three records” after one query. The
 query still runs once.
 
-**Tradeoffs.** Running a second query for the caption is convenient but can
+Running a second query for the caption is convenient but can
 display a different count.
 
-## Formal specification
+Changing the final result of a calculation should not repeat the work that obtained
+it. `map` changes the result at the end of the script. The forward and backward
+arguments connect runs on either side of the mapping. Recovering evidence for an
+earlier run is different from inverting the result function, which may have
+discarded information.
 
 ```agda
 {-# OPTIONS --safe #-}

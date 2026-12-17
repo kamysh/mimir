@@ -1,14 +1,9 @@
 # How are all selected observations checked?
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** The first readback fails and the second succeeds. Preserve the
+The first readback fails and the second succeeds. Preserve the
 second confirmation.
 
-**Tradeoffs.** Stopping on the first error hides independent progress.
+Stopping on the first error hides independent progress.
 
 ## Which failures may leave a transcript?
 
@@ -23,7 +18,10 @@ Keeping all failures would simplify support but persist rejected input.
 Discarding all failures would remove the evidence needed to diagnose an
 outage. A separate decision about origin keeps the two outcomes distinct.
 
-## Formal specification
+Readback asks a historical question about selected pins. A query limited to
+currently pending work could return an empty set both after success and after
+deletion. `getExperience` and `reviewConfirmed` distinguish looking up the subject
+from establishing what happened to its review.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -183,6 +181,14 @@ finish : (pins : List O.Pin) → R.Report → Bool → (deferred : List O.Deferr
 finish pins before failed deferred = readAll pins before >>= λ { (observations , updated) →
   finishObserved observations updated }
   where
+```
+
+Imagine receiving a useful transcript and losing database connectivity immediately
+afterwards. There is still evidence about the attempt even though its result needs
+checking. `selectionRetained` and `confirmedReadbackRetainsEvidence` specify what
+the report can carry forward.
+
+```agda
   finishObserved : (observations : Batch.Batch pins) → R.Report → Script (Readback deferred)
   finishObserved observations updated with Batch.Report.status (Batch.finish observations deferred) in status
   ... | Judge.Completion.complete = done (checked (report updated failed observations deferred)

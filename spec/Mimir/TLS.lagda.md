@@ -4,18 +4,17 @@ Apply the chosen transport policy to negotiation and certificate checks. A
 successful connection alone cannot establish that the requested server identity
 was verified.
 
-Resolve the destination, permitted credential source and transport policy before
-opening a session. Distinguish an absent credential from a failed connection or
-failed identity check. Respect the requested security mode through negotiation,
-startup and cleanup. Do not include credentials in a diagnostic.
-
-**Example.** With identity verification required, a certificate for another host
+With identity verification required, a certificate for another host
 fails even on an encrypted channel.
 
-**Tradeoffs.** Encryption alone is simpler to arrange but cannot establish the
+Encryption alone is simpler to arrange but cannot establish the
 intended peer.
 
-## Formal specification
+Distinguish a server declining TLS during negotiation from one accepting TLS and
+then failing the handshake. Retrying both in plaintext would turn a broken handshake
+into permission to change policy. The option checks establish the local
+prerequisites, including whether the client identity is complete, before transport
+events matter.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -109,6 +108,23 @@ record Result : Set where
   constructor result
   field state : State; effect : Effect
 
+```
+
+Follow the first exchange under each mode. The decision to send startup is
+observable, which is why `Result` contains an effect as well as a state. A
+successful handshake still requires the policy check in `verified` before
+authentication.
+
+| State and event | Branch | Effect |
+| --- | --- | --- |
+| Socket connected | Disabled encryption | Start plaintext authentication |
+| Socket connected | Other modes | Request TLS |
+| Negotiating and server declines | Prefer | Start plaintext authentication |
+| Negotiating and server declines | Other modes | Close with failure |
+| Handshaking and handshake fails | Every mode | Close with failure |
+| Failed and another event arrives | Preserve failure | No further effect |
+
+```agda
 connected : Mode → Result
 connected disable = result (authenticating plaintext false false) sendStartup
 connected _ = result negotiating sendSSLRequest
@@ -215,6 +231,15 @@ preservesPolicy m (usable x x₁ x₂) negotiationError valid = valid
 preservesPolicy m (usable x x₁ x₂) handshakeError valid = valid
 preservesPolicy m (usable x x₁ x₂) authenticationError valid = valid
 
+```
+
+A constructor for a usable connection can describe combinations that the machine
+would never produce. `Reachable` requires a path from the start. `reachablePolicy`
+carries the invariant through that path. Compare `noRequiredPlaintext` with
+`handshakeFailureNeverDowngrades`. One excludes a destination under particular
+policies. The other rules out a specific transition for every mode.
+
+```agda
 data Reachable (m : Mode) : State → Set where
   initial : Reachable m connecting
   next : ∀ {s} → Reachable m s → (event : Event) → Reachable m (Result.state (step m s event))

@@ -3,18 +3,17 @@
 Reject control characters where one line of visible text is required. A newline
 inside a label can turn one value into two apparent entries.
 
-Interpret blank text, separators and control characters consistently. Preserve the
-original content for evidence. Use only the normalization permitted for the field
-being checked. A field that requires an explanation must contain more than
-spacing.
-
-**Example.** A newline in a single-line label would put part of the label on
+A newline in a single-line label would put part of the label on
 another line.
 
-**Tradeoffs.** Silently stripping controls keeps the request moving but changes
+Silently stripping controls keeps the request moving but changes
 the supplied label.
 
-## Formal specification
+Rejecting a control character and recognizing an authorization scheme solve
+different problems. `NoControls` scans the entire value. `Bearer` checks six
+positions with a choice of upper or lower case at each. An extra character fails
+even if the first six match. This comparison permits variation in the scheme name
+without lowercasing the credential itself.
 
 ```agda
 {-# OPTIONS --safe #-}

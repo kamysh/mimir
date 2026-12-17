@@ -3,18 +3,16 @@
 Resolve the review against the reservations made for that submission. Resolving a
 short local name globally could pick a declaration from another experience.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** An assessment names a candidate declared in this review. Resolve it
+An assessment names a candidate declared in this review. Resolve it
 before checking the target.
 
-**Tradeoffs.** Treating the local key as a permanent identifier would leak a
+Treating the local key as a permanent identifier would leak a
 temporary name into storage.
 
-## Formal specification
+A candidate review starts with local names and ends with references to durable
+objects. A failure halfway through resolution must leave the caller with no partial
+review to publish. `Prepared` keeps the reservation and resolution results together.
+`allBindingsReserved` checks their connection.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -90,6 +88,13 @@ everyCandidateReturned : ∀ {occupied before requested} (receipt : Prepared occ
   length (Prepared.bindings receipt) ≡ length (Review.candidates requested)
 everyCandidateReturned receipt = Batch.countExact (Prepared.reservations receipt)
 
+```
+
+Replacing a name with an identity should not rewrite the assessment attached to it.
+These final preservation statements protect the input that resolution has no
+authority to reinterpret.
+
+```agda
 assessmentsPreserved : ∀ {occupied before requested} (receipt : Prepared occupied before requested) →
   length (Review.assessments (materialized receipt)) ≡ length (Review.assessments requested)
 assessmentsPreserved {requested = requested} receipt = Resolution.Apply.assessmentCountPreserved

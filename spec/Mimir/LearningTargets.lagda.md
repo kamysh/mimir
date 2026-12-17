@@ -3,11 +3,15 @@
 Restrict changes to eligible targets. Reading a shared claim for context does not
 itself give a project review permission to rewrite it.
 
-**Example.** A global belief can explain a project result without becoming a target for an update from that project.
+A global belief can explain a project result without becoming a target for an update from that project.
 
-**Tradeoffs.** Treating visibility as permission saves a check but would let one project silently affect every reader. Exact ownership keeps writes local.
+Treating visibility as permission saves a check but would let one project silently affect every reader. Exact ownership keeps writes local.
 
-## Formal specification
+A global belief can be visible during project search. That visibility cannot
+authorize a project review to modify a shared claim. `ExactProject` asks a stronger
+question than retrieval does. `globalCannotBeChanged` and `missingCannotBeChanged`
+distinguish a target outside the reviewer’s authority from a target the store cannot
+find.
 
 ```agda
 {-# OPTIONS --safe #-}

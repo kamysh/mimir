@@ -3,17 +3,16 @@
 Make a reservation visible with its corresponding node. A separately committed
 reservation could survive a failed insertion and block a corrected review.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
+A reserved ID must become visible alongside its new node.
 
-**Example.** A reserved ID must become visible alongside its new node.
-
-**Tradeoffs.** Writing the reservation first risks leaving a reference to a
+Writing the reservation first risks leaving a reference to a
 nonexistent lesson.
 
-## Formal specification
+A registry entry can point at an existing node whose body differs from the promised
+declaration. Counting identities would miss this defect. `bodyMatches` checks the
+content and `Consistent` connects registry and graph in the same world.
+`batchRetains` is needed because making the new nodes consistent would be a poor
+substitute for preserving earlier ones.
 
 ```agda
 {-# OPTIONS --safe #-}

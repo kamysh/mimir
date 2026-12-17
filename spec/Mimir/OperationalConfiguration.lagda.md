@@ -3,17 +3,16 @@
 Check format compatibility before applying operational settings. A value with a
 familiar name in a newer format might have changed meaning.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
-
-**Example.** A process starts with an obsolete configuration version. Explain
+A process starts with an obsolete configuration version. Explain
 the required upgrade.
 
-**Tradeoffs.** Guessing defaults could change which directories receive state.
+Guessing defaults could change which directories receive state.
 
-## Formal specification
+A logger can successfully open an unintended directory if a service starts
+elsewhere. Requiring an absolute directory makes the destination independent of
+launch context. `admit` checks the configuration contract after decoding.
+`acceptedVersion` and `acceptedDirectory` are the facts startup can recover without
+repeating the checks.
 
 ```agda
 {-# OPTIONS --safe #-}

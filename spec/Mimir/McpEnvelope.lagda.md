@@ -3,18 +3,11 @@
 Separate requests carrying an identifier from notifications. Manufacturing an
 identifier would create a response that no caller requested.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A tool call without an ID cannot be correlated. A notification does
+A tool call without an ID cannot be correlated. A notification does
 not need a reply.
 
-**Tradeoffs.** Inventing IDs lets the server respond but leaves the caller
+Inventing IDs lets the server respond but leaves the caller
 unable to match the result.
-
-## Formal specification
 
 ## Check the envelope before granting dispatch
 
@@ -24,6 +17,11 @@ even when the ID is valid. Ignoring the version makes incompatible clients
 look healthy. Reject duplicate object members recursively in the JSON reader
 before extraction. Last-occurrence normalization below concerns constructed
 values only. It gives no permission to accept repeated keys on the wire.
+
+There are two questions to ask about an identifier. Was the field supplied at all?
+If supplied, can its value identify a request? `Identity` retains the first fact so
+that an explicit invalid value does not silently acquire the semantics of a
+notification.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -102,6 +100,14 @@ acceptsSupported (textual _) = refl
 acceptsSupported (signedInteger _) = refl
 acceptsSupported (unsignedInteger _) = refl
 
+```
+
+Completeness alone would still allow an implementation that admitted floats as well
+as integers. This converse recovers a supported constructor from every positive
+test. It begins after JSON decoding. The classification of a numeric token by a real
+parser requires its own evidence.
+
+```agda
 onlySupported : ∀ id → usable id ≡ true → Supported id
 onlySupported (identity false _) ()
 onlySupported (identity true (JSON.string text)) _ = textual text

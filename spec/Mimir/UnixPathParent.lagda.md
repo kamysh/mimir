@@ -3,17 +3,16 @@
 Choose the containing directory from path components. A trailing separator must
 not fabricate a child whose name is empty.
 
-Preserve the operating system’s path identity. Check path components and file
-metadata at the boundary required by the operation. A convenient display spelling
-cannot substitute for a checked path when deciding which directory to use.
-
-**Example.** The parent of /a/b/ is /a after trailing separators are accounted
+The parent of /a/b/ is /a after trailing separators are accounted
 for.
 
-**Tradeoffs.** Cutting at the last slash is easy but can return the original
+Cutting at the last slash is easy but can return the original
 directory.
 
-## Formal specification
+Finding a parent by deleting everything after the last slash mishandles an input
+with trailing separators. `Cursor` records the last meaningful endpoint while
+scanning the original components. `meaningfulNonempty` supplies evidence that the
+remembered component has content.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -108,6 +107,14 @@ Parent path = Σ Path (λ shorter → length shorter < length path)
 atEndpoint : ∀ path → Fin (length path) → Parent path
 atEndpoint path index = take (toℕ index) path , ≤-<-trans (takeBound (toℕ index) path) (toℕ<n index)
 
+```
+
+The endpoint is used to form the parent before `walk` continues towards earlier
+ancestors. This order matters to directory checking because each prefix must be
+checked as a path in its own right. The walk describes names. Actual ownership comes
+from separate metadata observations.
+
+```agda
 parent : (path : Path) → Maybe (Parent path)
 parent path = map (atEndpoint path) (Cursor.previous (scanPath path))
 

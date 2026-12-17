@@ -4,18 +4,17 @@ Check revisions after obtaining the required authority. A competing correction
 between the initial read and publication changes the decision even if the
 proposed text is unchanged.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A second writer updates the source before this transaction takes
+A second writer updates the source before this transaction takes
 its lock. Recheck the expected revision.
 
-**Tradeoffs.** Trusting the earlier read shortens the transaction but risks
+Trusting the earlier read shortens the transaction but risks
 overwriting a correction.
 
-## Formal specification
+A reviewer can prepare an accurate proposal and lose the race to another writer
+before submission. The transaction has to decide against the state protected by its
+own lock. The early declarations separate the decision from its outcome. A
+replacement can still fail to write or commit. A replay can return a value without
+applying another change.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -106,6 +105,14 @@ module Over (State Value Failure : Set) (database key : ℕ) where
   afterWrite tx value (inj₁ detail) = close tx (λ cleanup → failed writing detail (just cleanup))
   afterWrite tx value (inj₂ tt) = E.ask (commit tx) (λ reply → E.done (committedOutcome value reply))
 
+```
+
+All three branches own a transaction by the time they reach this decision. Rejection
+and replay have opposite meanings for the caller, yet neither has a replacement to
+install. Both can release the transaction by rolling back. A replacement must wait
+for the write reply before requesting commit.
+
+```agda
   decide : Transaction → Decision → E.Script Outcome
   decide tx (reject detail) = close tx (refused detail)
   decide tx (replay value) = close tx (replayed value)
@@ -252,6 +259,15 @@ module Over (State Value Failure : Set) (database key : ℕ) where
 
   -- Allocation is an observation on the already locked handle. It does not
   -- publish the pending owner/key rows independently of the enclosing write.
+```
+
+An item may need the identifier assigned to an earlier item in the same proposal.
+Allocating all IDs in advance would do unnecessary work on replay. `Allocation`
+represents a request and the continuation that can use its answer. `Resolves`
+relates the resulting evidence to a decision, and `executeAllocation` keeps the
+requests within the transaction.
+
+```agda
   data Allocation (A : Set) : Set where
     resolved : A → Allocation A
     reserve : IdentityRequest → (Failure ⊎ UUID → Allocation A) → Allocation A
@@ -303,6 +319,24 @@ module Over (State Value Failure : Set) (database key : ℕ) where
 
   -- Read and write require a successful lock receipt on this handle.
   -- Commit and cleanup receipts close and release the owned transaction.
+```
+
+Consider a lock refusal. The caller still owns an open transaction, so it must be
+able to roll back. It cannot read or write protected state. A single “inside” flag
+would fail to make that distinction. `Allowed` indexes each event by its starting
+and ending authority.
+
+| Before | Observed event | After |
+| --- | --- | --- |
+| Outside | Begin succeeds | Opened for the returned transaction |
+| Outside | Begin fails | Finished with nothing to release |
+| Opened | Lock fails | Still opened, rollback available |
+| Opened | Lock succeeds | Held for this transaction |
+| Held | Read, write or allocate | Held |
+| Held | Commit reply | Finished |
+| Opened or held | Rollback reply | Finished |
+
+```agda
   data Scope : Set where
     outside finished : Scope
     opened held : Transaction → Scope
@@ -446,6 +480,15 @@ module Over (State Value Failure : Set) (database key : ℕ) where
 
   -- Private preparation ends either with confirmed cleanup or with the one
   -- transaction that is ready to commit. It cannot publish business changes.
+```
+
+Preparation can pause with resources still owned. Closing every transaction as soon
+as preparation returns would invalidate the state needed to publish. Leaving every
+transaction open would leak resources on finished branches. Compare
+`completedPreparationIsClosed` with `readyPreparationOwnsTransaction`. They recover
+the obligations from the distinct results.
+
+```agda
   module Staging (plan : State → Allocation Decision) where
     NoCommit : Effect → Set
     NoCommit (commit tx) = ⊥
@@ -562,6 +605,14 @@ module Over (State Value Failure : Set) (database key : ℕ) where
       StagedScope scope (P.done (ready tx proposed value)) → scope ≡ held tx
     readyPreparationOwnsTransaction (prepared tx proposed value) = refl
 
+```
+
+The empty trace after completion rules out a second use of the same finished scope.
+`exactReplayOnlyRollback` and `rejectionOnlyRollback` are narrower. They identify
+the cleanup remaining after the decision, even though the earlier transaction may
+have performed several reads.
+
+```agda
   finishedNoEffects : ∀ {events after} → Trace finished events after → events ≡ []
   finishedNoEffects (empty .finished) = refl
   finishedNoEffects (more () rest)

@@ -3,18 +3,17 @@
 Match the learning contract before exchanging typed observations. Sharing a tool
 name is insufficient if two peers disagree on the meaning of a revision.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** Both peers support learning but disagree on the required contract
+Both peers support learning but disagree on the required contract
 version. Decline the session.
 
-**Tradeoffs.** Guessing compatibility from similar names risks interpreting a
+Guessing compatibility from similar names risks interpreting a
 field under the wrong rules.
 
-## Formal specification
+A newer reviewer may expect evidence coverage that an older peer does not advertise.
+Assuming support from a successful connection would postpone the incompatibility
+until a real review. `Compatible` identifies the required combination. `roundTrip`
+covers the wire vocabulary. `acceptedSupportsCoverage` and `acceptedPreservesLegacy`
+describe what the admission decision adds beyond decoding.
 
 ```agda
 {-# OPTIONS --safe #-}

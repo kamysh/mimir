@@ -3,18 +3,18 @@
 Check the contributions and the result of recomputation. A failure to calculate a
 new estimate cannot authorize storing an unrelated default.
 
-Use the current evidence for affected beliefs, including still-active inputs
-outside the set being updated. Keep a hypothetical intervention separate from a
-change to stored beliefs. Recalculation must preserve independent support and
-avoid counting the same contribution twice.
-
-**Example.** If the new estimate is undefined, the previous estimate cannot
+If the new estimate is undefined, the previous estimate cannot
 stand in for a successful calculation.
 
-**Tradeoffs.** Reusing the old value preserves availability but falsely
+Reusing the old value preserves availability but falsely
 associates it with the new evidence.
 
-## Formal specification
+Two votes in equal proportions and two hundred votes in equal proportions can have
+the same mean. A reader still needs to know how much evidence lies behind it. `mean`
+uses the ratio when the total is positive and a neutral half otherwise. `confidence`
+measures the excess over two units of mass on a scale that saturates at two hundred.
+Saturation keeps confidence bounded at the cost of losing distinctions above that
+point.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -64,6 +64,14 @@ unitInterval value = (0.0 ≤ᵇ value) ∧ (value ≤ᵇ 1.0)
 -- These are application admission rules over supplied Float operations.
 -- Zero evidence is allowed; negative/nonfinite counts and an overflowing
 -- total are not made valid by a clamped mean or confidence.
+```
+
+Two finite inputs can have a nonfinite sum. Checking each separately would let a
+broken denominator enter the calculation. The record requires evidence about the
+total as well. The later `Calculation` interface exposes the result a caller may
+use. It supplies no convergence proof for an arbitrary numerical solver.
+
+```agda
 record ValidCounts (value : Beta) : Set where
   field
     finiteAlpha : Scores.finite (Beta.alpha value) ≡ true

@@ -3,18 +3,16 @@
 Supply the result of the actual guarded operation. Returning a plausible success
 before execution could report a review that never reached storage.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A valid tool name accompanies malformed arguments. Return
+A valid tool name accompanies malformed arguments. Return
 correction guidance before attempting the operation.
 
-**Tradeoffs.** Executing first risks a side effect from a rejected request.
+Executing first risks a side effect from a rejected request.
 
-## Formal specification
+Distinguish misspelling a tool from passing malformed arguments to a known tool. The
+first case should point the caller back to discovery. The second should explain the
+offending fields. `Diagnostic` preserves the distinction before execution. `Success`
+then ties a projected value to the named, decoded operation through `successWitness`
+and `successHasSource`.
 
 ```agda
 {-# OPTIONS --safe #-}

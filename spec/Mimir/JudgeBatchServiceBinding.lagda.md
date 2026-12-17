@@ -4,17 +4,16 @@ Use the same application service to select work and verify results. Reading an
 old local report would make a previously failed submission look permanently
 pending.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** A source changes between selection and readback. Compare the
+A source changes between selection and readback. Compare the
 returned identity and revision to the original selection.
 
-**Tradeoffs.** Using the latest row alone can credit work to the wrong revision.
+Using the latest row alone can credit work to the wrong revision.
 
-## Formal specification
+The batch layer names intentions such as “load pending work”. A service needs
+arguments for a particular request. `byID` and `pendingArgs` distinguish looking up
+an existing subject from discovering work. Confusing the two makes a completed
+subject invisible during reconciliation. `selectionCalls` and `readbackCalls`
+provide the two routes through the binding.
 
 ```agda
 {-# OPTIONS --safe #-}

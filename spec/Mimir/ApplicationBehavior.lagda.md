@@ -34,13 +34,13 @@ and the next decision available to each participant.
    retirement under policy or deletion. These operations have different
    consequences for history.
 
-**Example.** A team looks up a deployment procedure but never runs it.
+A team looks up a deployment procedure but never runs it.
 That lookup changes no success count. Later they try it and record a
 timeout. Correcting the timeout to an observed failure changes the same
 incident. A review can now limit the procedure to smaller deployments.
 The first lookup still contributes nothing.
 
-**Alternatives.** Deriving lessons immediately from search activity gives
+Deriving lessons immediately from search activity gives
 fast feedback at the cost of inventing use. Rewriting the original observation
 in place makes reads cheap but loses the reason for a reversal. Separate
 observations, decisions and current contributions require more storage and
@@ -55,13 +55,13 @@ its contribution are separate choices. Causal projection answers a hypothetical
 question. Recomputing a belief, decaying it and retiring it are explicit
 changes. A user asking for a projection authorizes none of them.
 
-**Example.** A handbook says a deployment requires approval. Indexing its
+A handbook says a deployment requires approval. Indexing its
 replacement makes the updated paragraph searchable. Reading it, citing it
 with zero weight, adding supporting evidence and deleting an obsolete claim
 have four different effects. A request to forget the project removes owned
 knowledge and dependent links while preserving other projects.
 
-**Alternatives.** Automatically asserting every similar passage would reduce
+Automatically asserting every similar passage would reduce
 manual linking but treat similarity as evidence. Requiring a separate
 decision costs an extra action and makes the origin and weight inspectable.
 
@@ -72,6 +72,12 @@ that may change it. Classifying a request as a change only permits entering
 the corresponding guarded operation. It grants no general write permission.
 The distinction concerns business data. Startup, private operational logs
 and delivery of the result have their own contracts.
+
+A caller reading a lesson and one replacing it may supply exactly the same
+identifier. The identifier alone cannot determine which effects to permit. `Inquiry`
+and `Change` classify the business purpose before `purpose` associates individual
+requests with it. This makes an additional way of expressing an existing request
+cheap, while a genuinely new effect needs a place in the classification.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -151,6 +157,15 @@ purpose P.reembed = change restoreSearch
 
 -- The frame is the work attributable to this operation. Concurrent actors
 -- have their own transitions. A read can see their effects without causing them.
+```
+
+A read can return different information when the world changes underneath it. The
+property we need of the read itself is that it leaves the protected state alone.
+Look at the world parameters of `Frame` and the evidence demanded by `Execution` to
+see which changes are permitted. The source of that evidence remains a separate
+obligation.
+
+```agda
 data Frame (before : Store.World) : Purpose → Store.World → Set where
   unchanged : ∀ q → Frame before (observe q) before
   governed : ∀ c after → Frame before (change c) after
@@ -187,12 +202,12 @@ field guidance and no business execution. A local control may also inspect
 or change configuration, request contextual help, or ask the review owner to
 act. Those permissions cannot be used as a second way to write knowledge.
 
-**Example.** Asking for a causal projection from two clients with the same
+Asking for a causal projection from two clients with the same
 subject and assumed value authorizes the same read. Rendering a table in
 one client or returning structured rows in another cannot authorize storing
 the projected probabilities.
 
-**Alternatives.** Granting authority from the name of a command is convenient
+Granting authority from the name of a command is convenient
 but misses a decoder that swaps identifiers or selects the wrong request.
 Requiring evidence of the decoded request and its guarded run makes such a
 mismatch visible. It also means each new entry point needs a binding.
@@ -211,6 +226,14 @@ module Binding (conversion : Library.Contract) where
     authority left ≡ authority right
   sameMeaning _ _ = refl
 
+```
+
+Starting a watcher has operational consequences even if no belief changes. Calling
+every such action a query would hide that responsibility. `control` assigns
+administrative commands their own purposes, including the distinction between
+investigating a case and attempting recovery.
+
+```agda
 data Control : Set where
   establish inspectSettings upgradeSettings verifyJudge watchWork
     inspectProgress investigate inspectAttempt manageReminders recover supplyContext

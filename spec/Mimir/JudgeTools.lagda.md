@@ -3,15 +3,10 @@
 Retain the operation behind each permitted name. Reading a document and reading a
 belief use different argument rules even when their text is similar.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** The reviewer can request a source history without gaining
+The reviewer can request a source history without gaining
 permission to delete a project.
 
-**Tradeoffs.** Offering the entire public tool set simplifies discovery but
+Offering the entire public tool set simplifies discovery but
 grants irrelevant operations.
 
 ## Locating support
@@ -22,7 +17,11 @@ request strands the reviewer. Removing that search would reduce the exposed
 surface but also prevent verification. Permit scoped search under the same
 project and result limits as the other evidence searches.
 
-## Formal specification
+Represent the authorized operation once and derive the textual lookup from it. Two
+independently edited lists could advertise a name that decoding rejects.
+`everyAllowedNameAccepted` checks that direction. `decodedNamePreserved` checks the
+converse risk of recognizing a name as a different operation. Permission to use it
+on a particular source is decided later.
 
 ```agda
 {-# OPTIONS --safe #-}

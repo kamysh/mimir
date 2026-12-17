@@ -4,18 +4,16 @@ Check the complete finite selection. Two references can each be valid and still
 form an invalid duplicate pair. Looking at the first occurrence alone misses the
 conflict.
 
-Keep keys distinct and preserve unrelated entries when updating one item. When
-every input requires a result, a missing match must remain visible to the caller.
-A failure to resolve one reference cannot silently shorten the requested
-operation.
-
-**Example.** The list A, B, A repeats a reference even when each individual
+The list A, B, A repeats a reference even when each individual
 lookup succeeds.
 
-**Tradeoffs.** Checking only membership is faster but misses duplicates far
+Checking only membership is faster but misses duplicates far
 apart.
 
-## Formal specification
+Taking zero entries from a list is a defined operation. Requesting a result limit of
+zero is a separate application decision. `limitResults` implements the former and
+`validSelection` makes the latter explicit. A response with fewer entries than
+requested can satisfy `withinSelection` even when there are no matches.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -94,6 +92,14 @@ maybeEqual eq (just x) (just y) with eq x y
 ... | yes refl = yes refl
 ... | no different = no (λ { refl → different refl })
 
+```
+
+The later proofs need to say which key is present, not merely how many entries
+exist. The parameter supplies equality on that key type. `Unique` then excludes
+repetitions and `presentAbsentContradiction` rules out simultaneously claiming
+presence and absence for the same key.
+
+```agda
 module Equality (A : Set) (_≟_ : (x y : A) → Dec (x ≡ y)) where
   Present : A → List A → Set
   Present x = Any (x ≡_)

@@ -3,18 +3,17 @@
 Each external action determines the kind of reply that can resume it. A clock
 reading cannot count as confirmation of a database write.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** A file request can return bytes or a read error. A successful
+A file request can return bytes or a read error. A successful
 database insert cannot answer it.
 
-**Tradeoffs.** One common reply type simplifies storage but lets impossible
+One common reply type simplifies storage but lets impossible
 replies enter the next step.
 
-## Formal specification
+A precomputed list of calls cannot express “read the next page only if the first
+page says more exist”. A `Script` instead finishes with a value or asks for an
+effect and supplies a continuation for its particular reply. `Runs` describes the
+resulting evidence. The indirection costs a reply argument at each step but makes
+dependencies explicit.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -65,6 +64,13 @@ module Protocol (Effect : Set) (Reply : Effect → Set) where
 
   -- A process can disappear at any boundary. Prefixes retain all receipts
   -- already observed and the continuation that has not executed.
+```
+
+Imagine stopping just after the first page. There is no final result to justify a
+complete run. A prefix keeps the remaining program so a later segment must start at
+the right continuation. `prefixAppend` expresses precisely that requirement.
+
+```agda
   data Prefix {Result : Set} : Script Result → List Event → Script Result → Set where
     stopped : ∀ program → Prefix program [] program
     replied : ∀ effect continuation reply {events residual} →
@@ -76,6 +82,15 @@ module Protocol (Effect : Set) (Reply : Effect → Set) where
   prefixAppend (stopped _) second = second
   prefixAppend (replied effect next reply rest) second = replied effect next reply (prefixAppend rest second)
 
+```
+
+Counting only completed executions would let an interrupted prefix consume an
+arbitrary allowance. The `ask` case of `Bounded` charges before the reply and
+requires every possible continuation to fit what remains. `prefixBounded` therefore
+applies even before the client knows the result. The chosen cost function determines
+what resource has actually been bounded.
+
+```agda
   module Counting (cost : Effect → ℕ) where
     count : List Event → ℕ
     count [] = 0

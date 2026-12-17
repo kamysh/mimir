@@ -3,18 +3,16 @@
 Preserve the stage at which a source failed. A failure to read a file calls for a
 different remedy from a syntax error in a file that was read successfully.
 
-Identify the failing operation and retain enough information for diagnosis under
-the configured retention policy. Distinguish a missing limit from a zero limit.
-Keep local operational information separate from durable task data. Respect the
-rejection rule for invalid replies.
-
-**Example.** A missing file and an invalid line in a readable file require
+A missing file and an invalid line in a readable file require
 different corrections.
 
-**Tradeoffs.** One load error is easier to propagate but forces the operator to
+One load error is easier to propagate but forces the operator to
 guess where to look.
 
-## Formal specification
+A parser may report a position measured in bytes while the operator sees characters.
+`Failure` keeps the input extent with the explanation. `display` is the human
+projection. Retaining the structured failure lets a caller distinguish a read
+problem from an error in the supplied JSON without interpreting the wording.
 
 ```agda
 {-# OPTIONS --safe #-}

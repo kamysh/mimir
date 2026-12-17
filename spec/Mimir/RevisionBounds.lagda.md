@@ -3,17 +3,16 @@
 Refuse an exhausted revision counter. Reusing a smaller value would let an old
 request appear current.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
+At the final permitted revision, reject another increment.
 
-**Example.** At the final permitted revision, reject another increment.
-
-**Tradeoffs.** Wrapping would reuse an earlier version and invalidate stale-
+Wrapping would reuse an earlier version and invalidate stale-
 write checks.
 
-## Formal specification
+A versioning argument over natural numbers always has a successor. A signed database
+counter has a last value. `Limited` carries a maximum and `Cell` packages bounds on
+both counters. `submit` checks the expected value strictly below the maximum before
+using the underlying decision, even before considering a replay.
+`acceptedRevisionsFit` is the storage consequence of admitting only bounded cells.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,17 +3,16 @@
 Match each provider result to its input position. If two vectors claim the same
 position, guessing that one belongs to the missing position would corrupt search.
 
-Associate every prepared vector with the input that produced it. Check the
-complete response before publishing missing vectors. A failure or ambiguous
-association must not cause the next vector to be assigned to the wrong source.
-
-**Example.** Two results claiming position zero cannot establish which vector
+Two results claiming position zero cannot establish which vector
 belongs at position one.
 
-**Tradeoffs.** Trusting arrival order avoids bookkeeping but can attach a vector
+Trusting arrival order avoids bookkeeping but can attach a vector
 to the wrong text.
 
-## Formal specification
+A provider can send vectors in a different order from the input rows. Zipping the
+two lists works only when the order and lengths happen to match. `extract` locates a
+requested position and consumes it. `extractionPermutesKeys` accounts for the
+remaining positions, making accidental reuse visible.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -123,6 +122,14 @@ module Batch (Scalar : Set) (dimension : ℕ) where
 
   data Error : Set where missingIndex extraRows wrongDimension : Error
 
+```
+
+A short answer must fail even if every vector returned so far has the right
+dimension. `noSilentTruncation` covers the missing suffix.
+`everyInputPositionExactlyOnce` and `firstOutputHasCorrectIndex` say more than mere
+length equality. They link output to the original input order.
+
+```agda
   align : (offset count : ℕ) (rows : List Row) →
     Error ⊎ Σ (Vec (Vec Scalar dimension) count) (Aligned offset count rows)
   align offset zero [] = inj₂ ([] , done)

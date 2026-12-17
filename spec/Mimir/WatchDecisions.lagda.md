@@ -9,7 +9,7 @@ can outlive the process. A refused model reply must never create such a case.
 
 ## Give the rest of the queue a turn
 
-**Example.** The oldest observation receives two malformed replies. A
+The oldest observation receives two malformed replies. A
 batch size of one would let it monopolize every immediate scan. Remember
 only the identity and source revision for this cycle. Apply the exclusion
 before taking the batch limit. The next observation can now proceed.
@@ -22,12 +22,17 @@ Resetting everything on each arrival is cheaper to implement but could
 keep sending A to the provider indefinitely. A deliberate retry, a
 configuration reload or a restart permits another attempt. On restart reconstruct genuine saved cases and begin a new cycle.
 
-**Alternatives.** A permanent exclusion is easy to query but would leave
+A permanent exclusion is easy to query but would leave
 a person responsible for a protocol error. Retrying immediately avoids
 temporary state but can starve every other observation. Keeping a transient
 set requires the owner to distinguish a rescan from an external wake.
 It also requires a revision check. A list of identifiers alone cannot
 distinguish an edited source from the one whose turn was exhausted.
+
+A watcher must distinguish a wake that changes the available evidence from another
+look at the same failed revision. Making every wake forget prior failure would spend
+a new attempt on each unrelated arrival. The cycle records which work to skip and
+the conditions under which to reconsider it.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -143,6 +148,14 @@ module Monitor (Bytes Scope Settings : Set)
   data Response : Set where
     listen validate restoreAccess restoreFile : Response
 
+```
+
+A missing file on the first observation and a file that vanished after use tell
+different stories. The pairs in `compare` preserve that distinction. Arming the
+listener before comparing the observations closes a gap in which a second edit could
+otherwise go unnoticed.
+
+```agda
   compare : Observation → Observation → Response
   compare _ unreadable = restoreAccess
   compare absent absent = listen
@@ -166,6 +179,20 @@ module Monitor (Bytes Scope Settings : Set)
   data Action : Set where
     awaitCorrection keep retireAffected drain : Action
 
+```
+
+A changed scope can invalidate the meaning of every in-flight request. Retiring a
+subset is enough only when the scope agrees. `changeOfScopeDrains` rules out that
+shortcut when it differs.
+
+| Validated replacement | Decision |
+| --- | --- |
+| Absent | Await correction |
+| Same scope and settings | Keep working |
+| Same scope with different settings | Retire affected work |
+| Different scope | Drain the old scope |
+
+```agda
   apply : Scope → Settings → Maybe (Scope × Settings) → Action
   apply _ _ nothing = awaitCorrection
   apply current settings (just (next , revised)) with sameScope current next

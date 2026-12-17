@@ -3,17 +3,16 @@
 Resolve the chosen state location once. Falling back to a new directory after a
 read failure could make an old incident appear resolved.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** An operator selects a state directory for a second watcher. Read
+An operator selects a state directory for a second watcher. Read
 that directory consistently.
 
-**Tradeoffs.** Mixing in default files can show an unrelated incident.
+Mixing in default files can show an unrelated incident.
 
-## Formal specification
+A relative override may point somewhere different after a working-directory change.
+The resolution operations expose the base before the directory walk begins.
+`explicitPrecedence` protects a deliberate selection against default discovery.
+`missingHomeStops` prevents an unavailable fallback from silently selecting the
+caller’s directory. `checkParentsExact` describes the resulting inspection work.
 
 ```agda
 {-# OPTIONS --safe #-}

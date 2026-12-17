@@ -3,18 +3,17 @@
 Interpret an accepted input once at the boundary. Converting the same confidence
 independently on each path could produce two different admission decisions.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** A confidence of one half enters both calculations through the same
+A confidence of one half enters both calculations through the same
 conversion.
 
-**Tradeoffs.** Independent conversions are easy to add but can disagree near a
+Independent conversions are easy to add but can disagree near a
 rounding boundary.
 
-## Formal specification
+A finite input arrives as a signed binary word. Evaluating the unsigned magnitude
+first and applying the stored sign separately keeps the sign decision visible even
+at zero. `number` returns no floating value on the nonfinite branch. This adapter
+describes how an admitted word enters the application. It supplies no general
+rounding guarantee for subsequent arithmetic.
 
 ```agda
 {-# OPTIONS --safe #-}

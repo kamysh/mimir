@@ -4,17 +4,15 @@ Reject a malformed judge section even when ordinary knowledge queries can run.
 Starting with unintended provider settings could send a review to the wrong
 backend.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
+A command backend needs an executable before review can begin.
 
-**Example.** A command backend needs an executable before review can begin.
-
-**Tradeoffs.** Early checks delay startup slightly but prevent assigning work to
+Early checks delay startup slightly but prevent assigning work to
 an unusable backend.
 
-## Formal specification
+Parse the provider choice before using its settings. An option that is meaningful
+for one backend can be misleading for another. `Backend`, `Provider` and `Effort`
+keep those questions separate, while `positive` excludes a count that would give the
+worker no work to do.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -232,6 +230,13 @@ configAccess owner file parents = does (Metadata.regular? (Metadata.Metadata.kin
   (does (Mask.clear? (Metadata.Metadata.mode file) Metadata.privateMask) ∨
    any (λ p → does (Metadata.ownedPrivate? owner p)) parents)
 
+```
+
+Even valid settings can come from the wrong file. Trace `inspect` and `resolved`
+alongside `absolutize`. Resolving relative names once makes the chosen base visible
+to the rest of the run. The filesystem observations are inputs to this argument.
+
+```agda
 module Load (conversion : Conversion.Contract) (sizeMaximum : ℕ) (libraries : Libraries)
   (unix : Bool) (owner : Metadata.UserId) where
   module D = Decode conversion sizeMaximum

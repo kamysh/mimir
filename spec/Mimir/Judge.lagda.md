@@ -3,18 +3,17 @@
 A finished attempt and a completed batch are different. If one source is still
 pending, report partial progress even when a worker has returned normally.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** A reviewer says it finished. Confirm the stored revision
+A reviewer says it finished. Confirm the stored revision
 independently.
 
-**Tradeoffs.** Trusting the message saves a read but can acknowledge an unsaved
+Trusting the message saves a read but can acknowledge an unsaved
 decision.
 
-## Formal specification
+Suppose three items were selected and only two have receipts. A majority rule would
+report success and hide the remaining obligation. `Confirmed` asks a question about
+one item. `allConfirmed` lifts it to the batch. Inspect the empty and nonempty paths
+separately, since a predicate over an empty list can hold without any work having
+occurred.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -111,6 +110,13 @@ module Completion where
     impossible ()
 
   -- A model's completion claim cannot affect the final verdict.
+```
+
+A model can claim success while the write is still in flight.
+`model-claim-does-not-acknowledge` isolates exactly this source of false progress by
+comparing the result in the presence of that claim with the receipt-based decision.
+
+```agda
   finishWithClaim : Bool → List Receipt → Bool → Status
   finishWithClaim claim rs failed = finish rs failed
   model-claim-does-not-acknowledge : ∀ claim₁ claim₂ rs failed →

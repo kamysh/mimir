@@ -4,14 +4,10 @@ Prepare missing vectors for the selected records. A vector generated for an
 earlier statement cannot be attached to a different statement just because its
 position is unchanged.
 
-Associate every prepared vector with the input that produced it. Check the
-complete response before publishing missing vectors. A failure or ambiguous
-association must not cause the next vector to be assigned to the wrong source.
-
-**Example.** After losing a commit reply, a fresh run checks which current
+After losing a commit reply, a fresh run checks which current
 statements still lack vectors.
 
-**Tradeoffs.** Replaying a saved batch avoids fresh selection but can overwrite
+Replaying a saved batch avoids fresh selection but can overwrite
 work or use obsolete text.
 
 At commit time compare the entire missing set, including the source text.
@@ -22,7 +18,10 @@ membership would accept A twice, so the proposed keys must also be unique.
 The provider response is paired with its request text. This checks association,
 without assuming that a vector is a good representation of the text.
 
-## Formal specification
+Suppose a batch needs three new vectors and the provider returns two. Saving those
+two would make progress visible sooner but would require readers to recognize a
+partly refreshed collection. The preparation step checks the keys against the
+requested rows before handing the result to the transaction.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -158,6 +157,11 @@ error. Report uncertainty and direct the caller to rerun `mimir reembed`.
 The retry reads the current missing set on a fresh connection. Blindly
 replaying the old batch saves a read but can overwrite newer work. Claiming
 rollback could also mislead an operator investigating already visible rows.
+
+Losing the reply after the final write creates uncertainty for the caller.
+`noPartialOutcome` restricts the possible worlds even in that case. The caller still
+needs evidence to choose between them. Retrying on the assumption that every lost
+reply means rollback would conflate a communication failure with a storage decision.
 
 ```agda
 module Acknowledgement (ids : List UUID) (material : PreparedVectors ids) where

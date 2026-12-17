@@ -3,19 +3,17 @@
 Check the address form supported by notification delivery. Accepting an empty
 destination would turn a settings error into repeated delivery failures.
 
-Validate delivery settings and the destination before attempting delivery. A
-notice identifies the problem, who can act and how to proceed. Supervise each
-delivery with its own timeout, cleanup and configured retry allowance. Keep review
-work independent of delivery failure. Protect credentials throughout refresh and
-delivery.
-
-**Example.** An address with a domain and no mailbox gives the sender no
+An address with a domain and no mailbox gives the sender no
 recipient.
 
-**Tradeoffs.** Checking the supported form catches typos early but cannot prove
+Checking the supported form catches typos early but cannot prove
 delivery.
 
-## Formal specification
+A destination must survive splitting into a mailbox and a domain. Counting one
+separator would still permit an empty side. `Address` states the requirements on the
+whole input and `ParsedValid` describes the pieces. `parsedToAddress` and
+`addressToParsed` connect the two descriptions. They establish the supported syntax
+without claiming a domain exists or will accept mail.
 
 ```agda
 {-# OPTIONS --safe #-}

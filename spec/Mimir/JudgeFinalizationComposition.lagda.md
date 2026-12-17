@@ -3,18 +3,17 @@
 Relate the incident and status to the same completed attempt. A status from an
 older run cannot justify clearing the current incident.
 
-Record the affected source and what could resolve its obstruction. Keep repeated
-observations of the same episode together. A new question has its own identity.
-Reconcile recorded progress against the affected work before announcing recovery.
-Report local recording failures separately from the review outcome.
-
-**Example.** Yesterday’s successful batch cannot clear an incident raised by
+Yesterday’s successful batch cannot clear an incident raised by
 today’s failed batch.
 
-**Tradeoffs.** Using the last available status tolerates missing records but can
+Using the last available status tolerates missing records but can
 report a false recovery.
 
-## Formal specification
+An idealized finalizer could simply assume the incident update succeeded. Here
+`Receipt` describes what the binding must supply to answer the finalizer’s requests.
+Following the replied branch of `Runs` links each answer to the rest of the
+execution. This is the point to check when changing how incident updates reach
+storage.
 
 ```agda
 {-# OPTIONS --safe #-}

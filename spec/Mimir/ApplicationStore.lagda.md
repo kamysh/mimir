@@ -4,18 +4,15 @@ Keep one account of shared state. A claim created through review must be
 available to ordinary graph reads. Separate copies make isolated reasoning easy
 but permit disagreement after publication.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
+Deleting a belief also affects the records that refer to it.
 
-**Example.** Deleting a belief also affects the records that refer to it.
-
-**Tradeoffs.** Independent updates are simpler locally but permit inconsistent
+Independent updates are simpler locally but permit inconsistent
 reads.
 
-## Formal specification
+Imagine replacing the learning view and discovering that the passages behind a
+belief have vanished. Each logical view could have been internally consistent while
+the two had ceased to share a store. `World` gives the projections a common source.
+`installLearning` explains which parts are replaced and which survive.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -146,6 +143,14 @@ installLearning : Learning.World → World → World
 installLearning value w = record w
   { learning = record value { grounding = groundingMasses w } }
 
+```
+
+Preserving a link without its passage is insufficient. Check this result alongside
+`learningPublicationPreservesChunks`. The two statements also explain why
+`learningReadUsesPhysicalGrounds` matters when a caller asks where a claim came
+from.
+
+```agda
 learningPublicationPreservesGrounds : ∀ value w →
   World.grounds (installLearning value w) ≡ World.grounds w
 learningPublicationPreservesGrounds value w = refl

@@ -17,20 +17,16 @@ A blank context produces `unsupported_content` when eligible beliefs exist.
 A database read failure returns an error. The
 [MCP report encoder](ApplicationOutput.lagda.md) defines the wire fields.
 
-## Design choice
-
-Retrieve eligible material in the requested scope. Keep the ranking of beliefs
-separate from the matching of procedures. Report when semantic matching was
-unavailable. A recommendation alone supplies no observation about whether the
-procedure worked.
-
-**Example.** A project-scoped search for cache settings uses the caller’s
+A project-scoped search for cache settings uses the caller’s
 context and requested result count.
 
-**Tradeoffs.** Returning every nearby match maximizes recall but makes the agent
+Returning every nearby match maximizes recall but makes the agent
 filter the results itself.
 
-## Formal specification
+A search can find useful text even when the embedding service is unavailable. Hiding
+the loss of semantic matching would make that result hard to interpret. Failing
+every such request would discard useful lexical matches. `Report` keeps the answer
+and the semantic status together throughout expansion.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -89,6 +85,20 @@ record Context : Set where
         token vector : List UUID; matched pool : List Graph.BeliefValues
         semanticSearch : SemanticStatus
 
+```
+
+Read each constructor as the information needed to ask the next question. The
+overlay supplies extra identities, the belief read determines eligibility, and only
+a usable embedding can start a vector query. The point of failure matters.
+
+| Observation | Next decision | Reason |
+| --- | --- | --- |
+| No eligible beliefs | Skip embedding | No vector can add an eligible hit. |
+| Blank query or missing provider | Continue with semantic search unavailable | Other ranking signals can still apply. |
+| Unusable provider reply | Keep the fallback and its reason | A bad vector cannot be compared. |
+| Database error during vector search | Enter `failed` | The requested read did not complete. |
+
+```agda
 data State : Set where
   overlay : Request → State
   beliefs : Request → List UUID → State
@@ -305,6 +315,16 @@ module Run (ops : R.F32) (unicode : R.Unicode) where
     (Context.semanticSearch c))
     where r = Context.requestValue c
 
+```
+
+Imagine fifty seeds with overlapping descendants. Asking for a whole unscoped
+closure fifty times repeats much of the same work. The unscoped path can read the
+links once and reuse them, skipping the read when the seeds already cover the
+candidates. A project boundary changes the question. The scoped walk checks
+eligibility at each hop so a hidden node cannot serve as a bridge between visible
+nodes.
+
+```agda
   seed : Context → List UUID → State
   seed c [] = finish c
   seed c (id ∷ seeds) with Request.project (Context.requestValue c)
@@ -429,6 +449,14 @@ assembles this search with the optional [evidence read](EvidenceRead.lagda.md).
     stepped : ∀ state (reply : Reply state) {result} →
       Returns (advance state reply) result → Returns state result
 
+```
+
+The last result must carry the status established during seeding, even when graph
+expansion adds many hits. This statement concerns what survives the walk. The
+ordering argument for batching and the cost of executing a particular database plan
+are separate questions.
+
+```agda
   completedRetainsStatus : ∀ {status state result} → Retains status state → Returns state result →
     Report.semanticSearch result ≡ status
   completedRetainsStatus (atFinished result) (returned .result) = refl

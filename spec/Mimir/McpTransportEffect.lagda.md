@@ -3,18 +3,17 @@
 Sending and receiving bytes establish only communication. Neither action by
 itself establishes that a requested business change occurred.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A write succeeds but flushing the reply fails. Delivery remains
+A write succeeds but flushing the reply fails. Delivery remains
 unconfirmed.
 
-**Tradeoffs.** Treating successful serialization as delivery misses failures in
+Treating successful serialization as delivery misses failures in
 buffered output.
 
-## Formal specification
+Serialization can return either a fault or bytes. A receive action must instead
+supply the line reader’s own reply. Giving both operations one untyped result would
+force every continuation to check impossible combinations. `Reply` computes the
+expected type from the `Effect` constructor, leaving send and receive details with
+their respective modules.
 
 ```agda
 {-# OPTIONS --safe #-}

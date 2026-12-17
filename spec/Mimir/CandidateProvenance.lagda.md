@@ -3,18 +3,17 @@
 A proposed belief needs evidence for that declaration. A citation attached to a
 different candidate cannot establish where this one came from.
 
-Distinguish a direct instruction or document from a conclusion drawn by reviewing
-an incident. Keep the source and the supporting passage with the claim. Prepare
-required search data before publishing. A caller must be able to follow a claim
-back to the evidence that justified it.
-
-**Example.** A citation supporting the first proposal cannot fill a missing
+A citation supporting the first proposal cannot fill a missing
 source on the second.
 
-**Tradeoffs.** Batch-wide citations reduce repetition but obscure which claim
+Batch-wide citations reduce repetition but obscure which claim
 each source supports.
 
-## Formal specification
+An experience can propose several lessons of different kinds. Looking up the
+experience alone tells the reader too little about which declaration introduced this
+node. `kindOf` distinguishes belief and procedure proposals. `declares` locates the
+key. The later `active` and `lookup` computations separate historical origin from
+the question of whether that declaration still participates.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,11 +3,14 @@
 Track the relationships contributed by each review. Replacing one review must not
 silently withdraw an independently justified relationship.
 
-**Example.** Two reviews support the same conclusion. Replacing one removes its own links and preserves independent support.
+Two reviews support the same conclusion. Replacing one removes its own links and preserves independent support.
 
-**Tradeoffs.** Deleting by endpoint is cheaper than tracking ownership but erases unrelated reasons for the same conclusion. Keep an owner on each contributed edge.
+Deleting by endpoint is cheaper than tracking ownership but erases unrelated reasons for the same conclusion. Keep an owner on each contributed edge.
 
-## Formal specification
+Two experiences may independently support the same link. Replacing all edges between
+the two endpoints would erase the other experience's contribution. `retained` checks
+the owner, allowing a correction to withdraw exactly the links for which it is
+responsible. Ownerless edges also survive.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -152,6 +155,14 @@ everyContradictionReversed experience (other ∷ rest) declaration (there member
 
 -- Every result edge is justified by a new declaration or belongs to someone
 -- else. No obsolete edge owned by the corrected experience can survive alone.
+```
+
+There are two directions to check. Every declaration must produce its forward edge
+and a contradiction must also produce its mirror. Conversely, a newly created edge
+needs a declaration that explains it. The latter check would catch an accidental
+reverse edge for a directional cause even if all requested links were present.
+
+```agda
 replacementProvenance : ∀ experience links before →
   All (λ e → Any (λ declaration → Generated experience declaration e) links ⊎ Foreign experience e)
     (replace experience links before)

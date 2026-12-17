@@ -3,17 +3,15 @@
 Distinguish checked arithmetic from a wrapped result. A positive revision
 increment that becomes negative cannot be published as a newer revision.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
-
-**Example.** Adding one to the largest signed value must not authorize a
+Adding one to the largest signed value must not authorize a
 negative revision.
 
-**Tradeoffs.** Checked arithmetic exposes the overflow that wrapping hides.
+Checked arithmetic exposes the overflow that wrapping hides.
 
-## Formal specification
+On exceeding a bound a counter can wrap, stop at the endpoint or signal an error.
+These produce different evidence for the caller. `Width` fixes the representable
+range before the arithmetic is interpreted. The wrapping and saturating operations
+make the alternative policies explicit.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -112,6 +110,14 @@ module Width (magnitudeBits : ℕ) where
   saturatingSubtract : Integer → ℤ → Integer
   saturatingSubtract first second = saturate (Integer.number first - second)
 
+```
+
+An enabled overflow check admits a returned result only when it represents the
+intended value. `checkedReturnExact` establishes that conditional claim. A panic is
+also represented, so this theorem cannot be used to argue that every increment
+returns.
+
+```agda
   data Evaluation (input : ℤ) : Set where
     returned : Integer → Evaluation input
     panic : ¬ InRange input → Evaluation input

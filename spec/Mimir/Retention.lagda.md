@@ -3,18 +3,18 @@
 Preserve the observation through later judgments. A reviewer changing their mind
 must leave the originally reported outcome available to explain the change.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** A source is corrected after a reviewer cites it. Keep the original
+A source is corrected after a reviewer cites it. Keep the original
 version available.
 
-**Tradeoffs.** Discarding it saves space but makes the earlier decision
+Discarding it saves space but makes the earlier decision
 impossible to explain.
 
-## Formal specification
+Retaining earlier evidence is a membership requirement. Inserting a new record
+before an original one should not by itself destroy retention. `Retained` uses the
+supplied element comparison and `transitive` explains why a chain of accepted
+corrections still protects the original items. This relation by itself gives no
+guarantee about their position. Use a position-sensitive contract for indexed
+quotations.
 
 ```agda
 {-# OPTIONS --safe #-}

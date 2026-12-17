@@ -3,18 +3,16 @@
 Capture the incident, action and outcome as one observation. An identifier alone
 cannot tell a later reviewer what was tried.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** An observation supplies an outcome but no meaningful action. Ask
+An observation supplies an outcome but no meaningful action. Ask
 the author to complete it.
 
-**Tradeoffs.** Filling in a guessed action hides missing evidence from later
+Filling in a guessed action hides missing evidence from later
 reviewers.
 
-## Formal specification
+A run with unknown outcome remains useful evidence about what was attempted.
+Encoding it as a failed run would turn uncertainty into a negative observation.
+`Outcome` retains the distinction while `Experience` associates the account with its
+evidence and referenced lessons.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -125,6 +123,14 @@ ReviewSourcesValid e r = Items.ItemsValid (Reviews.Review.extracted r) ×
     All (Items.SourceValid (Experience.provenance e) (Experience.sources e)
       (Experience.evidence e) (allItemIDs e r)) (Reviews.Review.assessments r))
 
+```
+
+When the source and the review both name extracted items, checking each list in
+isolation can miss a collision across lists. Follow `allItemIDs` into the combined
+source check. The final acceptance results establish what the validators owe inputs
+satisfying their predicates. The authenticity of a report is a separate question.
+
+```agda
 validateReviewSources : ∀ e r → Checked (ReviewSourcesValid e r)
 validateReviewSources e r = combine
   (at (key "extracted_items") (Items.validateItems (Reviews.Review.extracted r)))

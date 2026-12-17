@@ -3,16 +3,16 @@
 A historical judgment belongs to a particular review revision. Looking it up by
 lesson alone is cheaper but cannot explain a reversal between two revisions.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** A corrected judgment remains in the lesson history with its
+A corrected judgment remains in the lesson history with its
 original payload.
 
-**Tradeoffs.** An active-only view cannot explain why the score changed.
+An active-only view cannot explain why the score changed.
 
-## Formal specification
+A historical citation must still point at the assessment it originally described
+after a correction. Recycling the old revision would make that citation ambiguous.
+`revisionBound` and `freshRevisionDifferent` explain how the next version avoids a
+collision. `oldReferenceRetained` addresses the converse obligation to keep the
+older target addressable.
 
 ```agda
 {-# OPTIONS --safe #-}

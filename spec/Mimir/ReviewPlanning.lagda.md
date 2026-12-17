@@ -4,11 +4,15 @@ Check whether the submitted content and revision justify replay before doing
 fresh work. Similar wording alone cannot authorize reusing an earlier
 publication.
 
-**Example.** A replay asks for an assigned identity whose candidate has since been deleted. Inspect the reservation before returning a live result.
+A replay asks for an assigned identity whose candidate has since been deleted. Inspect the reservation before returning a live result.
 
-**Tradeoffs.** Preparing every retry anew might recreate a deleted candidate. Resolving the existing reservation takes a read but respects later decisions.
+Preparing every retry anew might recreate a deleted candidate. Resolving the existing reservation takes a read but respects later decisions.
 
-## Formal specification
+Two writers can prepare different reviews against the same pair of revisions.
+Preparation alone cannot award either writer the next position in history. The
+decision uses both the source revision and the current review revision. Checking
+only the source would allow the second writer to overwrite the first even though the
+source never changed.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -137,6 +141,14 @@ module For (before : Publication.World) (current : Experience) (requested : Revi
 -- The second plan is built from the actual first publication, including its
 -- prepared nodes, ownership, assessment rows and edges. Native locking and
 -- fresh-read correspondence must supply this state; they are not assumed here.
+```
+
+Let the first fresh plan publish. The next plan must read the resulting cell. Its
+old expectation is now stale, so `secondCannotPublish` excludes another append under
+that expectation. The second caller may still obtain a replay. The shared guarantee
+is that its proposed write leaves the first result intact.
+
+```agda
 module Following (before : Publication.World) (current : Experience)
   (first second : Review) (firstClock secondClock : Candidate → ℤ)
   (unique : Registry.IDs.Unique (map Graph.nodeID (Publication.World.nodes before)))

@@ -3,19 +3,11 @@
 Decode the complete operation with its own field rules. A search limit and a
 review revision can both be integers without being interchangeable.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A public evidence request names the chunk and the belief. Preserve
+A public evidence request names the chunk and the belief. Preserve
 their roles when translating it.
 
-**Tradeoffs.** Passing two unlabelled IDs in order makes accidental reversal
+Passing two unlabelled IDs in order makes accidental reversal
 hard to detect.
-
-## Formal specification
 
 ## Optional counts
 
@@ -26,6 +18,11 @@ misspelled or lost values from the caller. The same rule applies to the
 evidence count. Very large positive limits still describe a valid upper
 bound. A storage engine with a smaller row domain may return all available
 rows when that bound exceeds every representable result size.
+
+Tool names alone do not specify valid requests. A mutation and a query can both
+mention a project and still require different fields. The constructors of `Request`
+carry the arguments appropriate to each operation. `duplicateField` identifies an
+ambiguity before later conversion can discard one occurrence.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -287,6 +284,14 @@ module Decode (conversion : Conversion.Contract) where
     required "project" explicitProject fields >>= λ project → present "limit" positive fields >>= λ limit →
     inj₂ (learningContext context project limit)
 
+```
+
+Read the dispatcher last. It chooses the decoder corresponding to a public tool.
+That decoder may refuse an invalid shape before there is a business request to
+execute. A successful decode still needs the application’s state and authority
+checks.
+
+```agda
   readTool : Tools.Tool → V.Value → Fault ⊎ Request
   readTool tool (V.object fields) with duplicateField fields
   ... | just name = inj₁ (Validation.fault (Validation.fieldKey name ∷ []) Validation.duplicate "field is repeated")

@@ -3,18 +3,18 @@
 Distinguish transaction refusal from a missing reply. Starting another
 transaction is safe only under the recovery assumptions for the failed operation.
 
-Keep preparation private. Serialize conflicting changes under the required lock,
-make the entire change visible on commit and release resources on every exit. A
-refusal before publication leaves the old business state available. A lost reply
-requires an authoritative observation whenever commit is possible.
-
-**Example.** If the database rejects a transaction containing two writes,
+If the database rejects a transaction containing two writes,
 neither write becomes visible.
 
-**Tradeoffs.** Separate commits release resources sooner but permit a reader to
+Separate commits release resources sooner but permit a reader to
 see only the first write.
 
-## Formal specification
+A transaction replacing three links has four possible partial counts but only two
+admissible complete outcomes. The `Atomic` constructors identify the entire proposed
+state on commit and the entire prior state on abort. `invariantPreserved` requires
+the invariant on both possibilities. Atomicity alone could just as easily publish an
+invalid proposal. A disconnected caller must establish which receipt applies before
+using the result.
 
 ```agda
 {-# OPTIONS --safe #-}

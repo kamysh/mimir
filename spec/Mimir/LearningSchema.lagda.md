@@ -3,18 +3,16 @@
 Check identity sets, including repetitions and references. An item cited twice
 cannot masquerade as two independent pieces of evidence.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** Two entries claim the same item key in one observation. The later
+Two entries claim the same item key in one observation. The later
 reference would be ambiguous.
 
-**Tradeoffs.** Positional choice is cheap but a reordering could silently change
+Positional choice is cheap but a reordering could silently change
 its meaning.
 
-## Formal specification
+A prediction can be recorded before its outcome is known. A positive contribution at
+that point would make a forecast look like evidence of its own correctness.
+`PredictionValid` checks the forecast itself. The later observation predicates
+decide whether the data can justify a contribution.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -235,6 +233,14 @@ ZeroWeights : Assessment → Set
 ZeroWeights a = IsZero (Axis.weight (Assessment.correctness a)) ×
   IsZero (Axis.weight (Assessment.usefulness a))
 
+```
+
+An unobserved item may remain in the account with zero influence. `checkObserved`
+asks whether there is actual evidence or the required inert weighting.
+`unobservedCannotContribute` captures the restriction on what reaches the
+assessment. The check assumes truthful classification of what was observed.
+
+```agda
 ObservationRequired : Bool → Assessment → Set
 ObservationRequired true a = ⊤
 ObservationRequired false a = ZeroWeights a

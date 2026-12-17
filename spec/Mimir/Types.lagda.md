@@ -4,18 +4,18 @@ Keep memory categories distinguishable. A working note awaiting consolidation an
 a durable claim can contain identical sentences while requiring different
 treatment.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** The sentence “recheck the index” may be a session note or part of a
+The sentence “recheck the index” may be a session note or part of a
 durable belief.
 
-**Tradeoffs.** One text bucket simplifies search but loses the rules governing
+One text bucket simplifies search but loses the rules governing
 retention.
 
-## Formal specification
+A claim has content and relationships. A procedure has a situation in which it
+applies and an approach someone can try. `Belief` and `Pattern` expose those
+different questions even when their text happens to be identical. A `NodeId`
+connects observations about an object without making its description the key. The
+presence of an activation counter in a record supplies no rule for when to increment
+it.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -3,17 +3,15 @@
 A change to one key must preserve the values of other keys. A collision between
 two similar names cannot authorize replacing both.
 
-Keep keys distinct and preserve unrelated entries when updating one item. When
-every input requires a result, a missing match must remain visible to the caller.
-A failure to resolve one reference cannot silently shorten the requested
-operation.
+Replacing key A leaves the value stored under B intact.
 
-**Example.** Replacing key A leaves the value stored under B intact.
-
-**Tradeoffs.** Rebuilding from the changed entry alone is easy but discards
+Rebuilding from the changed entry alone is easy but discards
 unrelated values.
 
-## Formal specification
+A mathematical function gives a convenient answer at any key. A stored table must
+also be enumerable. `support` and `finite` restrict the former representation to a
+finite set of present entries. `assignFinite` shows how a local update keeps that
+property.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -123,6 +121,14 @@ module Tables (Key Value : Set) (equal : DecidableEquality Key) where
   ... | yes _ = refl
   ... | no different = putOther key value old query different
 
+```
+
+Replaying a replacement and replaying an insert have different purposes. A put can
+supersede the earlier value. Insertion into a present slot must keep it. Compare the
+last-write law with `insertPreservesPresent` before choosing an update for a
+reservation table.
+
+```agda
   putLastWins : ∀ key previous current old →
     Equivalent (put key current (put key previous old)) (put key current old)
   putLastWins key previous current old query with equal query key

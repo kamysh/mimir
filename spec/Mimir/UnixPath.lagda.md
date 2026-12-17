@@ -3,17 +3,17 @@
 Preserve path bytes through composition. Replacing unreadable characters can
 redirect an operation to a different file.
 
-Preserve the operating system’s path identity. Check path components and file
-metadata at the boundary required by the operation. A convenient display spelling
-cannot substitute for a checked path when deciding which directory to use.
-
-**Example.** A directory containing byte 255 keeps that byte when a child name
+A directory containing byte 255 keeps that byte when a child name
 is appended.
 
-**Tradeoffs.** Converting through display text simplifies printing but can
+Converting through display text simplifies printing but can
 redirect a write.
 
-## Formal specification
+A repeated separator can be significant when preserving the supplied path as bytes
+even though a component walk skips it. `separate` and `splitExact` account for
+reconstruction. `components` is the later interpretation used for the walk. Keeping
+the two stages separate avoids claiming that a cleaned path has the original
+spelling.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -155,6 +155,13 @@ needsSeparator (byte ∷ []) with byte ≟ slash
 ... | no _ = true
 needsSeparator (_ ∷ next ∷ rest) = needsSeparator (next ∷ rest)
 
+```
+
+An absolute right operand already supplies a root. A relative one needs the base and
+sometimes a separator. The two branches in `join` distinguish those cases without
+asking the filesystem whether the resulting name exists.
+
+```agda
 joinRelative : Path → Path → Path
 joinRelative base suffix with needsSeparator base
 ... | false = base ++ suffix

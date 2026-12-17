@@ -4,18 +4,17 @@ Replace each abstract action by its permitted concrete interaction. Handling a
 publication may require a transaction. Handling a pure return requires no
 transaction.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** A delegated lookup must return an answer the original caller can
+A delegated lookup must return an answer the original caller can
 consume before processing resumes.
 
-**Tradeoffs.** Delegation permits reuse but requires a correspondence between
+Delegation permits reuse but requires a correspondence between
 the two sets of replies.
 
-## Formal specification
+A low-level run may contain events absent from a user’s account of the action.
+Dropping all such events indiscriminately could hide an extra request. `Handled`
+accounts for the work used to implement each higher-level effect. `Refinement`
+packages the higher-level trace and its run. Read `refine` to see what evidence must
+accompany a claim of correspondence.
 
 ```agda
 {-# OPTIONS --safe #-}

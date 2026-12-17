@@ -3,18 +3,16 @@
 Reconcile deferrals before applying the batch limit. Otherwise held records at
 the front could prevent eligible work from ever being selected.
 
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** With a limit of one and a held item first, the next eligible item
+With a limit of one and a held item first, the next eligible item
 can still be selected.
 
-**Tradeoffs.** Limiting before checking holds reads fewer candidates but can
+Limiting before checking holds reads fewer candidates but can
 starve every later item.
 
-## Formal specification
+A deferred row is historical evidence until the current source has been read.
+Selecting fresh work first and applying the old exclusions later could strand a
+corrected revision. `Select` sequences these reads. `completedSelectionIsEligible`
+constrains the admitted batch, even when there was nothing to select.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -148,6 +146,14 @@ module Select (contract model : ℕ) (batchLimit : Maybe ℕ) (project : Maybe T
   pins : Prepared → List Observation.Pin
   pins chosen = map Observation.pinSnapshot (Prepared.batch chosen)
 
+```
+
+Consider a failed lookup for one case while another case has advanced. A single
+outcome for the entire page cannot explain which hold to release.
+`caseReadFailureIsLocal` isolates the lookup problem. The following two results
+contrast unchanged pending work with a changed or already reviewed source.
+
+```agda
   data Disposition : Set where idle held review : Disposition
 
   disposition : Prepared → Disposition

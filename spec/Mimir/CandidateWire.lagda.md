@@ -4,18 +4,16 @@ Distinguish a reference to an existing identifier from a local declaration.
 Guessing from the spelling of a key would make some perfectly valid names
 ambiguous.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A candidate declares a procedure but provides a belief payload.
+A candidate declares a procedure but provides a belief payload.
 Reject the mismatch.
 
-**Tradeoffs.** Inferring the kind from whichever fields happen to appear makes
+Inferring the kind from whichever fields happen to appear makes
 errors hard to identify.
 
-## Formal specification
+Names for memory categories occur in serialized proposals. Renaming one in only the
+encoder would make saved candidates unreadable. `memoryRoundTrip` checks this
+conversion. Then compare `beliefFields` with `patternFields`. The declaration kind
+determines which fields have meaning and which validation path follows decoding.
 
 ```agda
 {-# OPTIONS --safe #-}

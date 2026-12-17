@@ -4,18 +4,16 @@ A request to inspect a belief must pass both the application rule and the
 narrower authority of the selected review. Public availability alone grants no
 judge permission.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A diagnostic read cannot stand in for the review operation
+A diagnostic read cannot stand in for the review operation
 requested by the caller.
 
-**Tradeoffs.** Choosing a nearby service operation may return data with the
+Choosing a nearby service operation may return data with the
 wrong authority.
 
-## Formal specification
+A wire call can fail before allocation, during exchange or after the service has
+produced a reply. Reporting all three as “no review” would discard the evidence
+needed to choose the next action. `protocolFailure` and `applicationFailure` keep
+different sources of correction visible to the binding.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -134,6 +132,14 @@ module Bind (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   -- Successful replies cannot originate solely from a transport transcript.
   -- They additionally identify the execution that produced them.
+```
+
+A successful publication has to be traceable to a source operation. `Receipt`
+connects the abstract outcome to what the client actually issued. Read
+`successHasSource` from the reported success back to that evidence. Confirmation of
+the stored revision remains a separate read.
+
+```agda
   data Publication (tool : Catalog.Tool) (args : V.Value) : Maybe Text → Scope.Failure ⊎ V.Value → Set where
     failed : ∀ id failure → Publication tool args id (inj₁ failure)
     succeeded : ∀ id before after events value → H.Handled (Envelope.identity true (V.string id))

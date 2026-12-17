@@ -3,11 +3,16 @@
 Separate refusal, an exact repeat and a fresh change. Repeating a successful
 submission after losing its reply must not create a second independent vote.
 
-**Example.** A caller repeats a successful request after losing its reply. A different request with that same old revision is stale.
+A caller repeats a successful request after losing its reply. A different request with that same old revision is stale.
 
-**Tradeoffs.** Always rejecting old revisions is simple but prevents safe retries. Checking the exact request separately distinguishes a replay from a competing change.
+Always rejecting old revisions is simple but prevents safe retries. Checking the exact request separately distinguishes a replay from a competing change.
 
-## Formal specification
+A refusal and an exact replay both leave the cell alone. How can an unchanged cell
+establish replay? Look at the premises of `unchangedMeansReplay` before using it.
+The result must be `just` the original cell, which excludes a refusal because that
+yields `nothing`. A fresh result would advance the revision, and a natural number
+cannot equal its successor. That leaves the replay case without having to compare
+every field of the payload.
 
 ```agda
 {-# OPTIONS --safe #-}

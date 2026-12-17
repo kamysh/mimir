@@ -3,18 +3,16 @@
 Return the original identifiers after a lost response. A second allocation could
 make the same accepted review appear to have created another lesson.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A caller loses the response after publication. Recover the assigned
+A caller loses the response after publication. Recover the assigned
 IDs from the prior decision.
 
-**Tradeoffs.** Generating fresh IDs on replay breaks references held by the
+Generating fresh IDs on replay breaks references held by the
 first caller.
 
-## Formal specification
+A replay has to answer with the identities assigned originally, even if the client
+lost the entire first response. `checkOne` asks about a particular declaration and
+`check` extends the check to the supplied collection. The read interface exposes the
+stored bindings required to reconstruct the answer.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -102,6 +100,14 @@ preparedReplayAccepted : ∀ {occupied experience before declarations after bind
 preparedReplayAccepted {experience = experience} {declarations = declarations} {after = after} batch =
   noFalseRejection (check experience after declarations) (Batch.declarationsPreserved batch)
 
+```
+
+Two equally long answers can disagree on which UUID belongs to a key. This proof
+addresses that ambiguity directly. `replayKeepsReservedIdentity` links the returned
+identity back to the reservation, which is stronger than observing the same number
+of objects.
+
+```agda
 sameKeySameIdentity : ∀ experience registry name first second →
   Batch.Supported experience registry (name , first) →
   Batch.Supported experience registry (name , second) → first ≡ second

@@ -96,7 +96,7 @@
   #subhead[How to read this edition]
   #text(size: 11.5pt)[The twelve chapters follow Ada and her team through a fictional investigation. Read them in sequence or jump to the corresponding reference pages for the original specification. Each numbered Agda listing appears beside the explanation it formalizes. The page numbers work even when a viewer disables links.
 
-  The proofs establish properties of the model. To check how the application implements those rules, start with the specification reading guide in the repository. File and line references use revision `799ab56`.]
+  The proofs establish properties of the model. To check how the application implements those rules, start with the specification reading guide in the repository. Line numbers refer to the sources in this edition. The Agda code matches revision `6269bf9`.]
 ]
 #heading(level: 1, text(size: 36pt)[Contents]) <contents>
 #v(9pt)

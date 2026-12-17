@@ -3,18 +3,11 @@
 Frame input before interpreting its text. Whitespace around a request can be
 removed without changing spaces inside a quoted statement.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A blank line precedes a valid request. Ignore the blank line and
+A blank line precedes a valid request. Ignore the blank line and
 keep the request.
 
-**Tradeoffs.** Trimming all Unicode whitespace would also accept characters
+Trimming all Unicode whitespace would also accept characters
 outside the JSON grammar.
-
-## Formal specification
 
 A line of ASCII whitespace is idle. Pass every other line intact to the
 strict JSON reader. For example, a nonbreaking space before an object
@@ -27,6 +20,12 @@ repeated name at any depth, including an object nested in an array. This
 costs a check per object. The decoder must expose all members or reject
 duplicates itself. A duplicate is a parse failure. The synthetic location
 zero means that the library supplied no source coordinates.
+
+Splitting a stream and parsing an object have different error boundaries. A blank
+line need not become a request, malformed UTF-8 cannot be interpreted as JSON, and
+valid text can still contain an invalid object. `BodyOutcome` preserves enough
+information for the loop to choose among those cases. The duplicate-key predicates
+make the input assumptions visible before field lookup.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -105,6 +104,14 @@ data Outcome (input : List Byte) : Set where
   invalidUTF8 : Lines.Line input → Text → Outcome input
   line : (framed : Lines.Line input) → (text : Text) → BodyOutcome (body text) → Outcome input
 
+```
+
+Consider a pair of spaces inside a quoted passage. Removing whitespace from the
+whole value would alter the evidence. Follow `trimmed` into `readBody` to see where
+surrounding whitespace is handled and where the library takes responsibility for the
+bytes.
+
+```agda
 module Parser where
   trimmed : ∀ text → BodyOutcome text
   trimmed [] = blank refl

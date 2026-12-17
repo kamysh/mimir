@@ -3,18 +3,17 @@
 Match whole words across whitespace. A word embedded in a longer token must not
 trigger a rule intended for a separate instruction.
 
-Interpret blank text, separators and control characters consistently. Preserve the
-original content for evidence. Use only the normalization permitted for the field
-being checked. A field that requires an explanation must contain more than
-spacing.
-
-**Example.** The word run appears on its own in “run again” and only as a prefix
+The word run appears on its own in “run again” and only as a prefix
 in “runner”.
 
-**Tradeoffs.** Substring search catches more spellings but triggers rules on
+Substring search catches more spellings but triggers rules on
 unrelated words.
 
-## Formal specification
+Looking for the word “use” inside “reuse” illustrates why a prefix match is
+insufficient. `Boundary` captures where the search may start and `PrefixWord`
+constrains how it ends. `Found` records progress through the text.
+`cannotStartInsideWord` rules out the misleading suffix under this module’s
+whitespace convention.
 
 ```agda
 {-# OPTIONS --safe #-}
