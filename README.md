@@ -12,6 +12,10 @@ and explain why it matters to today's task.
   prior review's contribution.
 - Inspect provenance and the observations behind a belief.
 
+[How a team learns from experience](docs/book/Mimir-3.5.0.html) follows a
+failed test through review and correction in Mimir 3.5.0. Download the HTML
+file and open it in a browser to read the book offline.
+
 Mimir uses PostgreSQL and Apache AGE. Its CLI and MCP server support clients
 including Codex and Claude Code. A separate optional judge reviews recorded
 experiences when launched; installing Mimir does not start that judge.
