@@ -332,3 +332,54 @@ neverAttributeEarlierFailure : ∀ older →
   explainStop (stoppedWithoutReason ∷ older) ≡ nothing
 neverAttributeEarlierFailure older = refl
 ```
+
+## Which action survives a worker result?
+
+The report keeps one current action per observation and source revision.
+Saving an answer replaces that exact question with the draft action if the
+review is pending. Otherwise remove the question. When publication is
+confirmed, remove the previous action before adding any new question from
+the same worker. A later replacement for a different revision is independent.
+
+For example, approving a draft while another observation has an invalid
+reply must leave neither observation asking for an answer. A review which
+also asks “Would you like to add evidence?” keeps that new question.
+Appending only new actions leaves stale ones on screen. Clearing by
+observation alone can erase a correction on a later revision. Keying the
+update by both fields costs a comparison and preserves those distinctions.
+
+```agda
+module ReportUpdate (Action : Set) where
+  -- Evaluate the update at each report key. The coordinator supplies
+  -- the comparison against the completed worker's observation and revision.
+  data Change : Set where
+    keep close : Change
+    replace : Action → Change
+
+  update : Bool → Change → Maybe Action → Maybe Action
+  update false _ old = old
+  update true keep old = old
+  update true close _ = nothing
+  update true (replace action) _ = just action
+
+  completion : Bool → Maybe Action → Change
+  completion _ (just new) = replace new
+  completion true nothing = close
+  completion false nothing = keep
+
+  afterAnswer : Bool → Action → Change
+  afterAnswer true _ = close
+  afterAnswer false draftAction = replace draftAction
+
+  answerReplacesQuestion : ∀ old draftAction →
+    update true (afterAnswer false draftAction) old ≡ just draftAction
+  answerReplacesQuestion _ _ = refl
+
+  confirmedKeepsOnlyNewAction : ∀ old new →
+    update true (completion true new) old ≡ new
+  confirmedKeepsOnlyNewAction _ nothing = refl
+  confirmedKeepsOnlyNewAction _ (just _) = refl
+
+  otherKeysUnchanged : ∀ change old → update false change old ≡ old
+  otherKeysUnchanged _ _ = refl
+```
