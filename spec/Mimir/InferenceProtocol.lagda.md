@@ -28,10 +28,36 @@ that project, including untagged global beliefs.
 The Rust store selects and deletes the eligible set under the learning
 write lock. All deletions, their dependent changes, and the final count
 share one transaction. If the second of two deletions fails, neither
-deletion remains. [GraphNumerics](GraphNumerics.agda) defines the eligibility
-predicate and [the application](ApplicationProtocol.agda) attaches the
+deletion remains. [GraphNumerics](GraphNumerics.lagda.md) defines the eligibility
+predicate and [the application](ApplicationProtocol.lagda.md) attaches the
 transaction and recovery proof. [The store](../../crates/core/src/store.rs)
 implements the write boundary.
+
+## Design choice
+
+Use the current evidence for affected beliefs, including still-active inputs
+outside the set being updated. Keep a hypothetical intervention separate from a
+change to stored beliefs. Recalculation must preserve independent support and
+avoid counting the same contribution twice.
+
+**Example.** Two observations support a claim. A correction withdraws one.
+Recompute from the remaining observation and independent evidence. A prediction
+about what would happen if both disappeared must leave the stored result
+unchanged.
+
+**Tradeoffs.** Incrementally adjusting only the last displayed score is cheap. It
+loses the sources needed to reverse a correction. Reconstructing contributions
+costs more reads and keeps the result explainable.
+
+## How long is a configured hour?
+
+Convert the exact nonnegative binary value to milliseconds and round upward.
+For example, 0.001 hours is about 3.6 seconds. Rounding to the nearest minute
+could delete a freshly defeated belief immediately. The conservative rule
+delays deletion by less than one millisecond. If the value cannot fit, stop
+before deleting anything. With no defeated beliefs no conversion is needed.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -76,6 +102,21 @@ data Request : Set where
   sweep : Maybe Text → Float → ℤ → Request -- grace in nanoseconds
   sweepHours : Maybe Text → Float → Float → Request
 
+import Data.Nat as Nat
+import Data.Integer as Int
+import Data.Float.Base as F
+open import Data.Nat.DivMod using (_/_)
+
+boundedMillis : ℕ → Maybe ℤ
+boundedMillis n with n Nat.≤ᵇ 9223372036854775807
+... | true = just (Int.+ (n Nat.* 1000000))
+... | false = nothing
+
+graceNanos : Float → Maybe ℤ
+graceNanos hours with F.toRatio hours
+... | Int.+ n , Int.+ (suc d) = boundedMillis ((n Nat.* 3600000 Nat.+ d) / suc d)
+... | _ = nothing
+
 data Effect : Set where
   getBelief : UUID → Effect
   descendants : UUID → Bool → Effect -- GraphPaths contract: mixed closure / causal-only closure, both unbounded
@@ -84,7 +125,6 @@ data Effect : Set where
   listBeliefs : Maybe Text → Effect
   contradictionPairs defeatTimes : Maybe Text → Effect
   clock : Effect
-  convertGraceHours : Float → Effect
   hashIteration : List UUID → Effect
   computeBeta : Bool → P.Seed → P.External → List P.Edge → List P.Node → Effect
   -- Publication occurs inside the enclosing operation transaction.
@@ -101,9 +141,6 @@ Reply (listBeliefs project) = Text ⊎ List G.BeliefValues
 Reply (contradictionPairs project) = Text ⊎ List (UUID × UUID)
 Reply (defeatTimes project) = Text ⊎ List N.Defeat
 Reply clock = ℤ
--- Standard round(hours*60), Rust saturating i64 conversion and chrono minutes.
--- Conversion occurs only after nonempty defeats, beliefs and the clock read.
-Reply (convertGraceHours hours) = Maybe ℤ
 Reply (hashIteration ids) = Σ (List UUID) (λ order → order ↭ ids)
 Reply (computeBeta causal seed external edges nodes) = Text ⊎ P.Result
 Reply (persistBeta writes) = Text ⊎ DB.Receipt
@@ -236,7 +273,7 @@ start (sweepHours project threshold hours) = read (defeatTimes project) refl dec
   decide : List N.Defeat → Script Result
   decide [] = done (deleted 0)
   decide edges@(_ ∷ _) = read (listBeliefs project) refl (λ beliefs → ask clock (λ now →
-    ask (convertGraceHours hours) (afterDuration threshold edges beliefs now)))
+    afterDuration threshold edges beliefs now (graceNanos hours)))
 
 -- Read-only requests cannot acquire a publication effect merely by being
 -- registered as queries. This witness is consumed by the recovery dispatcher.
@@ -252,7 +289,6 @@ Observation (listBeliefs project) = ⊤
 Observation (contradictionPairs project) = ⊤
 Observation (defeatTimes project) = ⊤
 Observation clock = ⊤
-Observation (convertGraceHours hours) = ⊤
 Observation (hashIteration ids) = ⊤
 Observation (computeBeta causal seed external edges nodes) = ⊤
 
@@ -452,8 +488,7 @@ startHasOnePublication (sweep project threshold grace) = readOne (defeatTimes pr
 startHasOnePublication (sweepHours project threshold hours) = readOne (defeatTimes project) refl tt _ λ where
   [] → finished (deleted 0)
   edges@(_ ∷ _) → readOne (listBeliefs project) refl tt _ λ beliefs →
-    observing {effect = clock} tt λ now → observing {effect = convertGraceHours hours} tt
-      (durationHasOnePublication threshold edges beliefs now)
+    observing {effect = clock} tt λ now → durationHasOnePublication threshold edges beliefs now (graceNanos hours)
 
 prepareRequest : Request → ReadProtocol.Script Preparation
 prepareRequest request = prepareOne (startHasOnePublication request)

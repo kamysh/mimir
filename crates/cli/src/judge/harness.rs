@@ -189,8 +189,8 @@ impl<'a> Harness<'a> {
         Ok(())
     }
 
-    fn arguments(&self, work: &RunDir) -> Result<Vec<String>> {
-        let schema_json = interaction::schema().to_string();
+    fn arguments(&self, work: &RunDir, schema: &Value) -> Result<Vec<String>> {
+        let schema_json = schema.to_string();
         let model = self.config.model.clone();
         Ok(match self.config.backend {
             Kind::ClaudeCode => {
@@ -301,21 +301,34 @@ impl<'a> Harness<'a> {
         }
         let work = RunDir::new()?;
         self.check_capabilities(&work).await?;
+        let schema = interaction::response_schema(tools);
         let payload = json!({
-            "instructions":format!("Review only this pinned experience. Use the supplied tools through call messages; do not execute tools yourself. {} The host enforces project {}, experience {}, source revision {}, and review revision {}.",
-                super::review_guidance(selected), selected.experience.project, selected.experience.id, selected.revision, selected.review_revision),
+            "instructions":super::review_guidance(selected,tools),
             "experience":selected,
-            "tools":tools,
+            "tools":super::contract::visible(tools),
             "history":self.history,
-            "response_schema":interaction::schema(),
-            "interaction_instructions":interaction::instructions(),
-            "protocol":"Return one JSON object matching response_schema. Supply message and following_messages in execution order. arguments_json is a JSON object encoded as a string. Never execute tools directly. Questions and obstacles are not completion."
+            "response_schema":schema,
+            "protocol":"Return exactly one object matching response_schema. Put the first message in message. Use following_messages: [] unless you have more messages. For calls, arguments_json is an object encoded as a string.",
+            "example":if super::contract::automatic(tools) {
+                json!({"message":{"kind":"review","rationale":"The check passed according to the recorded result.","changes_json":"{}"},"following_messages":[]})
+            } else {
+                json!({"message":{"kind":"question","recipient":"user","need":"missing_fact","question":"Which check passed?","context":"Two checks were recorded without results."},"following_messages":[]})
+            }
         });
         let bytes = serde_json::to_vec(&payload)?;
-        let args = self.arguments(&work)?;
+        let args = self.arguments(&work, &schema)?;
         let output = match process::run(&self.program, &args, work.path(), &bytes).await {
             Ok(output) => output,
             Err(error) => {
+                if error
+                    .downcast_ref::<process::HarnessExit>()
+                    .is_some_and(|exit| {
+                        super::window::refused(&exit.diagnostic)
+                            || super::window::refused(&exit.output)
+                    })
+                {
+                    return Err(error.context(super::window::TooLarge));
+                }
                 if let Some(limit) = classify_exit(&error) {
                     return Err(error.context(limit));
                 }
@@ -333,14 +346,21 @@ impl<'a> Harness<'a> {
                         return Err(ProviderLimit { message }.into());
                     }
                     let message = wrapper["result"].as_str().unwrap_or("no detail");
+                    if super::window::refused(message) {
+                        return Err(super::window::TooLarge.into());
+                    }
                     bail!("Claude reported failure: {message}");
                 }
                 if !wrapper["structured_output"].is_null() {
                     wrapper["structured_output"].clone()
                 } else {
-                    let result = wrapper["result"]
-                        .as_str()
-                        .ok_or_else(|| anyhow!("Claude result missing"))?;
+                    let result = wrapper["result"].as_str().ok_or_else(|| {
+                        SourceFailure::input(
+                            "invalid Claude result",
+                            &[],
+                            "Expected structured_output or result containing a JSON reply",
+                        )
+                    })?;
                     mimir_core::json_input::value(result.as_bytes()).map_err(|error| {
                         SourceFailure::json(
                             "invalid Claude structured result",
@@ -362,6 +382,7 @@ impl<'a> Harness<'a> {
             Kind::Api => bail!("API backend is not a harness"),
         };
         let (reply, calls) = parse_reply(reply_value)?;
+        super::contract::validate(calls.iter(), selected, tools)?;
         self.history.push(json!({"assistant":reply}));
         self.pending = calls;
         self.pending
@@ -371,8 +392,25 @@ impl<'a> Harness<'a> {
 }
 
 impl Backend for Harness<'_> {
+    fn owns_process(&self) -> bool {
+        true
+    }
     fn restart(&mut self) {
+        // The next turn needs full admission even if a refused batch had
+        // queued reads or a follow-up question.
+        self.pending.clear();
         self.selected_id = None;
+    }
+    fn ownership_checks(&self, first: &Action) -> Vec<super::runner::Ownership> {
+        super::runner::ownership(0, first)
+            .into_iter()
+            .chain(
+                self.pending
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| super::runner::ownership(index + 1, item)),
+            )
+            .collect()
     }
     fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -475,9 +513,9 @@ case "$model" in
   overflow-stderr) head -c 65537 /dev/zero >&2 ;;
 esac
 if [ "$(wc -c < "${0}.payload")" -gt 65536 ]; then
-  reply='{"message":{"kind":"completion_claim","explanation":"The review is saved."},"following_messages":[]}'
+  reply='{"message":{"kind":"question","recipient":"user","need":"missing_fact","question":"Which check passed?","context":"The results are missing."},"following_messages":[]}'
 else
-  reply='{"message":{"kind":"call","name":"experience_history","arguments_json":"{}"},"following_messages":[]}'
+  reply=$(jq -c '{message:{kind:"call",name:"experience_history",arguments_json:({id:.experience.experience.id}|tojson)},following_messages:[]}' "${0}.payload")
 fi
 case "$kind" in
   codex)
@@ -514,6 +552,81 @@ esac
         .unwrap()
     }
 
+    #[test]
+    fn strict_review_contract_rejects_invalid_fields_and_mixed_turns() {
+        let selected = selected();
+        let tools = vec![
+            json!({"name":"review_experience"}),
+            json!({"name":"get_experience","inputSchema":{"required":["id"],"properties":{"id":{"type":"string"}}}}),
+        ];
+        let review = json!({"kind":"review","rationale":"Verified","changes_json":"{}"});
+        let validate = |first: Value, more: Value| {
+            let actions = interaction::decode(json!({"message":first,"following_messages":more}));
+            super::super::contract::validate(actions.iter(), &selected, &tools)
+        };
+        validate(review.clone(), json!([])).unwrap();
+        let args = super::super::contract::review_args(&selected, "Verified", &json!({}));
+        assert_eq!(
+            args["review"]["experience_id"],
+            selected.experience.id.to_string()
+        );
+        assert_eq!(args["review"]["experience_revision"], selected.revision);
+        assert_eq!(args["expected_review_revision"], selected.review_revision);
+        assert_eq!(args["review"]["reviewer"], "mimir-judge");
+        for changes in [
+            "[]",
+            "{",
+            "{\"reviewer\":\"other\"}",
+            "{\"links\":[],\"links\":[]}",
+            "{\"unknown\":true}",
+            "{\"feedback\":false}",
+        ] {
+            let err = validate(
+                json!({"kind":"review","rationale":"ok","changes_json":changes}),
+                json!([]),
+            )
+            .unwrap_err();
+            assert!(err.detail.contains("changes_json"), "{err}");
+        }
+        for bad in [
+            json!({"kind":"review","rationale":" ","changes_json":"{}"}),
+            json!({"kind":"call","name":"review_experience","arguments_json":"{}"}),
+            json!({"kind":"call","name":"get_experience","arguments_json":"{}"}),
+            json!({"kind":"question","recipient":"user","need":"missing_fact","question":" ","context":"no fact"}),
+            json!({"kind":"question","recipient":"user","need":"missing_fact","question":"Could you submit this review?","context":"Ready."}),
+            json!({"kind":"obstacle","recipient":"user","reason":"Waiting","requested_remedy":"Please confirm the review was saved."}),
+            json!({"kind":"obstacle","recipient":"host","reason":"ready","requested_remedy":"submit"}),
+            json!({"kind":"explanation","reasoning":"ready"}),
+            json!({"kind":"completion_claim","explanation":"done"}),
+        ] {
+            assert!(validate(bad.clone(), json!([])).is_err());
+            assert!(validate(review.clone(), json!([bad])).is_err());
+        }
+        assert!(validate(review.clone(), json!([review])).is_err());
+    }
+
+    #[test]
+    fn reject_entire_batch_before_releasing_a_valid_read() {
+        let selected = selected();
+        let tools = [json!({"name":"query_relevant","inputSchema":{"properties":{
+            "project":{"type":"string"},"context":{"type":"string"},"limit":{"type":"integer","minimum":1}}}})];
+        let read = |project: &str, limit: i64| Action::Tool {
+            name: "query_relevant".into(),
+            arguments: json!({"project":project,"context":"evidence","limit":limit}),
+        };
+        let project = &selected.experience.project;
+        let first = read(project, 1);
+        super::super::contract::validate([&first].into_iter(), &selected, &tools).unwrap();
+        for second in [read("foreign", 1), read(project, 0), read(project, -1)] {
+            let error =
+                super::super::contract::validate([&first, &second].into_iter(), &selected, &tools)
+                    .unwrap_err();
+            assert!(error
+                .detail
+                .contains("following_messages[0].arguments_json"));
+        }
+    }
+
     #[tokio::test]
     async fn complete_history_is_delivered_to_every_harness() {
         for backend in ["codex", "claude-code", "command"] {
@@ -532,7 +645,7 @@ esac
                 .step(&selected, Some(&history), &tools)
                 .await
                 .unwrap();
-            assert!(matches!(action, Action::CompletionClaim { .. }));
+            assert!(matches!(action, Action::Question { .. }));
             let delivered: Value = serde_json::from_slice(
                 &fs::read(work.path().join("harness-fixture.payload")).unwrap(),
             )
@@ -541,10 +654,9 @@ esac
                 delivered["history"][1]["tool_results"][0]["result"],
                 history
             );
-            assert_eq!(delivered["response_schema"], interaction::schema());
             assert_eq!(
-                delivered["interaction_instructions"],
-                json!(interaction::instructions())
+                delivered["response_schema"],
+                interaction::response_schema(&tools)
             );
             assert_eq!(
                 delivered["experience"]["experience"]["id"],
@@ -585,7 +697,10 @@ esac
             }
             let mut harness = Harness::with_program(&config, program.to_str().unwrap());
             assert!(matches!(
-                harness.step(&selected(), None, &[]).await.unwrap(),
+                harness
+                    .step(&selected(), None, &[json!({"name":"experience_history"})])
+                    .await
+                    .unwrap(),
                 Action::Tool { .. }
             ));
         }

@@ -1,0 +1,182 @@
+# How the watcher keeps independent work moving
+
+An observation that still needs review can have three different reasons
+to wait. Another worker owns it, the person owes a real decision, or this
+scan already exhausted its opportunity to obtain a valid response.
+[Worker admission](JudgeCoordinator.lagda.md) checks current identity,
+capacity and exclusive ownership. A [saved case](JudgeRevisionPolicy.lagda.md)
+can outlive the process. A refused model reply must never create such a case.
+
+## Give the rest of the queue a turn
+
+**Example.** The oldest observation receives two malformed replies. A
+batch size of one would let it monopolize every immediate scan. Remember
+only the identity and source revision for this cycle. Apply the exclusion
+before taking the batch limit. The next observation can now proceed.
+A newer revision of the first observation is new work. If nothing else
+is eligible, wait for an external event. An internal rescan is not such
+an event. An arrival for another observation wakes the scanner but
+does not replenish a failed revision's allowance. For example, if B arrives
+after A exhausted its correction, read A's revision again and work on B.
+Resetting everything on each arrival is cheaper to implement but could
+keep sending A to the provider indefinitely. A deliberate retry, a
+configuration reload or a restart permits another attempt. On restart reconstruct genuine saved cases and begin a new cycle.
+
+**Alternatives.** A permanent exclusion is easy to query but would leave
+a person responsible for a protocol error. Retrying immediately avoids
+temporary state but can starve every other observation. Keeping a transient
+set requires the owner to distinguish a rescan from an external wake.
+It also requires a revision check. A list of identifiers alone cannot
+distinguish an edited source from the one whose turn was exhausted.
+
+```agda
+{-# OPTIONS --safe #-}
+module Mimir.WatchDecisions where
+
+open import Data.Bool using (Bool; true; false)
+open import Data.List using (List; []; _∷_)
+open import Data.Nat using (ℕ)
+open import Data.Maybe using (Maybe; just; nothing)
+open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Product using (_×_; _,_)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
+open import Relation.Nullary using (Dec; yes; no)
+import Mimir.ReviewObservation as O
+import Mimir.JudgeCoordinator as C
+import Mimir.JudgeRevisionPolicy as Policy
+import Mimir.PendingSelection as Pending
+
+data Wake : Set where
+  rescan newWork configurationChanged operatorRetry restarted : Wake
+
+-- Membership is a predicate on current revision identities. No reply text
+-- is stored, and no database-facing constructor belongs to this interface.
+Cycle : Set₁
+Cycle = O.Pin → Set
+
+empty : Cycle
+empty _ = ⊥
+
+wake : Wake → Cycle → Cycle
+wake rescan old = old
+wake newWork old = old
+wake _ _ = empty
+
+data Skipped (old : Cycle) (selected candidate : O.Pin) : Set where
+  priorSkip : old candidate → Skipped old selected candidate
+  exhausted : O.Pin.identity selected ≡ O.Pin.identity candidate →
+    O.Pin.sourceRevision selected ≡ O.Pin.sourceRevision candidate →
+    Skipped old selected candidate
+
+after : Cycle → O.Pin → Policy.Obstacle → Cycle
+after old selected (Policy.invalidReply _) = Skipped old selected
+after old _ _ = old
+
+record Permitted (capacity : ℕ) (cycle : Cycle)
+  (poolState : C.Pool.State capacity) (claimTicket : C.Pool.Ticket capacity) : Set where
+  module Pool = C.Pool capacity
+  field admission : Pool.Admission poolState claimTicket
+        availableThisCycle : cycle (Pool.Ticket.pin claimTicket) → ⊥
+
+noImmediateRepeat : ∀ capacity cycle poolState claimTicket reason →
+  Permitted capacity
+    (wake rescan (after cycle (C.Pool.Ticket.pin {capacity} claimTicket) (Policy.invalidReply reason)))
+    poolState claimTicket → ⊥
+noImmediateRepeat capacity cycle poolState claimTicket reason permit =
+  Permitted.availableThisCycle permit (exhausted refl refl)
+
+unrelatedRemainsAvailable : ∀ (cycle : Cycle) selected candidate reason →
+  O.Pin.identity selected ≢ O.Pin.identity candidate →
+  (cycle candidate → ⊥) → after cycle selected (Policy.invalidReply reason) candidate → ⊥
+unrelatedRemainsAvailable _ _ _ _ different available (priorSkip old) = available old
+unrelatedRemainsAvailable _ _ _ _ different available (exhausted same _) = different same
+
+correctionRemainsAvailable : ∀ (cycle : Cycle) selected candidate reason →
+  O.Pin.sourceRevision selected ≢ O.Pin.sourceRevision candidate →
+  (cycle candidate → ⊥) → after cycle selected (Policy.invalidReply reason) candidate → ⊥
+correctionRemainsAvailable _ _ _ _ newer available (priorSkip old) = available old
+correctionRemainsAvailable _ _ _ _ newer available (exhausted _ same) = newer same
+
+arrivalKeepsExhaustion : ∀ (cycle : Cycle) pin →
+  cycle pin → wake newWork cycle pin
+arrivalKeepsExhaustion cycle selected skipped = skipped
+
+resetClearsOnlyTransient : ∀ event cycle pin →
+  event ≢ rescan → event ≢ newWork → wake event cycle pin → ⊥
+resetClearsOnlyTransient rescan _ _ external _ _ = external refl
+resetClearsOnlyTransient newWork _ _ _ reset _ = reset refl
+resetClearsOnlyTransient configurationChanged _ _ _ _ ()
+resetClearsOnlyTransient operatorRetry _ _ _ _ ()
+resetClearsOnlyTransient restarted _ _ _ _ ()
+```
+
+## React to replacement, deletion and restoration
+
+Listen for changes at the closest existing directory. Reestablish the
+listener after creation, replacement, removal or an event on that directory.
+Then compare the current source with the last observation. A directory
+event alone supplies no evidence that a configuration changed. A failure
+to observe the file must be reported separately from its absence.
+
+For example, a person saves an edit by replacing the file. Watching the old
+file alone can miss the next edit. Reopening the directory subscription
+costs another operation. Checking the contents after subscribing also avoids
+restarting work when an unrelated file changes. A failed read followed by
+a deletion must not be collapsed into two identical missing observations.
+
+After validating a changed source, preserve current work if the effective
+settings are unchanged. Retire affected attempts under changed settings.
+Changing the database or project requires draining the earlier owner.
+Starting the new owner immediately would be quicker but could accept
+a receipt for the wrong project. A failed validation cannot start work.
+
+```agda
+module Monitor (Bytes Scope Settings : Set)
+  (sameBytes : (a b : Bytes) → Dec (a ≡ b))
+  (sameScope : (a b : Scope) → Dec (a ≡ b))
+  (sameSettings : (a b : Settings) → Dec (a ≡ b)) where
+
+  data Observation : Set where
+    absent unreadable : Observation
+    present : Bytes → Observation
+
+  data Response : Set where
+    listen validate restoreAccess restoreFile : Response
+
+  compare : Observation → Observation → Response
+  compare _ unreadable = restoreAccess
+  compare absent absent = listen
+  compare _ absent = restoreFile
+  compare (present old) (present new) with sameBytes old new
+  ... | yes _ = listen
+  ... | no _ = validate
+  compare _ (present _) = validate
+
+  record Armed : Set where
+    constructor listening
+    field current : Observation
+
+  rearm : Observation → Armed → Response
+  rearm earlier next = compare earlier (Armed.current next)
+
+  readFailureIsVisible : ∀ earlier →
+    rearm earlier (listening unreadable) ≡ restoreAccess
+  readFailureIsVisible _ = refl
+
+  data Action : Set where
+    awaitCorrection keep retireAffected drain : Action
+
+  apply : Scope → Settings → Maybe (Scope × Settings) → Action
+  apply _ _ nothing = awaitCorrection
+  apply current settings (just (next , revised)) with sameScope current next
+  ... | no _ = drain
+  ... | yes _ with sameSettings settings revised
+  ...   | yes _ = keep
+  ...   | no _ = retireAffected
+
+  changeOfScopeDrains : ∀ current settings next revised → current ≢ next →
+    apply current settings (just (next , revised)) ≡ drain
+  changeOfScopeDrains current settings next revised different with sameScope current next
+  ... | no _ = refl
+  ... | yes equal = ⊥-elim (different equal)
+```

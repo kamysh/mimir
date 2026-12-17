@@ -3,7 +3,7 @@
 `query_relevant` takes a context string and can also take a project, a belief
 type preference, a result count, and a request for citations. It returns the
 original context, ranked beliefs, and a report of whether semantic search ran.
-The [MCP request decoder](PublicRequest.agda) requires supplied counts to be
+The [MCP request decoder](PublicRequest.lagda.md) requires supplied counts to be
 positive. The search only reads stored beliefs and their links.
 
 ## Report what was searched
@@ -15,7 +15,24 @@ and graph results. For example, a configured provider that returns a zero
 vector produces `invalid_provider_reply` even when lexical matches are found.
 A blank context produces `unsupported_content` when eligible beliefs exist.
 A database read failure returns an error. The
-[MCP report encoder](ApplicationOutput.agda) defines the wire fields.
+[MCP report encoder](ApplicationOutput.lagda.md) defines the wire fields.
+
+## Design choice
+
+Retrieve eligible material in the requested scope. Keep the ranking of beliefs
+separate from the matching of procedures. Report when semantic matching was
+unavailable. A recommendation alone supplies no observation about whether the
+procedure worked.
+
+**Example.** A team looks up a rollback procedure, then elects to postpone the
+deployment. The procedure may appear in search again. Its successful use count
+stays unchanged.
+
+**Tradeoffs.** Counting retrievals as success gives immediate feedback but rewards
+popular suggestions even when nobody uses them. Waiting for an observed outcome
+produces fewer measurements with a defensible meaning.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -163,7 +180,7 @@ cannot bring a later belief into scoped results. An unscoped traversal reads
 the downstream closure and filters its returned beliefs. The search attaches
 each candidate once.
 
-The [ranking rules](RetrievalRanking.agda) combine semantic and lexical
+The [ranking rules](RetrievalRanking.lagda.md) combine semantic and lexical
 positions, the belief probability ranking, and the optional type preference.
 The preference contributes to score and leaves other types eligible. The
 count takes the prefix of that final ranking. With the same observations,
@@ -254,7 +271,7 @@ module Run (ops : R.F32) (unicode : R.Unicode) where
 Once the search has determined semantic availability, later graph reads
 carry that status through to any completed reply. The theorem below applies
 to every sequence of replies that reaches completion, including traversal
-with repeated encounters. [ApplicationProtocol](ApplicationProtocol.agda)
+with repeated encounters. [ApplicationProtocol](ApplicationProtocol.lagda.md)
 assembles this search with the optional [evidence read](EvidenceRead.lagda.md).
 
 ```agda

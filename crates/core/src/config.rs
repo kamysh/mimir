@@ -130,7 +130,7 @@ pub struct Config {
 }
 
 impl Config {
-    fn validate(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
         if let Some(retirement) = &self.retirement {
             retirement.validate()?;
         }

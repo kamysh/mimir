@@ -89,26 +89,31 @@ explanation, and a repair command. Daily statistics use their configured time.
 The watcher owns alert delivery, so a stalled SMTP connection does not delay
 other reviews.
 
+Run `mimir judge diagnose` in a terminal. Use ↑ or ↓ to select a case and
+press Enter to see why the attempt failed. Tab switches between the cause
+and the recorded events. Esc returns to the list and r refreshes it.
+Inspection does not invoke a model or save a review. Press Enter on the detail
+screen to open the selected repair. For a proposed review, use F2 to inspect
+the decision and Ctrl-S to save. Ctrl-Q exits the conversation without saving.
+
+For scripts and direct links the following command remains available.
+
 ```sh
 mimir judge repair --experience EXPERIENCE_UUID --revision SOURCE_REVISION
 ```
 
-The command opens the rejected review, explains the affected assessment,
-and lets you remove it or choose an existing belief by its text. Review the
-proposed edit and type `yes` to submit it. If removal leaves any extracted
-statement unassessed, Mimir shows the affected sources before saving.
-Add `--retry` to request a new judge attempt or `--review PATH` when a complete
-corrected `review_experience` JSON object is already available. Use the UUID and source revision
-from the alert and include the same configuration and state options when the
-alert supplies them. Inspect the current source if the command reports a newer
-revision. A successful repair reports `confirmed` after PostgreSQL readback.
+In the line-oriented interface the judge prepares a draft using the recorded evidence and any answers you
+have supplied. The prompt shows the finding, the evidence and the changes
+approval would save. Type `a` to save that exact draft. Enter leaves it pending.
+A source or review revision change invalidates the draft. A saved answer to a
+specific question supplies information to the judge and does not approve a
+review. `--retry` starts a fresh preparation and still asks before saving.
+`--review PATH` explicitly submits an already prepared review file.
 
-If a fresh judge exits again without a recovery signal, the repair command
-explains which backend stopped. Choose **edit settings** to select a working
-backend, or restore the configured account and choose **verify**. The command
-checks the source and runs the review. If the tool could not read the result,
-repair verifies access before allowing another submission. Closing the dialog
-leaves that revision pending. Other reviews can continue.
+If the judge cannot prepare a valid draft, the command explains the blocker.
+For an unavailable model or review tool, restore access or edit its settings,
+then choose **verify** to prepare the draft. Use the experience UUID, source
+revision, configuration and state directory from the alert.
 
 If PostgreSQL refuses the connection at startup or a work subscription drops,
 the watcher reconnects immediately after detecting a lost live connection,
@@ -149,7 +154,8 @@ Common cases:
 | --- | --- |
 | Missing/incompatible configuration | Run `mimir config check`; upgrade missing operational settings as above. |
 | PostgreSQL unavailable | The running watcher retries automatically. Check database availability if the condition persists. |
-| Source quotation rejected | The judge receives the field path and expected correction. If it repeats the same defect, open the repair command in the alert to supply the corrected review. |
+| Invalid model reply | Mimir returns the error to the model. If correction fails, the source stays pending. No user answer is needed. See `mimir judge status --json` for the local error. Custom adapters should follow the [review format](../runtime/README.md). |
+| Source quotation rejected | Mimir returns the failed field and expected correction to the model. A second invalid review stays pending without creating an operator case. |
 | Historical deadline/request-budget failure | This can appear in retained reports from an older binary. The current judge imposes neither limit. Run `mimir config upgrade`, check configuration, restart the existing application, and inspect a fresh attempt. |
 | Tool/database error | Run `mimir judge diagnose` for the cause and next action. Mimir reads the review back to determine what committed. |
 
@@ -160,9 +166,9 @@ mimir judge diagnose
 mimir judge status
 ```
 
-`status` retains its JSON interface for automation. Failure reports include
+`status` shows a human-readable snapshot. Use `mimir judge status --json` for the existing automation output. Failure reports include
 the reason and any relevant argument location. Emails contain a plain-English
-summary and a concrete next action. Report persistent failures at
+summary and a concrete next action. Piping `mimir judge diagnose` prints the last recorded status and repair commands. A saved answer and a committed review are reported separately. Report persistent failures at
 <https://github.com/kamysh/mimir/issues>, including the summary, version, time
 and diagnostic ID. Never include credentials.
 
@@ -173,9 +179,10 @@ CLI judge events and MCP tracing append complete entries to
 does not truncate entries, rotate files or delete history automatically.
 An unavailable log is reported without stopping review work.
 
-The judge logs batch outcomes and actionable failures. It keeps transcripts
-only for unresolved review attempts and saves them in PostgreSQL. Use the
-command in the repair alert or run `mimir judge diagnostics --list` to find
+The judge logs batch outcomes and actionable failures. Rejected model replies
+stay out of PostgreSQL. For other failures it keeps transcripts
+only for unresolved review attempts and saves them in PostgreSQL. Use Tab in the
+detail screen of `mimir judge diagnose` or run `mimir judge diagnostics --list` to find
 the transcript. The transcript may contain private source text, so review it
 before sharing. Successful attempts discard their transcripts. When PostgreSQL
 cannot accept a transcript, the watcher reports it as pending and retains it
@@ -202,7 +209,8 @@ the optional judge and of any external agent harness.
 
 ### Review limit migration
 
-The judge no longer imposes deadlines, request or retry quotas, transport-size
+The judge allows one correction for invalid replies. It imposes no general
+deadlines, request quotas, transport-size
 caps, or learning-content/count caps. `mimir config check` rejects retired
 `[llm]` keys: `timeout_seconds`, `max_calls`, `max_output_tokens`, and
 `max_budget_usd`. Run `mimir config upgrade` to remove them while preserving

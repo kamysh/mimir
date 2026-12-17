@@ -6,6 +6,23 @@ section path, trimmed text, and the weight of **that link**. A zero-weight
 source still counts as a citation. The same passage can carry different weights
 for different beliefs.
 
+## Design choice
+
+A passage can be cited without increasing confidence. Keep the evidence weight on
+the relationship so the same passage can play different roles in different claims.
+A change to weighted evidence and its effect on the belief must become visible
+together.
+
+**Example.** A paragraph defines a term but supplies no independent confirmation.
+A zero weight makes the definition available to a reader without counting it as a
+second observation.
+
+**Tradeoffs.** Assigning one weight to the entire paragraph would simplify updates
+but would treat every citation as equally strong. A separate link costs storage
+and supports independent judgments.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.EvidenceRead where
@@ -97,7 +114,7 @@ Within a belief, Mimir returns stronger links first. Equal weights retain
 the order of the database reply. Passage UUIDs identify passages and are used
 only to test identity. The optional count applies separately to each belief
 after missing passages have been excluded. Omitting it returns every linked
-passage. The [public request decoder](PublicRequest.agda) requires a positive
+passage. The [public request decoder](PublicRequest.lagda.md) requires a positive
 count when the caller supplies one.
 
 `get_evidence` reads sources for an exact belief UUID and returns the full
@@ -107,8 +124,8 @@ attaches citations in the resulting belief order. The evidence read follows
 ranking. Beliefs with no citations retain their place and carry an empty
 evidence list. The semantic-search status comes from retrieval.
 
-[ApplicationProtocol](ApplicationProtocol.agda) composes these steps.
-[PublicEncoding](PublicEncoding.agda) defines the MCP reply and
+[ApplicationProtocol](ApplicationProtocol.lagda.md) composes these steps.
+[PublicEncoding](PublicEncoding.lagda.md) defines the MCP reply and
 [the service](../../crates/core/src/lib.rs) supplies citations to MCP and the CLI.
 
 ```agda

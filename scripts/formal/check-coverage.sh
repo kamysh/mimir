@@ -5,7 +5,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # Public requests normalize to the closed operation registry. Every executable
 # phase must supply a concrete Recoverable instance and use that instance in
 # its run state. This is a structural check; Agda checks the actual proof terms.
-application="$repo/spec/Mimir/ApplicationProtocol.agda"
+application="$repo/spec/Mimir/ApplicationProtocol.lagda.md"
 phase_names() {
   awk '
     /^  data OperationRequest / { inside=1; next }
@@ -56,7 +56,7 @@ diff -u <(
     inside && /^  [[:alnum:]_]+[[:space:]]*:/ {
       line=$0; sub(/^[[:space:]]*/, "", line); sub(/[[:space:]]*:.*/, "", line); print line
     }
-  ' "$repo/spec/Mimir/PublicRequest.agda" | LC_ALL=C sort -u
+  ' "$repo/spec/Mimir/PublicRequest.lagda.md" | LC_ALL=C sort -u
 ) <(sed -nE 's/^  start \(?Public\.([[:alnum:]_]+).*/\1/p' "$application" | LC_ALL=C sort -u)
 printf 'Certified dispatcher registry and public request coverage passed.\n'
 

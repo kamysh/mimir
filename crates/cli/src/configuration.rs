@@ -18,6 +18,16 @@ pub enum Command {
         log_directory: Option<PathBuf>,
     },
 }
+fn validate(path: &std::path::Path) -> Result<()> {
+    let core = Config::load_from_path(path)?;
+    if core.judge.is_some() || core.llm.is_some() {
+        super::judge::config::load(Some(path))?;
+    } else if core.email.is_some() {
+        super::judge::config::load_email(Some(path))?;
+    }
+    Ok(())
+}
+
 pub fn dispatch(command: Command) -> Result<()> {
     let (path, upgrade) = match command {
         Command::Check { config } => (config.unwrap_or_else(Config::config_path), None),
@@ -30,12 +40,10 @@ pub fn dispatch(command: Command) -> Result<()> {
         ),
     };
     if let Some(directory) = upgrade {
-        operations::upgrade(&path, directory.as_deref())?;
+        operations::upgrade_checked(&path, directory.as_deref(), validate)?;
     }
-    let (core, operations) = Config::load_with_operations(&path)?;
-    if core.judge.is_some() || core.llm.is_some() {
-        super::judge::config::load(Some(&path))?;
-    }
+    validate(&path)?;
+    let (_, operations) = Config::load_with_operations(&path)?;
     println!("Configuration compatible with Mimir {} (format {}).\nConfig: {}\nLogs: {} (complete append-only entries).\nNo database or model request was made.", env!("CARGO_PKG_VERSION"), operations.config_version, path.display(), operations.logging.directory.display());
     Ok(())
 }

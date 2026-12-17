@@ -128,25 +128,109 @@ async fn provider_reset(delay: Option<Duration>) {
 }
 
 // True when an operator action should also refresh the config and mail worker.
+struct Stop {
+    interrupt: Signal,
+    terminate: Signal,
+    requested: bool,
+}
+impl Stop {
+    async fn wait(&mut self) {
+        if !self.requested {
+            tokio::select! {
+                _ = self.interrupt.recv() => (),
+                _ = self.terminate.recv() => (),
+            }
+            self.requested = true;
+        }
+    }
+}
+
 async fn wait_for_retry(
+    stop: &mut Stop,
+    mailbox: &mut super::mailbox::Mailbox,
     retry: &mut Signal,
     files: &mut Option<ConfigEvents>,
     reconnect: bool,
 ) -> bool {
+    let delay = tokio::time::sleep(DATABASE_RETRY_INTERVAL);
+    tokio::pin!(delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.wait() => return false,
+            _ = retry.recv() => return true,
+            changed = configuration_change(files) => {
+                if let Err(error) = changed {
+                    eprintln!("Configuration events: {error:#}");
+                    *files = None;
+                }
+                return true
+            },
+            _ = &mut delay, if reconnect => return false,
+            Some(request) = mailbox.requests.recv() => {
+                let _ = request.respond.send(super::mailbox::Reply::Refused("Watcher unavailable. Check configuration and database connectivity. No operation started.".into()));
+            }
+        }
+    }
+}
+
+pub(super) struct WatchControls<'a> {
+    stop: &'a mut Stop,
+    pub retry: &'a mut Signal,
+    pub files: &'a mut Option<ConfigEvents>,
+}
+pub(super) async fn refresh(controls: &mut Option<WatchControls<'_>>) {
+    let Some(controls) = controls else {
+        return std::future::pending().await;
+    };
     tokio::select! {
-        _ = retry.recv() => true,
-        changed = configuration_change(files) => {
+        _ = controls.stop.wait() => {},
+        _ = controls.retry.recv() => {},
+        changed = configuration_change(controls.files) => {
             if let Err(error) = changed {
                 eprintln!("Configuration events: {error:#}");
-                *files = None;
+                *controls.files = None;
             }
-            true
-        },
-        _ = tokio::time::sleep(DATABASE_RETRY_INTERVAL), if reconnect => false,
+        }
     }
 }
 
 pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> i32 {
+    let (Ok(interrupt), Ok(terminate)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        eprintln!("Cannot listen for watcher shutdown.");
+        return UNAVAILABLE;
+    };
+    let mut stop = Stop {
+        interrupt,
+        terminate,
+        requested: false,
+    };
+    let path = match super::state::resolve(state_dir.as_deref()) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("Judge state path: {error:#}");
+            return UNAVAILABLE;
+        }
+    };
+    let settings = match config::load(config.as_deref()) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("Judge configuration: {error:#}");
+            return super::INVALID_CONFIG;
+        }
+    };
+    let mut mailbox_scope = super::mailbox::Scope::new(&settings, &path);
+    let owner = match super::mailbox::claim(&settings, mailbox_scope.clone()).await {
+        Ok(owner) => owner,
+        Err(error) => {
+            eprintln!("Judge endpoint: {error:#}");
+            return UNAVAILABLE;
+        }
+    };
+    let mut mailbox = super::mailbox::Mailbox::start(owner);
     let mut _mail = super::notification::start_worker(config.clone(), state_dir.clone(), false);
     let mut retry = match signal(SignalKind::hangup()) {
         Ok(signal) => signal,
@@ -167,11 +251,19 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
     let mut subscription: Option<WorkSubscription> = None;
     let mut session = super::recovery::Session::default();
     let mut outage = DatabaseEpisode::default();
+    let mut request: Option<super::mailbox::RequestHandle> = None;
     loop {
         // A backlog can keep us scanning for hours. Consume configuration
         // and operator events between batches as well as during an idle wait.
         let refresh = tokio::select! {
             biased;
+            _ = stop.wait() => {
+                if let Some(queued) = request.take() {
+                    let _ = queued.respond.send(super::mailbox::Reply::Refused("Watcher stopping. No operation started.".into()));
+                }
+                if let Err(error) = mailbox.shutdown().await { eprintln!("Failed to settle watcher requests: {error}"); return UNAVAILABLE; }
+                return 0;
+            },
             _ = retry.recv() => true,
             changed = configuration_change(&mut files) => {
                 if let Err(error) = changed { eprintln!("Configuration events: {error:#}"); files = None; }
@@ -180,23 +272,44 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
             _ = std::future::ready(()) => false,
         };
         if refresh {
+            session.invalid_replies.clear();
             subscription = None;
             _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
         }
+        let settings = match config::load(config.as_deref()) {
+            Ok(settings) => settings,
+            Err(error) => {
+                record_startup_failure(
+                    config.as_deref(),
+                    state_dir.as_deref(),
+                    "invalid_config",
+                    &error,
+                    None,
+                );
+                subscription = None;
+                wait_for_retry(&mut stop, &mut mailbox, &mut retry, &mut files, false).await;
+                continue;
+            }
+        };
+        let scope = super::mailbox::Scope::new(&settings, &path);
+        if mailbox_scope != scope {
+            // All review slots have settled before the scope can change.
+            // Keep the machine endpoint owned while updating its scope.
+            mailbox.reconfigure(scope.clone());
+            mailbox_scope = scope;
+            subscription = None;
+        }
         if subscription.is_none() {
-            let subscribed = match config::load(config.as_deref()) {
-                Ok(settings) => WorkSubscription::subscribe(&settings.core.database)
-                    .await
-                    .map_err(|error| {
-                        let reason = if temporary_database_failure(&error) {
-                            "database_unavailable"
-                        } else {
-                            "database_setup"
-                        };
-                        (reason, error)
-                    }),
-                Err(error) => Err(("invalid_config", error)),
-            };
+            let subscribed = WorkSubscription::subscribe(&settings.core.database)
+                .await
+                .map_err(|error| {
+                    let reason = if temporary_database_failure(&error) {
+                        "database_unavailable"
+                    } else {
+                        "database_setup"
+                    };
+                    (reason, error)
+                });
             match subscribed {
                 Ok(listener) => {
                     subscription = Some(listener);
@@ -217,7 +330,9 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                         );
                         eprintln!("Cannot start review work: {error:#}. Correct the prerequisite and edit the configuration or run `kill -HUP {}` to retry.", std::process::id());
                     }
-                    if wait_for_retry(&mut retry, &mut files, reconnect).await {
+                    if wait_for_retry(&mut stop, &mut mailbox, &mut retry, &mut files, reconnect)
+                        .await
+                    {
                         if let Ok(path) = config::resolved_path(config.as_deref()) {
                             files = ConfigEvents::new(&path).ok();
                         }
@@ -231,19 +346,38 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                 }
             }
         }
-        // Every new subscription is followed by a pending-work query, including
-        // after reconnecting. Notifications during the query remain queued.
-        let outcome = run_once(config.clone(), state_dir.clone(), true, &mut session).await;
+        // Every new subscription is followed by a pending-work query.
+        let incarnation = mailbox.incarnation();
+        let outcome = run_once(
+            settings,
+            path.clone(),
+            &mut session,
+            super::HostedBatch {
+                subscription: subscription.as_mut().expect("subscribed before querying"),
+                requests: &mut mailbox.requests,
+                initial: request.take(),
+                incarnation,
+                watch_controls: Some(WatchControls {
+                    stop: &mut stop,
+                    retry: &mut retry,
+                    files: &mut files,
+                }),
+            },
+        )
+        .await;
+        if stop.requested {
+            continue;
+        }
         if outage.confirmed(outcome.database_ready) {
             eprintln!("PostgreSQL connection restored; database readback confirmed.");
             database_notice(config.as_deref(), state_dir.as_deref(), None);
         }
         if let Ok(path) = super::state::resolve(state_dir.as_deref()) {
-            if let Ok(Some(state)) = super::state::State::lock(path) {
+            if let Ok(state) = super::state::State::owned(path) {
                 let phase = match &outcome.next {
                     Next::Scan => "reviewing",
+                    Next::Reload => "reloading_configuration",
                     Next::WorkEvent => "waiting_for_work",
-                    Next::Lock(_) => "waiting_for_lock",
                     Next::Provider(_) => "waiting_for_provider",
                     Next::Reconnect => "reconnecting_database",
                     Next::Correct { .. } => "awaiting_repair",
@@ -253,12 +387,10 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
         }
         match outcome.next {
             Next::Scan => continue,
-            Next::Lock(path) => {
-                if let Err(error) = super::state::State::wait_for_release(path).await {
-                    eprintln!("Cannot wait for the state lock. Restore access to the state directory: {error:#}");
-                    wait_for_retry(&mut retry, &mut files, false).await;
-                }
+            Next::Reload => {
+                session.invalid_replies.clear();
                 subscription = None;
+                _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
             }
             Next::Reconnect => {
                 subscription = None;
@@ -268,24 +400,27 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                 if outage.failed() {
                     record_outage(config.as_deref(), state_dir.as_deref(), &error);
                 } else {
-                    wait_for_retry(&mut retry, &mut files, true).await;
+                    wait_for_retry(&mut stop, &mut mailbox, &mut retry, &mut files, true).await;
                 }
             }
             Next::WorkEvent => {
                 tokio::select! {
+                    _ = stop.wait() => continue,
+                    command = mailbox.requests.recv() => { request = command; },
                     changed = subscription.as_mut().expect("subscribed before querying").changed() => {
                         if let Err(error) = changed {
                             subscription = None;
                             if outage.failed() {
                                 record_outage(config.as_deref(), state_dir.as_deref(), &error);
-                            } else if wait_for_retry(&mut retry, &mut files, true).await {
+                            } else if wait_for_retry(&mut stop, &mut mailbox, &mut retry, &mut files, true).await {
                                 _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
                             }
                         }
                     },
-                    _ = retry.recv() => { subscription = None; _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true); },
+                    _ = retry.recv() => { session.invalid_replies.clear(); subscription = None; _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true); },
                     changed = configuration_change(&mut files) => {
                         if let Err(error) = changed { eprintln!("Configuration events: {error:#}"); files = None; }
+                        session.invalid_replies.clear();
                         subscription = None;
                         _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
                     }
@@ -306,6 +441,8 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                     _ => unreachable!(),
                 };
                 let (database_error, check_mail) = tokio::select! {
+                    _ = stop.wait() => continue,
+                    command = mailbox.requests.recv() => { request = command; (None, false) },
                     error = disconnected(subscription.as_mut().expect("subscribed before querying")) => (Some(error), false),
                     _ = retry.recv() => (None, true),
                     changed = configuration_change(&mut files) => {
@@ -321,11 +458,14 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                 if let Some(error) = database_error {
                     if outage.failed() {
                         record_outage(config.as_deref(), state_dir.as_deref(), &error);
-                    } else if !wait_for_retry(&mut retry, &mut files, true).await {
+                    } else if !wait_for_retry(&mut stop, &mut mailbox, &mut retry, &mut files, true)
+                        .await
+                    {
                         continue;
                     }
                 }
                 if check_mail {
+                    session.invalid_replies.clear();
                     _mail =
                         super::notification::start_worker(config.clone(), state_dir.clone(), true);
                 }

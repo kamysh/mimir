@@ -63,16 +63,24 @@ for ((attempt = 0; attempt < 50; attempt++)); do
     sleep 0.2
 done
 [[ ${held:-0} == 1 ]] || { echo 'Advisory lock fixture was not acquired' >&2; exit 1; }
-mkfifo "$root/disconnect-in"
+mkfifo "$root/disconnect-in" "$root/disconnect-out"
 "$MIMIR_TEST_MCP" < "$root/disconnect-in" > "$root/disconnect-out" 2> "$root/disconnect-err" &
 server=$!
 exec 9> "$root/disconnect-in"
+exec 8< "$root/disconnect-out"
 printf '%s\n' \
     "{\"jsonrpc\":\"2.0\",\"id\":\"blocked\",\"method\":\"tools/call\",\"params\":{\"name\":\"record_experience\",\"arguments\":{\"experience\":{\"project\":\"disconnect-fixture\",\"context\":\"blocked experience\",\"action\":\"observe\",\"outcome\":\"unknown\",\"source\":\"agent_report\",\"evidence\":[\"disconnect/1\"]},\"expected_revision\":0}}}" \
     >&9
-# Let the server reach the advisory-lock wait, then disconnect by closing stdin.
-sleep 1
+# EOF drains requests. Wait for the blocked call, then disconnect both pipes.
+for ((attempt = 0; attempt < 50; attempt++)); do
+    waiting=$(psql "host=$MIMIR_HOST port=$MIMIR_PORT user=$MIMIR_USER dbname=$MIMIR_DBNAME" \
+        -tAc "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = 671942183")
+    [[ $waiting == 1 ]] && break
+    sleep 0.2
+done
+[[ ${waiting:-0} == 1 ]] || { echo 'MCP call never waited for the fixture lock' >&2; exit 1; }
 exec 9>&-
+exec 8<&-
 for ((attempt = 0; attempt < 100; attempt++)); do
     kill -0 "$server" 2>/dev/null || break
     sleep 0.1

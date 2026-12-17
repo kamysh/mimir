@@ -7,6 +7,7 @@ pub mod embed;
 pub mod graph;
 pub mod inference;
 pub mod json_input;
+pub mod judge_coordination;
 pub mod learning;
 pub mod learning_sources;
 mod password;
@@ -335,13 +336,31 @@ impl MimirService {
         anyhow::ensure!(vectors.len() == 1, "The embedding provider returned the wrong number of vectors. No belief was saved; correct the provider before retrying.");
         self.store
             .publish_supported_belief(belief, provenance, &vectors[0], supporting_passage_id)
-            .await.map_err(|error| error.context("Belief publication did not complete; its transaction is rolled back. No partial belief is kept. Correct the reported problem before resubmitting the original request."))
+            .await.map_err(|error| error.context("Belief publication was not confirmed. Check the stored outcome before resubmitting."))
     }
 
     /// Embed a belief's content and upsert the vector into `belief_embeddings`
     /// when an embedding backend is configured. No-op when `[embeddings]` is
     /// absent (the vector half of `query_relevant` simply degrades to empty).
-    /// Called by the `reembed` CLI to backfill existing beliefs.
+    pub async fn reembed_missing(&self) -> Result<usize> {
+        let provider = self
+            .embeddings
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Configure embeddings before backfill."))?;
+        let missing = self.store.missing_vectors().await?;
+        let mut prepared = Vec::with_capacity(missing.len());
+        for (id, text) in missing {
+            let mut reply = provider.embed(std::slice::from_ref(&text)).await?;
+            anyhow::ensure!(
+                reply.len() == 1 && !reply[0].is_empty() && reply[0].iter().all(|x| x.is_finite()),
+                "Invalid embedding response. No vectors were published."
+            );
+            prepared.push((id, text, reply.remove(0)));
+        }
+        self.store.publish_missing_vectors(&prepared).await
+    }
+
+    /// Prepare one belief outside a backfill operation.
     ///
     /// A backfill entry is checked against the store right before its vector
     /// is written: a belief (or its whole project) deleted while the embedding
@@ -602,14 +621,9 @@ impl MimirService {
             grace_hours.is_finite() && grace_hours >= 0.0,
             "Retirement grace must be a finite nonnegative number of hours."
         );
-        let grace = chrono::Duration::try_minutes((grace_hours * 60.0).round() as i64).ok_or_else(
-            || {
-                anyhow::anyhow!(
-                    "The configured retirement period is outside the supported duration range."
-                )
-            },
-        )?;
-        self.store.sweep_defeated(project, threshold, grace).await
+        self.store
+            .sweep_defeated(project, threshold, grace_hours)
+            .await
     }
 
     /// Hybrid retrieval ranked by weighted Reciprocal Rank Fusion.

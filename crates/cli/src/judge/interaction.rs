@@ -12,6 +12,35 @@ pub enum Audience {
     User,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    MissingFact,
+    Decision,
+}
+
+impl Need {
+    pub fn direct(self, text: &str) -> bool {
+        let openings: &[&str] = match self {
+            Self::MissingFact => &["Which ", "What ", "When ", "Where ", "Who ", "Why ", "Did "],
+            Self::Decision => &["Which ", "What ", "Should ", "Would you like "],
+        };
+        text.trim().strip_suffix('?').is_some_and(|body| {
+            openings.iter().any(|prefix| {
+                body.strip_prefix(prefix)
+                    .is_some_and(|subject| !subject.trim().is_empty() && !subject.contains('?'))
+            })
+        })
+    }
+}
+
+// Only persisted dialogue predating this protocol can omit the declaration.
+impl FieldSchema for Option<Need> {
+    fn schema() -> Value {
+        json!({"type":"string","enum":["missing_fact","decision"]})
+    }
+}
+
 trait FieldSchema {
     fn schema() -> Value;
 }
@@ -28,16 +57,16 @@ impl FieldSchema for Audience {
 
 // The fields, required keys, tags, schema and typed decoder have one source.
 macro_rules! messages {
-    ($($variant:ident => $kind:literal, $instruction:literal { $($field:ident : $ty:ty),* };)*) => {
+    ($($variant:ident => $kind:literal, $instruction:literal { $($(#[$attr:meta])* $field:ident : $ty:ty),* };)*) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(tag = "kind", deny_unknown_fields)]
         pub enum Message {
-            $(#[serde(rename = $kind)] $variant { $($field: $ty),* },)*
+            $(#[serde(rename = $kind)] $variant { $($(#[$attr])* $field: $ty),* },)*
         }
         pub fn message_schema() -> Value {
             let branches = vec![$({
                 let mut properties = serde_json::Map::new();
-                properties.insert("kind".into(), json!({"type":"string","enum":[$kind]}));
+                properties.insert("kind".into(), json!({"type":"string","enum":[$kind],"description":$instruction}));
                 $(properties.insert(stringify!($field).into(), <$ty as FieldSchema>::schema());)*
                 let required = vec!["kind", $(stringify!($field)),*];
                 json!({"type":"object","additionalProperties":false,
@@ -45,15 +74,15 @@ macro_rules! messages {
             }),*];
             json!({"type":"object", "anyOf":branches})
         }
-        pub fn instructions() -> Vec<&'static str> { vec![$($instruction),*] }
     }
 }
 messages! {
-    Call => "call", "Request tools using call with name and arguments_json. The application executes the call and returns its result." { name: String, arguments_json: String };
-    Question => "question", "When information or a decision is needed, send question with its context and recipient. The application obtains an answer and returns it." { recipient: Audience, question: String, context: String };
-    Explanation => "explanation", "Use explanation to communicate reasoning. An explanation keeps the investigation open." { reasoning: String };
-    Obstacle => "obstacle", "Use obstacle to explain what prevents progress, who can address it, and the requested remedy. The application owns the continuation." { recipient: Audience, reason: String, requested_remedy: String };
-    CompletionClaim => "completion_claim", "Use completion_claim to explain why the task is finished. The application checks its completion condition." { explanation: String };
+    Review => "review", "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Use {} for no changes. Mimir supplies identity and revisions and saves the finding. Send reads separately. Only one optional user question may follow a review." { rationale: String, changes_json: String };
+    Call => "call", "Use call for evidence reads only. Give name and arguments_json. Do not request a save." { name: String, arguments_json: String };
+    Question => "question", "Set need to missing_fact or decision. Use Which, What, When, Where, Who, Why or Did for a missing fact. Use Which, What, Should or Would you like for a decision. Ask one direct question ending in ? and explain why the answer matters in context." { recipient: Audience, #[serde(default,skip_serializing_if="Option::is_none")] need: Option<Need>, question: String, context: String };
+    Explanation => "explanation", "Put the explanation in rationale. A progress message is invalid." { reasoning: String };
+    Obstacle => "obstacle", "Obstacles are historical records only. Return a finding or identify the missing input in a question." { recipient: Audience, reason: String, requested_remedy: String };
+    CompletionClaim => "completion_claim", "A completion claim cannot replace the finding." { explanation: String };
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,7 +92,7 @@ pub struct Response<M = Message> {
     pub following_messages: Vec<M>,
 }
 
-pub fn schema() -> Value {
+fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,
     "required":["message","following_messages"],"properties":{
         "message":message_schema(),
@@ -71,9 +100,53 @@ pub fn schema() -> Value {
     }})
 }
 
+pub fn response_schema(tools: &[Value]) -> Value {
+    let mut result = schema();
+    let names: Vec<_> = super::contract::visible(tools)
+        .into_iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    let mut choices = message_schema();
+    choices["anyOf"]
+        .as_array_mut()
+        .expect("message alternatives")
+        .retain_mut(|v| match v["properties"]["kind"]["enum"][0].as_str() {
+            Some("review") => super::contract::automatic(tools),
+            Some("call") if !names.is_empty() => {
+                v["properties"]["name"]["enum"] = json!(names);
+                true
+            }
+            Some("question") => {
+                v["properties"]["recipient"]["enum"] = json!(["user"]);
+                true
+            }
+            _ => false,
+        });
+    result["properties"]["message"] = choices.clone();
+    let automatic = super::contract::automatic(tools);
+    choices["anyOf"].as_array_mut().unwrap().retain(|branch| {
+        match branch["properties"]["kind"]["enum"][0].as_str() {
+            Some("call") => true,
+            Some("question") => automatic,
+            _ => false,
+        }
+    });
+    result["properties"]["following_messages"]["items"] = choices;
+    result
+}
+
 impl Message {
     pub fn into_action(self) -> Action {
         match self {
+            Self::Review {
+                rationale,
+                changes_json,
+            } => match mimir_core::json_input::value(changes_json.as_bytes()) {
+                Ok(changes) => Action::Review { rationale, changes },
+                Err(error) => Action::RejectedMessage {
+                    source: SourceFailure::json("changes_json", changes_json.as_bytes(), error),
+                },
+            },
             Self::Call {
                 name,
                 arguments_json,
@@ -90,22 +163,20 @@ impl Message {
             },
             Self::Question {
                 recipient,
+                need,
                 question,
                 context,
             } => Action::Question {
                 recipient,
+                need,
                 question,
                 context,
             },
-            Self::Explanation { reasoning } => Action::Explanation { reasoning },
-            Self::Obstacle {
-                recipient,
-                reason,
-                requested_remedy,
-            } => Action::Obstacle {
-                recipient,
-                reason,
-                requested_remedy,
+            Self::Explanation { .. } => Action::RejectedMessage {
+                source: SourceFailure::input("kind", &[], "explanation is historical only. Return the finding or a specific user question."),
+            },
+            Self::Obstacle { .. } => Action::RejectedMessage {
+                source: SourceFailure::input("kind", &[], "obstacle is historical only. Return a finding or a specific user question."),
             },
             Self::CompletionClaim { explanation } => Action::CompletionClaim { explanation },
         }
@@ -180,14 +251,16 @@ mod tests {
     #[test]
     fn message_order_and_complete_question_are_preserved() {
         let context = "support missing, ask for a document\n".repeat(70_000);
-        let actions = decode(json!({"message":{"kind":"question","recipient":"user",
+        let actions = decode(
+            json!({"message":{"kind":"question","recipient":"user","need":"missing_fact",
             "question":"Which document supports this?","context":context},
             "following_messages":[{"kind":"explanation","reasoning":"Still investigating"},
-                {"kind":"completion_claim","explanation":"Saved the review"}]}));
+                {"kind":"completion_claim","explanation":"Saved the review"}]}),
+        );
         assert!(
             matches!(&actions[0], Action::Question { context: actual, .. } if *actual == context)
         );
-        assert!(matches!(&actions[1], Action::Explanation { .. }));
+        assert!(matches!(&actions[1], Action::RejectedMessage { .. }));
         assert!(matches!(&actions[2], Action::CompletionClaim { .. }));
     }
 
@@ -208,7 +281,7 @@ mod tests {
     fn malformed_following_message_is_located_before_any_call_is_dispatched() {
         let actions = decode(
             json!({"message":{"kind":"call","name":"review_experience","arguments_json":"{}"},
-            "following_messages":[{"kind":"question","recipient":"user","context":"Need support"}]}),
+            "following_messages":[{"kind":"question","recipient":"user","need":"missing_fact","context":"Need support"}]}),
         );
         assert_eq!(actions.len(), 1);
         assert!(matches!(&actions[0], Action::RejectedMessage { source }

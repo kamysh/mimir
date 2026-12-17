@@ -27,9 +27,9 @@ different models or effort settings.
 ```
 
 Without `--live`, this only checks the configs and prints their model selectors.
-`--live` makes account-backed Codex calls. The runner uses at most two judge
-subprocesses for the initial review and two more for a correction; each judge
-subprocess can make multiple model and tool calls. It reads exact-retry state
+`--live` makes account-backed Codex calls. The runner starts a watcher for each
+initial review and another isolated watcher for a correction. The watcher
+processes its scoped project and can make multiple model and tool calls. It reads exact-retry state
 through MCP and makes one fresh-session action call per scenario. Model turns
 may also start `codex exec --help` capability checks. Review model/tool calls,
 aggregate Codex processes and provider charges are not capped or metered.

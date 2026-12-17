@@ -15,6 +15,33 @@ use crate::graph::{Belief, Edge, EdgeType, MemoryType, Pattern, Probability};
 // The approved READ COMMITTED contract requires the application to select
 // isolation explicitly. Inheriting REPEATABLE READ could freeze a snapshot
 // before the learning advisory lock becomes available.
+fn retention_duration(hours: f64) -> Result<chrono::Duration> {
+    ensure!(
+        hours.is_finite() && hours >= 0.0,
+        "Invalid retention period."
+    );
+    if hours == 0.0 {
+        return Ok(chrono::Duration::zero());
+    }
+    // Scale the exact binary significand. A float multiplication can round
+    // down to an integer before ceil sees the fractional part.
+    let bits = hours.to_bits();
+    let exponent = (bits >> 52) as u32;
+    let significand = (bits & ((1 << 52) - 1)) | (u64::from(exponent != 0) << 52);
+    let numerator = u128::from(significand) * 3_600_000;
+    let shift = 1075_u32.saturating_sub(exponent.max(1));
+    let millis = if shift >= 128 {
+        1
+    } else {
+        numerator.div_ceil(1_u128 << shift)
+    };
+    ensure!(
+        millis <= i64::MAX as u128,
+        "Retention period exceeds the supported range."
+    );
+    Ok(chrono::Duration::milliseconds(millis as i64))
+}
+
 async fn learning_transaction(client: &mut Client) -> Result<tokio_postgres::Transaction<'_>> {
     Ok(client
         .build_transaction()
@@ -682,7 +709,7 @@ $$) AS (ok ag_catalog.agtype)"#
         &self,
         project: Option<&str>,
         threshold: Probability,
-        grace: chrono::Duration,
+        grace_hours: f64,
     ) -> Result<usize> {
         let mut client = self.client.lock().await;
         let tx = learning_transaction(&mut client).await?;
@@ -709,10 +736,12 @@ $$) AS (ok ag_catalog.agtype)"#
             .into_iter()
             .map(|belief| (belief.id, belief))
             .collect();
+        let now = chrono::Utc::now();
+        let grace = retention_duration(grace_hours)?;
         let candidates = crate::inference::InferenceEngine::new().find_expired_defeated(
             &edges,
             &beliefs,
-            chrono::Utc::now(),
+            now,
             threshold.value(),
             grace,
         );
@@ -1974,6 +2003,71 @@ $$) AS (ok ag_catalog.agtype)"#
     // Belief embeddings (vector half of hybrid query_relevant)
     // -----------------------------------------------------------------------
 
+    async fn missing_vectors_on(
+        &self,
+        client: &Client,
+    ) -> Result<std::collections::BTreeMap<Uuid, String>> {
+        let existing: HashSet<Uuid> = client
+            .query("SELECT belief_id FROM public.belief_embeddings", &[])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut missing = std::collections::BTreeMap::new();
+        for belief in self.list_beliefs_on(client).await? {
+            if !existing.contains(&belief.id) {
+                ensure!(
+                    missing.insert(belief.id, belief.content).is_none(),
+                    "Duplicate belief identity."
+                );
+            }
+        }
+        Ok(missing)
+    }
+
+    pub(crate) async fn missing_vectors(&self) -> Result<std::collections::BTreeMap<Uuid, String>> {
+        let mut client = self.client.lock().await;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let missing = self.missing_vectors_on(tx.client()).await?;
+        tx.commit().await?;
+        Ok(missing)
+    }
+
+    pub(crate) async fn publish_missing_vectors(
+        &self,
+        prepared: &[(Uuid, String, Vec<f32>)],
+    ) -> Result<usize> {
+        let mut client = self.client.lock().await;
+        let tx = learning_transaction(&mut client).await?;
+        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
+            .await?;
+        let mut missing = self.missing_vectors_on(tx.client()).await?;
+        for (id, text, _) in prepared {
+            ensure!(
+                missing.remove(id).as_ref() == Some(text),
+                "Backfill selection changed. Retry from the beginning."
+            );
+        }
+        ensure!(
+            missing.is_empty(),
+            "Backfill selection grew. Retry from the beginning."
+        );
+        for (id, _, vector) in prepared {
+            let changed=tx.execute("INSERT INTO public.belief_embeddings (belief_id, embedding) VALUES ($1,$2) ON CONFLICT DO NOTHING",&[id,&Vector::from(vector.clone())]).await?;
+            ensure!(
+                changed == 1,
+                "Vector already filled. Rolling back the backfill."
+            );
+        }
+        tx.commit().await?;
+        Ok(prepared.len())
+    }
+
     /// Insert or replace the embedding for a belief.
     pub async fn insert_belief_embedding(&self, belief_id: Uuid, embedding: &[f32]) -> Result<()> {
         let vec = Vector::from(embedding.to_vec());
@@ -2543,4 +2637,19 @@ impl AgeStore {
             total,
         ))
     }
+}
+
+#[test]
+fn grace_period_cannot_round_down_to_immediate_deletion() {
+    assert_eq!(retention_duration(0.0).unwrap(), chrono::Duration::zero());
+    assert_eq!(
+        retention_duration(f64::from_bits(1)).unwrap(),
+        chrono::Duration::milliseconds(1)
+    );
+    assert!(retention_duration(0.001).unwrap() >= chrono::Duration::milliseconds(3600));
+    assert_eq!(
+        retention_duration(1.5).unwrap(),
+        chrono::Duration::minutes(90)
+    );
+    assert!(retention_duration(f64::MAX).is_err());
 }

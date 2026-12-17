@@ -153,6 +153,10 @@ impl Pending {
         }));
     }
 
+    pub(super) fn append(&mut self, mut other: Self) {
+        self.0.append(&mut other.0);
+    }
+
     fn is_target(old: &DatabaseConfig, new: &DatabaseConfig) -> bool {
         old.host == new.host && old.port == new.port && old.dbname == new.dbname
     }
@@ -251,20 +255,4 @@ pub(super) async fn lookup(
             "transcript":row.get::<_, Value>(4)
         }})
     }))
-}
-
-pub(super) async fn for_revision(
-    database: &DatabaseConfig,
-    experience: Uuid,
-    revision: i64,
-) -> Result<Vec<Uuid>> {
-    let client = db::connect(database).await?;
-    let rows = client
-        .query(
-            "SELECT id FROM mimir_failed_review_transcripts
-         WHERE experience_id = $1 AND source_revision = $2 ORDER BY created_at DESC",
-            &[&experience, &revision],
-        )
-        .await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
 }

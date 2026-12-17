@@ -1,0 +1,296 @@
+# How does a person distinguish inspection, preparation and approval?
+
+Keep a discussion, a request for a fresh draft and permission to save distinct. A
+displayed draft names its exact observation and prior review. Only a deliberate
+decision on that draft can request publication. Keep the prior finding on failure
+or cancellation. Recheck authority before submitting.
+
+**Example.** A person reads a draft, asks a follow-up and closes the conversation.
+Nothing authorizes a save. If another reviewer changes the decision while the
+first person is reading, reopen the current decision before trying again.
+
+**Tradeoffs.** Treating any reply as approval would reduce interaction but turn
+questions into unintended writes. A separate confirmation takes another action and
+preserves the meaning of consent.
+
+## Reading old records and interpreting fresh replies
+
+A historical host request directs the person to prepare a draft. A new
+host request is an invalid reply. After correction fails, inspect the
+reason without asking the person to answer. For example, a failed retry
+that asks Mimir to save again must not generate a new question. Reusing
+the old recipient as an instruction would preserve compatibility at the
+cost of an endless loop. Keep that recipient only for reading old cases.
+
+## Where to look for a diagnostic
+
+Listing local attempts works with an absent configuration. When opening a
+trace, prefer the ID the operator supplied. Otherwise use the first incident's
+trace, then the last local attempt. Only a selected ID missing locally needs a
+database lookup. For example, selecting A must never show a more recent B
+merely because PostgreSQL became available. Reading the database first could
+give a different answer during an outage. Report a broken configuration
+separately from a failed connection. Runtime details are optional for the
+human view. An unreadable incident invalidates both status views.
+
+## Formal specification
+
+```agda
+{-# OPTIONS --safe #-}
+-- Read-only judge status/diagnostics commands. Both status and incident reads
+-- occur even if the first fails. Listing diagnostics avoids the incident read;
+-- An explicit trace bypasses default selection.
+module Mimir.JudgeStatusProtocol where
+
+open import Data.Bool using (Bool; true; false)
+open import Data.Empty using (⊥-elim)
+open import Data.List using (List; []; _∷_; reverse; map; length)
+open import Data.Maybe using (Maybe; just; nothing)
+open import Data.Nat using (ℕ; _≟_)
+open import Mimir.UUIDGroups using (UUID; _≟UUID_)
+open import Data.Sum using (_⊎_; inj₁; inj₂)
+open import Data.Unit using (⊤; tt)
+open import Data.String using (toList)
+open import Relation.Nullary using (yes; no)
+open import Mimir.Text using (Text)
+import Mimir.JudgeStateRecords as Records
+import Mimir.Effects as Effects
+import Mimir.AgentInteraction as Interaction
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
+
+module R = Records.Over UUID
+
+record Summary : Set where
+  constructor summary
+  field identity : UUID; status : Text; blockReason : Maybe Text
+        startedAt : ℕ; finishedAt : Maybe ℕ; selectedIDs : List UUID
+
+summarize : R.Trace → Summary
+summarize trace = summary (R.Trace.identity trace) (R.Trace.status trace) (R.Trace.blockReason trace)
+  (R.Trace.startedAt trace) (R.Trace.finishedAt trace) (R.Trace.selectedIds trace)
+
+data Output : Set where
+  invalidStatePath stateUnavailable invalidConfig databaseUnavailable : Output
+  snapshot : Bool → Maybe R.Report → Maybe R.Incident → Output
+  attempts : Bool → List Summary → Output
+  traceOutput : Bool → Maybe R.Trace → Output
+
+data Effect : Set where
+  resolve readReport readIncident readDiagnostics : Effect
+  configured : Effect
+  storedTrace : UUID → Effect
+  stdout : Output → Effect
+
+Reply : Effect → Set
+Reply configured = Bool
+Reply (storedTrace _) = Text ⊎ Maybe R.Trace
+Reply resolve = Bool
+Reply readReport = Text ⊎ Maybe R.Report
+Reply readIncident = Text ⊎ Maybe R.Incident
+Reply readDiagnostics = Text ⊎ R.Diagnostics
+Reply (stdout _) = ⊤
+module P = Effects.Protocol Effect Reply
+open P using (Script; done; ask)
+
+emit : Output → ℕ → Script ℕ
+emit output code = ask (stdout output) (λ _ → done code)
+
+statusResult : Bool → Reply readReport → Reply readIncident → Script ℕ
+statusResult raw (inj₂ report) (inj₂ savedIncident) = emit (snapshot raw report savedIncident) 0
+statusResult _ _ _ = emit stateUnavailable 5
+
+status : Bool → Script ℕ
+status raw = ask resolve λ where
+  false → emit invalidStatePath 2
+  true → ask readReport (λ report → ask readIncident (statusResult raw report))
+
+-- The presentation mode never changes which snapshot is read. These are
+-- stored reports, including when the recorded watcher no longer exists.
+statusModePreservesSnapshot : ∀ raw report incident →
+  statusResult raw (inj₂ report) (inj₂ incident) ≡ emit (snapshot raw report incident) 0
+statusModePreservesSnapshot raw report incident = refl
+
+data RepairAction : Set where
+  answer prepare approveDraft leavePending verifyBackend verifyTool inspectCase : RepairAction
+
+-- The presented draft carries the exact submission and both revision pins.
+record Draft (Review : Set) : Set where
+  constructor draft
+  field experience : UUID; source priorReview : ℕ; payload : Review
+
+-- A preparation session offers only the draft operation for review-shaped
+-- calls. Publication is a separate effect of human approval below.
+data ReviewTool : Set where
+  prepareReview publishReview : ReviewTool
+
+data PreparationEffect (Review : Set) : Set where
+  presentDraft : Draft Review → PreparationEffect Review
+  refusePublication : PreparationEffect Review
+
+prepareUsing : ∀ {Review} → ReviewTool → Draft Review → PreparationEffect Review
+prepareUsing prepareReview prepared = presentDraft prepared
+prepareUsing publishReview _ = refusePublication
+
+preparationCannotPublish : ∀ {Review} (prepared : Draft Review) →
+  prepareUsing publishReview prepared ≡ refusePublication
+preparationCannotPublish _ = refl
+
+data ExplanationStep : Set where
+  requestDraft reportMissingDraft : ExplanationStep
+
+explanationDuringPreparation : Bool → ExplanationStep
+explanationDuringPreparation false = requestDraft
+explanationDuringPreparation true = reportMissingDraft
+
+data DraftDecision : Set where
+  approve leave : DraftDecision
+
+data DraftEffect (Review : Set) : Set where
+  pending stale : DraftEffect Review
+  submit : Draft Review → DraftEffect Review
+
+decideDraft : ∀ {Review} → Draft Review → DraftDecision → UUID → ℕ → ℕ → DraftEffect Review
+decideDraft _ leave _ _ _ = pending
+decideDraft prepared approve experience source prior with Draft.experience prepared ≟UUID experience
+... | no _ = stale
+... | yes _ with Draft.source prepared ≟ source
+...   | no _ = stale
+...   | yes _ with Draft.priorReview prepared ≟ prior
+...     | no _ = stale
+...     | yes _ = submit prepared
+
+leavingHasNoSubmission : ∀ {Review} (prepared : Draft Review) experience source prior →
+  decideDraft prepared leave experience source prior ≡ pending
+leavingHasNoSubmission _ _ _ _ = refl
+
+approvalPreservesPresentedDraft : ∀ {Review} (prepared : Draft Review) experience source prior →
+  decideDraft prepared approve experience source prior ≡ stale ⊎
+  decideDraft prepared approve experience source prior ≡ submit prepared
+approvalPreservesPresentedDraft prepared experience source prior with Draft.experience prepared ≟UUID experience
+... | no _ = inj₁ refl
+... | yes _ with Draft.source prepared ≟ source
+...   | no _ = inj₁ refl
+...   | yes _ with Draft.priorReview prepared ≟ prior
+...     | no _ = inj₁ refl
+...     | yes _ = inj₂ refl
+
+changedSourceRefusesDraft : ∀ {Review} (prepared : Draft Review) experience source prior →
+  Draft.source prepared ≢ source → decideDraft prepared approve experience source prior ≡ stale
+changedSourceRefusesDraft prepared experience source prior changed with Draft.experience prepared ≟UUID experience
+... | no _ = refl
+... | yes _ with Draft.source prepared ≟ source
+...   | no _ = refl
+...   | yes equality = ⊥-elim (changed equality)
+
+dialogueAction : Interaction.Audience → RepairAction
+dialogueAction Interaction.user = answer
+dialogueAction Interaction.host = prepare
+
+-- This routing concerns existing records only. A new host-directed
+-- request is a protocol refusal and cannot enter the question list.
+answerRequiresUser : ∀ recipient → dialogueAction recipient ≡ answer →
+  recipient ≡ Interaction.user
+answerRequiresUser Interaction.user _ = refl
+answerRequiresUser Interaction.host ()
+
+-- A saved answer is an independent receipt. The retry may commit, ask a new
+-- question, or remain pending for another stated reason.
+data RetryOutcome : Set where
+  committed : RetryOutcome
+  prepared : RetryOutcome
+  followUp : (question context : Text) → RetryOutcome
+  invalidResponse : Text → RetryOutcome
+  blocked : Text → RepairAction → RetryOutcome
+
+actionAfterRetry : RetryOutcome → Maybe RepairAction
+actionAfterRetry committed = nothing
+actionAfterRetry prepared = just approveDraft
+actionAfterRetry (followUp _ _) = just answer
+actionAfterRetry (invalidResponse _) = just inspectCase
+actionAfterRetry (blocked _ action) = just action
+
+followUpNeedsAnswer : ∀ question context →
+  actionAfterRetry (followUp question context) ≡ just answer
+followUpNeedsAnswer _ _ = refl
+
+rejectedRetryNeedsNoAnswer : ∀ detail → actionAfterRetry (invalidResponse detail) ≢ just answer
+rejectedRetryNeedsNoAnswer _ ()
+
+find : UUID → R.Diagnostics → Maybe R.Trace
+find id [] = nothing
+find id (trace ∷ rest) with R.Trace.identity trace ≟UUID id
+... | yes _ = just trace
+... | no _ = find id rest
+
+latest : R.Diagnostics → Maybe R.Trace
+latest traces with reverse traces
+... | [] = nothing
+... | last ∷ _ = just last
+
+firstFailure : Maybe R.Incident → Maybe UUID
+firstFailure nothing = nothing
+firstFailure (just savedIncident) = R.Report.diagnosticsId (R.Incident.first savedIncident)
+
+select : Maybe UUID → Maybe UUID → R.Diagnostics → Maybe R.Trace
+select (just explicit) _ traces = find explicit traces
+select nothing (just first) traces = find first traces
+select nothing nothing traces = latest traces
+
+byID : Bool → UUID → R.Diagnostics → Script ℕ
+byID raw id traces with find id traces
+... | just trace = emit (traceOutput raw (just trace)) 0
+... | nothing = ask configured λ where
+  false → emit invalidConfig 2
+  true → ask (storedTrace id) λ where
+    (inj₁ _) → emit databaseUnavailable 5
+    (inj₂ result) → emit (traceOutput raw result) 0
+
+byDefault : Bool → Maybe UUID → R.Diagnostics → Script ℕ
+byDefault raw nothing traces = emit (traceOutput raw (latest traces)) 0
+byDefault raw (just id) traces = byID raw id traces
+
+afterDiagnostics : Bool → Maybe UUID → Bool → Reply readDiagnostics → Script ℕ
+afterDiagnostics list id raw (inj₁ error) = emit stateUnavailable 5
+afterDiagnostics true id raw (inj₂ traces) = emit (attempts raw (map summarize traces)) 0
+afterDiagnostics false (just id) raw (inj₂ traces) = byID raw id traces
+afterDiagnostics false nothing raw (inj₂ traces) = ask readIncident λ where
+  (inj₁ error) → emit stateUnavailable 5
+  (inj₂ savedIncident) → byDefault raw (firstFailure savedIncident) traces
+
+diagnostics : Bool → Maybe UUID → Bool → Script ℕ
+diagnostics list id raw = ask resolve λ where
+  false → emit invalidStatePath 2
+  true → ask readDiagnostics (afterDiagnostics list id raw)
+```
+
+## Explain a stopped tool call
+
+A tool may answer successfully at the transport level and still require a
+decision. For example, two sources disagree about who made a claim. When
+the tool returns a reason, show it as the explanation. A later refusal
+supersedes an earlier reason. A successful evidence read alone explains
+nothing. Without a reason, describe the recorded result and acknowledge
+that the cause is missing. Guessing a database outage would send the reader
+to the wrong remedy.
+
+```agda
+data StopEvidence : Set where
+  ordinaryRead : StopEvidence
+  stoppedWith : Text → StopEvidence
+  stoppedWithoutReason : StopEvidence
+
+-- Consume newest evidence first.
+explainStop : List StopEvidence → Maybe Text
+explainStop [] = nothing
+explainStop (ordinaryRead ∷ rest) = explainStop rest
+explainStop (stoppedWith reason ∷ rest) = just reason
+explainStop (stoppedWithoutReason ∷ rest) = nothing
+
+latestReasonWins : ∀ reason older →
+  explainStop (stoppedWith reason ∷ older) ≡ just reason
+latestReasonWins reason older = refl
+
+neverAttributeEarlierFailure : ∀ older →
+  explainStop (stoppedWithoutReason ∷ older) ≡ nothing
+neverAttributeEarlierFailure older = refl
+```

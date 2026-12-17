@@ -12,6 +12,23 @@ again because either revision can change during preparation.
 
 [Review service in Rust](../../crates/core/src/learning.rs#L442) · [Direct belief publication](BeliefEmbedding.lagda.md)
 
+## Design choice
+
+Distinguish a direct instruction or document from a conclusion drawn by reviewing
+an incident. Keep the source and the supporting passage with the claim. Prepare
+required search data before publishing. A caller must be able to follow a claim
+back to the evidence that justified it.
+
+**Example.** A deployment guide requires a backup. Store the guide reference and
+the paragraph that says so. A single successful deployment cannot by itself
+establish that the guide requires a backup.
+
+**Tradeoffs.** Saving free text immediately is fast and can work without a
+document index. It leaves the reader unable to check authority. Requiring support
+can delay publication but permits later explanation and correction.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 -- Review-created beliefs require the same prepared vector and indexed source
@@ -113,7 +130,7 @@ application protocol makes a failed commit leave the original store
 unchanged. That lets the caller restart the original review after
 correcting the cause.
 
-[Agda commit rule](ApplicationProtocol.agda#L280) · [Rust review transaction](../../crates/core/src/store/learning.rs#L520) · [Why the source weight is zero](BeliefEmbedding.lagda.md#why-the-source-link-has-zero-evidence-weight)
+[Agda commit rule](ApplicationProtocol.lagda.md#L280) · [Rust review transaction](../../crates/core/src/store/learning.rs#L520) · [Why the source weight is zero](BeliefEmbedding.lagda.md#why-the-source-link-has-zero-evidence-weight)
 
 ```agda
 vectorRow : Material → UUID × Store.Vector

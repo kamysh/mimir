@@ -6,7 +6,7 @@ review and returns messages addressed to its attempt. It has no access to
 mutable coordinator state. The coordinator handles one message at a time
 and never awaits a worker, its subprocess, or a publication inside that
 message handler. This contract replaces the serial review-dispatch path in
-[JudgeWorkflow](JudgeWorkflow.agda). The existing judge protocol still
+[JudgeWorkflow](JudgeWorkflow.lagda.md). The existing judge protocol still
 governs individual review conversations, tool admission, and recovery.
 
 ## Pending work and attempts
@@ -54,6 +54,17 @@ source revision again. If the source changes after forwarding, the existing
 revisions at publication. The coordinator does not substitute local state for
 that transactional check.
 
+Number submissions within an attempt. A typed refusal for the outstanding
+submission can return the same current attempt to evaluation with the refusal
+as correction feedback. This transition requires evidence that the exact
+submission was refused without a durable write. A refusal before publication
+or a settled rollback can supply that evidence through the existing
+[transaction protocol](LearningTransaction.lagda.md). The service binding must
+match the refusal to the attempt and submission that issued the request.
+A delayed refusal for an earlier submission or an older source revision
+cannot resume the attempt. A transport failure or an unusable reply leaves
+the publication uncertain and requires readback.
+
 If the process dies after a commit but before receiving the reply, start from
 PostgreSQL and its existing pending selection on restart. An observed commit
 for the exact pin supplies confirmation and needs no replay. A changed source
@@ -62,10 +73,27 @@ can be reconsidered under the ordinary hold and retry policy. An unavailable
 or malformed readback supplies no permission to resend an uncertain
 publication. There is no persisted in-flight worker to resume.
 
-The [coordination model](JudgeCoordinator.agda) specifies admission, the
+The [coordination model](JudgeCoordinator.lagda.md) specifies admission, the
 finite slot pool, message transitions, and readback decisions. Worker cleanup
 evidence, fair dispatch under recurring capacity, and the binding of these
 transitions to the host remain implementation obligations.
+
+## Design choice
+
+One owner admits work for a given observation revision. Every worker has a bounded
+slot and an identity that changes on reuse. An owner must handle corrections and
+shutdown while workers are busy. Retire the old authority before a replacement can
+act. Settle any write already sent.
+
+**Example.** A worker is still waiting for a response when someone corrects its
+source. The late response belongs to the old revision even if a replacement worker
+occupies the same slot. Discard it and process the correction.
+
+**Tradeoffs.** Running everything in one long blocking loop simplifies ownership
+but makes a slow provider block incoming corrections. Independent workers improve
+responsiveness at the cost of explicit retirement and cleanup.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}

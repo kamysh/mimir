@@ -5,6 +5,10 @@ use std::process::Stdio;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
+tokio::task_local! {
+    pub(super) static CANCELLATION: tokio::sync::watch::Receiver<bool>;
+}
+
 pub struct Output {
     pub stdout: Vec<u8>,
 }
@@ -108,7 +112,7 @@ pub async fn run(program: &str, args: &[String], cwd: &Path, input: &[u8]) -> Re
         .stderr
         .take()
         .ok_or_else(|| anyhow!("harness stderr unavailable"))?;
-    let outcome = async {
+    let work = async {
         let write = async move {
             stdin.write_all(input).await?;
             stdin.shutdown().await?;
@@ -135,8 +139,15 @@ pub async fn run(program: &str, args: &[String], cwd: &Path, input: &[u8]) -> Re
             .into());
         }
         Ok::<_, anyhow::Error>(Output { stdout })
-    }
-    .await;
+    };
+    let outcome = match CANCELLATION.try_with(Clone::clone) {
+        Ok(mut stop) => tokio::select! {
+            biased;
+            _ = stop.wait_for(|stop| *stop) => Err(super::attempt_control::Superseded.into()),
+            result = work => result,
+        },
+        Err(_) => work.await,
+    };
     if child.group.is_some() {
         child.kill_group();
         let reaped = child.child.wait().await.is_ok();

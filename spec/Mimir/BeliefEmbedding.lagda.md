@@ -20,7 +20,24 @@ evidence from a similarity score. Tests that need old or unsupported records
 seed those records directly through their isolated database fixture; that
 setup is not a production publication path.
 
-[MCP request handler](../../crates/mcp/src/main.rs#L665) · [Application protocol](ApplicationProtocol.agda)
+[MCP request handler](../../crates/mcp/src/main.rs#L665) · [Application protocol](ApplicationProtocol.lagda.md)
+
+## Design choice
+
+Distinguish a direct instruction or document from a conclusion drawn by reviewing
+an incident. Keep the source and the supporting passage with the claim. Prepare
+required search data before publishing. A caller must be able to follow a claim
+back to the evidence that justified it.
+
+**Example.** A deployment guide requires a backup. Store the guide reference and
+the paragraph that says so. A single successful deployment cannot by itself
+establish that the guide requires a backup.
+
+**Tradeoffs.** Saving free text immediately is fast and can work without a
+document index. It leaves the reader unable to check authority. Requiring support
+can delay publication but permits later explanation and correction.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -106,7 +123,7 @@ writes the belief, its vector, and its source link. The store checks the
 passage again before commit because it can change while the embedding is
 being prepared.
 
-[Publication transaction](../../crates/core/src/store.rs#L534) · [Publication requirements in Agda](ApplicationProtocol.agda#L145)
+[Publication transaction](../../crates/core/src/store.rs#L534) · [Publication requirements in Agda](ApplicationProtocol.lagda.md#L145)
 
 ```agda
 data Effect : Set where
@@ -171,7 +188,7 @@ Rust saves the probability and inserts the single link in the same
 transaction. This requirement applies at publication, so later explicit
 evidence can still be added.
 
-[Direct publication receipt](ApplicationProtocol.agda#L157) · [Weights read for recalculation](ApplicationStore.agda#L114) · [Rust source write](../../crates/core/src/store.rs#L610)
+[Direct publication receipt](ApplicationProtocol.lagda.md#L157) · [Weights read for recalculation](ApplicationStore.lagda.md#L114) · [Rust source write](../../crates/core/src/store.rs#L610)
 
 Review-created beliefs follow the same rule. Their Agda publication
 proof requires the source row with zero weight and shows that attaching
@@ -190,7 +207,7 @@ request. If preparation succeeded but publication failed, the application
 protocol specifies rollback separately. Once the prerequisite is fixed,
 the caller can restart the request from the beginning.
 
-[Publication failure and rollback](ApplicationProtocol.agda#L528)
+[Publication failure and rollback](ApplicationProtocol.lagda.md#L528)
 
 ```agda
 -- A request for a user decision has not issued the publication operation.

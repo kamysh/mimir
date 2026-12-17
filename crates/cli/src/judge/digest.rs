@@ -168,7 +168,7 @@ async fn content(
     through: NaiveDate,
     status: &str,
     timezone: &str,
-) -> Result<String> {
+) -> Result<(String, Vec<super::state::DeferredReview>)> {
     client
         .batch_execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
@@ -198,8 +198,9 @@ async fn content(
         )
         .await?
         .get(0);
+    let cases = super::cases::actionable(client).await?;
     client.batch_execute("COMMIT").await?;
-    render(&rows, baseline, backlog, status, timezone)
+    Ok((render(&rows, baseline, backlog, status, timezone)?, cases))
 }
 
 pub async fn tick(
@@ -223,7 +224,7 @@ pub async fn tick(
     };
     let client = mimir_core::db::connect(&settings.core.database).await?;
     let report = state::read(&state::resolve(state_dir)?).ok().flatten();
-    let mut body = content(
+    let (mut body, cases) = content(
         &client,
         first,
         through,
@@ -231,9 +232,8 @@ pub async fn tick(
         &now.format("%Z").to_string(),
     )
     .await?;
-    body.push_str(&super::diagnose::summary(report.as_ref()));
-    if let Some(report) = &report {
-        for held in &report.deferred_reviews {
+    {
+        for held in &cases {
             if let Some(case) = &held.repair {
                 writeln!(
                     body,

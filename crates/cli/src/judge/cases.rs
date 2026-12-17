@@ -94,6 +94,7 @@ pub(super) async fn answers(
 
 pub(super) struct SavedAnswer {
     review: DeferredReview,
+    pub updated: DeferredReview,
 }
 impl SavedAnswer {
     pub fn review(&self) -> &DeferredReview {
@@ -114,16 +115,24 @@ pub(super) async fn answer(
         .dialogue
         .as_ref()
         .context("This question has already been answered")?;
+    anyhow::ensure!(
+        original.user_question() && original.question_id.is_some() && !answer.trim().is_empty(),
+        "Reopen the current question and supply a nonempty answer."
+    );
     let mut updated = original.clone();
-    updated
-        .answers
-        .push(serde_json::json!({"question":question,"answer":answer}));
+    updated.answers.push(
+        serde_json::json!({"question_id":original.question_id,"question":question,"answer":answer}),
+    );
     updated.dialogue = None;
-    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND revision=$2)",
+    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'question_id'=$4::jsonb->'question_id' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND revision=$2)",
         &[&held.id, &held.revision, &serde_json::to_value(&updated)?, &serde_json::to_value(original)?]).await?;
     anyhow::ensure!(changed == 1, "The question changed while you were answering. Reopen the repair to read the current question.");
     Ok(SavedAnswer {
         review: held.clone(),
+        updated: DeferredReview {
+            repair: Some(updated),
+            ..held.clone()
+        },
     })
 }
 
@@ -154,19 +163,63 @@ pub(super) async fn list(
         .collect()
 }
 
+/// Release only the observed handoff. Preserve earlier user answers in the
+/// same state used after answering the last genuine question.
+pub(super) async fn release_obsolete_request(client: &Client, held: &DeferredReview) -> Result<()> {
+    let Some(case) = held.repair.as_ref().filter(|c| c.obsolete_request()) else {
+        return Ok(());
+    };
+    let Some(row) = client.query_opt(
+        "SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=$2",
+        &[&held.id, &held.revision]).await? else {return Ok(())};
+    let raw: serde_json::Value = row.try_get(0)?;
+    anyhow::ensure!(
+        serde_json::from_value::<RepairCase>(raw.clone())? == *case,
+        "Review case changed during handoff recovery"
+    );
+    let sql = if case.answers.is_empty() {
+        "DELETE FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=$2 AND remedy=$3"
+    } else {
+        "UPDATE mimir_review_repair_cases SET remedy=jsonb_set(remedy - 'dialogue' - 'question_id','{remedy}',to_jsonb('answer_question'::text))
+         WHERE experience_id=$1 AND source_revision=$2 AND remedy=$3"
+    };
+    anyhow::ensure!(
+        client
+            .execute(sql, &[&held.id, &held.revision, &raw])
+            .await?
+            == 1,
+        "Review case changed during handoff recovery"
+    );
+    Ok(())
+}
+
 pub(super) async fn close(client: &Client, case: &DeferredReview) -> Result<()> {
-    client
-        .execute(
-            "DELETE FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=$2",
-            &[&case.id, &case.revision],
-        )
-        .await?;
+    // Compare the original JSON on deletion. Re-encoding a legacy case can
+    // introduce default fields. A concurrent replacement must survive cleanup.
+    let Some(row) = client.query_opt(
+        "SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=$2",
+        &[&case.id, &case.revision]).await? else { return Ok(()); };
+    let raw: serde_json::Value = row.try_get(0)?;
+    if Some(&serde_json::from_value::<RepairCase>(raw.clone())?) == case.repair.as_ref() {
+        client.execute("DELETE FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=$2 AND remedy=$3",
+            &[&case.id, &case.revision, &raw]).await?;
+    }
     Ok(())
 }
 
 /// Reopen only a recorded obstruction that the current handler actually fixes.
 /// Keep the case for outcome confirmation while omitting its queue exclusion.
 pub(super) async fn handler_restored(client: &Client, case: &DeferredReview) -> Result<bool> {
+    if case
+        .repair
+        .as_ref()
+        .is_some_and(|r| r.remedy == super::state::Remedy::ChooseBackend)
+    {
+        return Ok(latest_attempt(client, case)
+            .await?
+            .as_ref()
+            .is_some_and(super::window::restored));
+    }
     if !case
         .repair
         .as_ref()
@@ -174,17 +227,26 @@ pub(super) async fn handler_restored(client: &Client, case: &DeferredReview) -> 
     {
         return Ok(false);
     }
+    Ok(latest_attempt(client, case)
+        .await?
+        .is_some_and(|t| restored_transcript(&t)))
+}
+
+pub(super) async fn latest_attempt(
+    client: &Client,
+    case: &DeferredReview,
+) -> Result<Option<serde_json::Value>> {
     let row = client
         .query_opt(
             "SELECT t.transcript FROM mimir_failed_review_transcripts t
          JOIN mimir_experiences e ON e.id=t.experience_id
          WHERE t.experience_id=$1 AND t.source_revision=$2
            AND e.revision=$2 AND e.reviewed_revision < e.revision
-         ORDER BY t.created_at DESC FETCH FIRST 1 ROW ONLY",
+         ORDER BY t.created_at DESC,t.id DESC FETCH FIRST 1 ROW ONLY",
             &[&case.id, &case.revision],
         )
         .await?;
-    Ok(row.is_some_and(|row| restored_transcript(&row.get::<_, serde_json::Value>(0))))
+    Ok(row.map(|row| row.get(0)))
 }
 
 fn restored_transcript(transcript: &serde_json::Value) -> bool {
@@ -220,6 +282,24 @@ fn restored_transcript(transcript: &serde_json::Value) -> bool {
             && args.get("offset").is_none_or(|v| v.as_u64().is_some());
     }
     false
+}
+
+/// Only current, actionable cases may appear in mail or daily instructions.
+pub(super) async fn actionable(client: &Client) -> Result<Vec<DeferredReview>> {
+    let mut current = Vec::new();
+    for (held, revision, reviewed) in list(client, &None).await? {
+        let Some(case) = &held.repair else { continue };
+        if revision != held.revision
+            || case.obsolete_request()
+            || (case.dialogue.is_none()
+                && (reviewed >= revision || case.remedy == super::state::Remedy::AnswerQuestion))
+            || handler_restored(client, &held).await?
+        {
+            continue;
+        }
+        current.push(held);
+    }
+    Ok(current)
 }
 
 #[cfg(test)]

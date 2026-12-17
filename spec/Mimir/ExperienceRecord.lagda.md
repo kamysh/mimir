@@ -7,8 +7,8 @@ revision 1. To correct an existing experience, send that UUID and its current
 positive revision. The revision is a version number. The UUID identifies the
 experience throughout its history.
 
-[Request decoding](PublicRequest.agda) selects creation or correction.
-[The transaction](LearningOperations.agda) allocates the new identity and
+[Request decoding](PublicRequest.lagda.md) selects creation or correction.
+[The transaction](LearningOperations.lagda.md) allocates the new identity and
 publishes the result under the same database lock.
 
 ## Explain correctable requests
@@ -19,6 +19,23 @@ already been saved must fetch revision 2, reapply its intended change, and
 send that revision number. This prevents one correction from overwriting
 another. An unknown experience UUID directs the caller to its saved receipt.
 Storage failures and invalid stored state follow operation recovery.
+
+## Design choice
+
+Give an observation one stable identity. A correction names the record and the
+revision the author read. Validate the source, action, outcome and references
+before committing. Keep earlier revisions available for explanation while using
+the current observation for future decisions.
+
+**Example.** A check originally reported as successful actually timed out. Correct
+the same observation. A competing edit based on the old success must reread before
+changing the new account.
+
+**Tradeoffs.** Inserting a second observation is simple but makes one incident
+look like two independent results. Revision checks add a read on conflict and
+prevent both double counting and silent replacement.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -119,10 +136,10 @@ sourceLedger e nothing ledger = Ledger.world
   (Ledger.Histories.write (Experience.identity e) [] (Ledger.World.histories ledger))
 
 newSnapshot : Experience → ℕ → Maybe Observation.Snapshot → Observation.Snapshot
-newSnapshot e revision nothing = Observation.snapshot e (+ revision) (+ 0) (+ 0) []
+newSnapshot e revision nothing = Observation.snapshot e (+ revision) (+ 0) (+ 0) [] (Observation.itemBindings (Experience.items e))
 newSnapshot e revision (just old) = Observation.snapshot e (+ revision)
   (Observation.Snapshot.reviewRevision old) (Observation.Snapshot.reviewedRevision old)
-  []
+  [] (Observation.itemBindings (Experience.items e))
 
 prepare : (calculation : Posterior.Calculation) → Store.World → Experience → ℕ → ℤ → Maybe Observation.Snapshot → Decision
 prepare calculation before e expected now old with Owners.prepare (Experience.identity e)
@@ -185,7 +202,7 @@ revision or retracting another review. A different observation requires
 the exact current revision.
 
 The two laws below express that a replay or a refusal preserves the
-entire stored state. [Transaction completion in LearningOperations](LearningOperations.agda)
+entire stored state. [Transaction completion in LearningOperations](LearningOperations.lagda.md)
 requires a commit for a fresh result. [The Rust store](../../crates/core/src/store/learning.rs)
 uses PostgreSQL for allocation, commit, and rollback.
 

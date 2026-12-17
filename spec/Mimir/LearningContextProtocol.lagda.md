@@ -14,6 +14,23 @@ Its semantic availability report applies to the belief search. Procedure
 matching uses text, so a provider failure can leave useful procedures and
 lexical belief matches in the same reply.
 
+## Design choice
+
+Retrieve eligible material in the requested scope. Keep the ranking of beliefs
+separate from the matching of procedures. Report when semantic matching was
+unavailable. A recommendation alone supplies no observation about whether the
+procedure worked.
+
+**Example.** A team looks up a rollback procedure, then elects to postpone the
+deployment. The procedure may appear in search again. Its successful use count
+stays unchanged.
+
+**Tradeoffs.** Counting retrievals as success gives immediate feedback but rewards
+popular suggestions even when nobody uses them. Waiting for an observed outcome
+produces fewer measurements with a defensible meaning.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.LearningContextProtocol where
@@ -135,7 +152,7 @@ selectPatterns unicode request candidates =
 
 ## Associate assessments with the returned beliefs
 
-The [assessment read](LearningContext.agda) selects active contributions
+The [assessment read](LearningContext.lagda.md) selects active contributions
 from the named project for the returned beliefs. It groups them by belief,
 scope, and rubric. Groups follow the returned belief order, then scope
 and rubric within each belief. The belief and procedure count imposes no
@@ -147,8 +164,8 @@ state unchanged. Reading a procedure records no use or outcome. A failed
 database read or an invalid stored assessment produces an error so it cannot
 appear as a successful empty result.
 
-[The dispatcher and its read-only proof](ApplicationProtocol.agda) compose
-the stages. [The reply encoder](ApplicationOutput.agda) projects the typed
+[The dispatcher and its read-only proof](ApplicationProtocol.lagda.md) compose
+the stages. [The reply encoder](ApplicationOutput.lagda.md) projects the typed
 results. [The Rust service](../../crates/core/src/learning.rs) implements
 selection and [the store](../../crates/core/src/store/learning.rs) reads the
 underlying outcomes and assessments.
