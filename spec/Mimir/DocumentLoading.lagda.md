@@ -9,7 +9,7 @@ The caller can search the new passages after commit. Similarity helps
 rank search results. Loading does not create evidence links or assign
 evidence weight based on similarity.
 
-[Rust loading entry point](../../crates/core/src/lib.rs#L951) · [Weighted evidence](GroundingPublication.lagda.md)
+[Rust loading entry point](../../crates/core/src/lib.rs#L943) · [Weighted evidence](GroundingPublication.lagda.md)
 
 A replacement guide has two passages. If preparing the second
 fails, readers still need the previous guide.

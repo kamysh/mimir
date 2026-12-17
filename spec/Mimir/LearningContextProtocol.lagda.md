@@ -165,8 +165,8 @@ selection and [the store](../../crates/core/src/store/learning.rs) reads the
 underlying outcomes and assessments.
 
 ```agda
-module Run (ops : R.F32) (unicode : R.Unicode) (textBefore : Text → Text → Bool) where
-  module Retrieve = Retrieval.Run ops unicode
+module Run (unicode : R.Unicode) (textBefore : Text → Text → Bool) where
+  module Retrieve = Retrieval.Run unicode
 
   begin : Request → State
   begin request with Context.admitted (Request.project request) (Request.limit request)
