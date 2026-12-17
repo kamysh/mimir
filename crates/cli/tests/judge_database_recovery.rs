@@ -1769,6 +1769,8 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
         0
     );
     assert!(watcher.wait().await.unwrap().success());
+    // This global fact is visible to every project sharing the fixture database.
+    assert!(service.delete_belief(global.id).await.unwrap());
 }
 
 #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
