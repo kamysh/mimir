@@ -372,7 +372,9 @@ module Question (pin : O.Pin) (identity : UUID) (need : Decision.Need) where
 
 An answer can be stored while review is pending. For example, after saving
 the date of an outage, a person can reopen the browser before the judge
-restarts. Exclude answered rows and cases under automatic retry. Listing
+restarts. Close the question and show a draft action if that review is
+pending. Hide cases under automatic retry. The draft action has no question
+reminder. A completed review needs no action after its question closes. Listing
 every database row would simplify the query but offer a second answer or
 intervention with no outstanding question. Keep a real open question even
 if its accompanying review has been confirmed. The history tab shows all
@@ -386,10 +388,10 @@ data Obligation : Set where
 
 showCase : Bool → Obligation → Bool
 showCase _ openQuestion = true
-showCase _ answered = false
+showCase pending answered = pending
 showCase _ retryInProgress = false
 showCase pending needsRepair = pending
 
-answeredIsClosed : ∀ pending → showCase pending answered ≡ false
-answeredIsClosed _ = refl
+answeredShowsOnlyPendingDraft : ∀ pending → showCase pending answered ≡ pending
+answeredShowsOnlyPendingDraft _ = refl
 ```
