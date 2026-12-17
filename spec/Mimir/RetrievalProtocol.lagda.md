@@ -86,7 +86,7 @@ record Request : Set where
 record Context : Set where
   constructor context
   field requestValue : Request; superseded : List UUID
-        token vector : List UUID; matched : List Graph.BeliefValues
+        token vector : List UUID; matched pool : List Graph.BeliefValues
         semanticSearch : SemanticStatus
 
 data State : Set where
@@ -104,7 +104,7 @@ Reply (overlay r) = Text ⊎ List UUID
 Reply (beliefs r retired) = Text ⊎ List Graph.BeliefValues
 Reply (embedding r retired all token) = EmbeddingReply
 Reply (vectorQuery r retired all token vector) = Text ⊎ List UUID
-Reply (closure c id seeds) = Text ⊎ List Graph.BeliefValues
+Reply (closure c id seeds) = Text ⊎ List (UUID × UUID)
 Reply (neighbors c project id seeds frontier next) = Text ⊎ List Graph.BeliefValues
 Reply (finished result) = ⊤
 Reply (failed message) = ⊤
@@ -133,7 +133,7 @@ data Command : Set where
   listBeliefs : Maybe Text → Command
   embedQuery : Text → Command
   queryVector : List Float → List UUID → Command
-  readClosure : UUID → Command
+  readPropagationLinks : Command
   readNeighbors : UUID → Text → Command
 
 command : State → Maybe Command
@@ -142,7 +142,7 @@ command (beliefs r retired) = just (listBeliefs (Request.project r))
 command (embedding r retired all token) = just (embedQuery (Request.query r))
 command (vectorQuery r retired all token v) =
   just (queryVector v (map Graph.BeliefValues.identity all))
-command (closure c id seeds) = just (readClosure id)
+command (closure c id seeds) = just readPropagationLinks
 command (neighbors c project id seeds frontier next) = just (readNeighbors id project)
 command (finished result) = nothing
 command (failed message) = nothing
@@ -192,6 +192,108 @@ on a later request. [Rust search](../../crates/core/src/lib.rs) assembles the
 results and [the vector query](../../crates/core/src/store.rs) supplies the
 cosine ordering.
 
+## Why one graph read is enough for unscoped search
+
+A request for one answer still needs the complete candidate order before
+ranking. Suppose the token matches are A and B, A leads to D through a
+working note, and B leads to C and D. The candidate order is A, B, D, C.
+A single global sort could put C ahead of D and change the answer on a tie.
+The working note connects the path but cannot appear in the reply. A
+superseded belief behaves the same way here. Project search keeps its
+stricter rule at each hop.
+
+Keep the eligible rows already read for this request. If the seeds cover
+them all, no graph result could add another eligible row. For example,
+ten thousand vector matches covering ten thousand eligible beliefs require
+zero traversal reads. Otherwise read the directed belief endpoints of
+SUPPORTS, CAUSES and DEFEATS in one database statement. Contradictions and
+document links cannot extend these paths. A failed read fails the request.
+
+For each seed in encounter order, take its reachable IDs in ascending UUID
+order, retaining the first occurrence of each eligible result. The model
+allows one step per edge because a shortest path never needs to reuse an
+edge. The starting node is already in the candidate list. The implementation
+can mark a node expanded across seeds. Once a seed has exhausted its paths,
+every continuation through its nodes has already been considered. Marking
+all seeds expanded up front would be wrong because a later seed can be an
+intermediate node of an earlier path.
+
+Reading only the links for one seed at a time transfers less data on a
+large disconnected graph. It also costs a transaction for each seed, even
+when none have links. A shared list costs memory proportional to the links
+and gives all seeds the same graph observation. A concurrent edit can change
+the graph between the eligible row read and the link read. Only the earlier
+eligible rows can enter this reply. The comparison with separate traversals
+below assumes the same observed graph throughout.
+
+```agda
+module Batch where
+  open import Data.List using (length; concatMap)
+  open import Data.Nat using (zero; suc)
+  open import Data.Product using (proj₁; proj₂)
+  open import Mimir.UUIDGroups using (earlierID)
+  open import Relation.Binary.PropositionalEquality using (trans)
+
+  Links = List (UUID × UUID)
+
+  Rows = List Graph.BeliefValues
+
+  included : Rows → Rows → Bool
+  included acc [] = true
+  included acc (b ∷ bs) with R.member (Graph.BeliefValues.identity b)
+    (map Graph.BeliefValues.identity acc)
+  ... | true = included acc bs
+  ... | false = false
+
+  covered : Context → Bool
+  covered c = included (Context.matched c) (Context.pool c)
+
+  walk : ℕ → Links → List UUID → List UUID
+  walk zero links ids = ids
+  walk (suc n) links ids = walk n links (R.unique (ids ++
+    map proj₂ (filterᵇ (λ e → R.member (proj₁ e) ids) links)))
+
+  rows : Links → List Graph.BeliefValues → UUID → List Graph.BeliefValues
+  rows links pool id = R.materialize
+    (R.sort earlierID (walk (length links) links (id ∷ []))) pool
+
+  merge : Rows → Rows → Rows
+  merge acc [] = acc
+  merge acc (b ∷ bs) with R.member (Graph.BeliefValues.identity b)
+    (map Graph.BeliefValues.identity acc)
+  ... | true = merge acc bs
+  ... | false = merge (acc ++ (b ∷ [])) bs
+
+  coveredRowsAddNothing : ∀ acc xs → included acc xs ≡ true → merge acc xs ≡ acc
+  coveredRowsAddNothing acc [] proof = refl
+  coveredRowsAddNothing acc (b ∷ bs) proof with R.member (Graph.BeliefValues.identity b)
+    (map Graph.BeliefValues.identity acc)
+  ... | true = coveredRowsAddNothing acc bs proof
+  ... | false = impossible proof
+    where
+    impossible : ∀ {A : Set} → false ≡ true → A
+    impossible ()
+
+  separate : (UUID → Rows) → Rows → List UUID → Rows
+  separate f acc [] = acc
+  separate f acc (i ∷ is) = separate f (merge acc (f i)) is
+
+  mergeAppend : ∀ acc xs ys → merge acc (xs ++ ys) ≡ merge (merge acc xs) ys
+  mergeAppend acc [] ys = refl
+  mergeAppend acc (b ∷ xs) ys with R.member (Graph.BeliefValues.identity b)
+    (map Graph.BeliefValues.identity acc)
+  ... | true = mergeAppend acc xs ys
+  ... | false = mergeAppend (acc ++ (b ∷ [])) xs ys
+
+  sameOrder : ∀ f acc ids → merge acc (concatMap f ids) ≡ separate f acc ids
+  sameOrder f acc [] = refl
+  sameOrder f acc (i ∷ is) = trans (mergeAppend acc (f i) (concatMap f is))
+    (sameOrder f (merge acc (f i)) is)
+
+  expand : Context → List UUID → Links → Rows
+  expand c ids links = merge (Context.matched c) (concatMap (rows links (Context.pool c)) ids)
+```
+
 ```agda
 module Run (ops : R.F32) (unicode : R.Unicode) where
   module F = R.Fusion ops
@@ -206,14 +308,16 @@ module Run (ops : R.F32) (unicode : R.Unicode) where
   seed : Context → List UUID → State
   seed c [] = finish c
   seed c (id ∷ seeds) with Request.project (Context.requestValue c)
-  ... | nothing = closure c id seeds
   ... | just project = neighbors c project id seeds [] []
+  ... | nothing with Batch.covered c
+  ...   | true = finish c
+  ...   | false = closure c id seeds
 
   seeded : Request → List UUID → List Graph.BeliefValues → List UUID → List UUID → SemanticStatus → State
   seeded r retired all token vector semantic = seed c (map Graph.BeliefValues.identity matched)
     where
     matched = R.materialize (R.unique (token ++ vector)) all
-    c = context r retired token vector matched semantic
+    c = context r retired token vector matched all semantic
 
   loaded : Request → List UUID → List Graph.BeliefValues → State
   loaded r retired [] = finished (report (Request.query r) [] noEligibleBeliefs)
@@ -249,15 +353,28 @@ module Run (ops : R.F32) (unicode : R.Unicode) where
     seeded r retired all token
       (filterᵇ (λ id → R.member id (map Graph.BeliefValues.identity all)) vector) performed
   advance (closure c id seeds) (inj₁ error) = failed error
-  advance (closure c id seeds) (inj₂ rows) with appendNew (Context.matched c)
-    (filterᵇ (R.eligible nothing (Context.superseded c)) rows)
-  ... | matched , ids = seed (record c { matched = matched }) seeds
+  advance (closure c id seeds) (inj₂ links) =
+    finish (record c { matched = Batch.expand c (id ∷ seeds) links })
   advance (neighbors c project id seeds frontier next) (inj₁ error) = failed error
   advance (neighbors c project id seeds frontier next) (inj₂ rows) with
     appendNew (Context.matched c) (filterᵇ (R.eligible (just project) (Context.superseded c)) rows)
   ... | matched , ids = nextHop (record c { matched = matched }) project seeds frontier (next ++ ids)
   advance s@(finished result) reply = s
   advance s@(failed error) reply = s
+
+  -- Every graph reply ends unscoped traversal, regardless of seed count.
+  noFurtherRead : ∀ c id seeds reply →
+    command (advance (closure c id seeds) reply) ≡ nothing
+  noFurtherRead c id seeds (inj₁ _) = refl
+  noFurtherRead c id seeds (inj₂ _) = refl
+
+  sameRankedReply : ∀ c id seeds links →
+    advance (closure c id seeds) (inj₂ links) ≡
+    finish (record c { matched = Batch.separate (Batch.rows links (Context.pool c))
+      (Context.matched c) (id ∷ seeds) })
+  sameRankedReply c id seeds links =
+    Relation.Binary.PropositionalEquality.cong (λ xs → finish (record c { matched = xs }))
+      (Batch.sameOrder (Batch.rows links (Context.pool c)) (Context.matched c) (id ∷ seeds))
 
   vectorFailureIsFailure : ∀ r retired all token v error →
     advance (vectorQuery r retired all token v) (inj₁ error) ≡ failed error
@@ -285,8 +402,10 @@ assembles this search with the optional [evidence read](EvidenceRead.lagda.md).
   seedRetains : ∀ c ids → Retains (Context.semanticSearch c) (seed c ids)
   seedRetains c [] = atFinished _
   seedRetains c (id ∷ seeds) with Request.project (Context.requestValue c)
-  ... | nothing = atClosure c id seeds
   ... | just project = atNeighbors c project id seeds [] []
+  ... | nothing with Batch.covered c
+  ...   | true = atFinished _
+  ...   | false = atClosure c id seeds
 
   nextHopRetains : ∀ c project seeds frontier next →
     Retains (Context.semanticSearch c) (nextHop c project seeds frontier next)
@@ -297,9 +416,7 @@ assembles this search with the optional [evidence read](EvidenceRead.lagda.md).
   advanceRetains : ∀ {status state} (reply : Reply state) → Retains status state →
     Retains status (advance state reply)
   advanceRetains (inj₁ error) (atClosure c id seeds) = atFailure _ error
-  advanceRetains (inj₂ rows) (atClosure c id seeds)
-    with appendNew (Context.matched c) (filterᵇ (R.eligible nothing (Context.superseded c)) rows)
-  ... | matched , ids = seedRetains (record c { matched = matched }) seeds
+  advanceRetains (inj₂ links) (atClosure c id seeds) = atFinished _
   advanceRetains (inj₁ error) (atNeighbors c project id seeds frontier next) = atFailure _ error
   advanceRetains (inj₂ rows) (atNeighbors c project id seeds frontier next)
     with appendNew (Context.matched c) (filterᵇ (R.eligible (just project) (Context.superseded c)) rows)

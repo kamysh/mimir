@@ -2464,6 +2464,36 @@ $$) AS (weight ag_catalog.agtype)"#
         Ok(())
     }
 
+    /// One observation of the propagation graph for unscoped retrieval.
+    /// Keep both endpoints even when a node cannot itself appear in results.
+    pub(crate) async fn retrieval_links(&self) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+        let arms = ["SUPPORTS", "CAUSES", "DEFEATS"]
+            .iter()
+            .map(|label| format!("MATCH (s:Belief)-[:{label}]->(n:Belief) RETURN s.id, n.id"))
+            .collect::<Vec<_>>()
+            .join(" UNION ");
+        let sql = format!(
+            "SELECT source, target FROM ag_catalog.cypher('{}', $$ {arms} $$) AS (source text, target text)",
+            self.graph_name
+        );
+        let rows = {
+            let mut client = self.client.lock().await;
+            let tx = learning_transaction(&mut client).await?;
+            tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
+                .await?;
+            let rows = tx.query(&sql, &[]).await?;
+            tx.commit().await?;
+            rows
+        };
+        let mut links = HashMap::<Uuid, Vec<Uuid>>::new();
+        for row in rows {
+            let source = Uuid::parse_str(row.try_get(0)?)?;
+            let target = Uuid::parse_str(row.try_get(1)?)?;
+            links.entry(source).or_default().push(target);
+        }
+        Ok(links)
+    }
+
     /// Returns all Belief nodes reachable from `start_id` via PROPAGATION edges
     /// (SUPPORTS, CAUSES, or DEFEATS) — the propagation recompute set.
     ///

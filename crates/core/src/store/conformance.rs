@@ -266,6 +266,105 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn unscoped_batch_preserves_per_seed_order_on_all_four_node_graphs() {
+        let nodes = [1, 2, 3, 4].map(Uuid::from_u128);
+        // Compare with a separate fixed point for each seed. Include cycles,
+        // shared descendants, reversed seed priority and isolated nodes.
+        for mask in 0u32..(1 << 12) {
+            let mut links = HashMap::<Uuid, Vec<Uuid>>::new();
+            let mut bit = 1;
+            for &from in &nodes {
+                for &to in &nodes {
+                    if from != to {
+                        if mask & bit != 0 {
+                            links.entry(from).or_default().push(to);
+                        }
+                        bit <<= 1;
+                    }
+                }
+            }
+            for seeds in [[nodes[0], nodes[1]], [nodes[1], nodes[0]]] {
+                let mut expected = Vec::new();
+                for seed in seeds {
+                    let mut reached = std::collections::BTreeSet::from([seed]);
+                    loop {
+                        let before = reached.len();
+                        for (from, children) in &links {
+                            if reached.contains(from) {
+                                reached.extend(children.iter().copied());
+                            }
+                        }
+                        if reached.len() == before {
+                            break;
+                        }
+                    }
+                    for id in reached {
+                        if !seeds.contains(&id) && !expected.contains(&id) {
+                            expected.push(id);
+                        }
+                    }
+                }
+                assert_eq!(
+                    crate::unscoped_descendants(&seeds, links.clone()),
+                    expected,
+                    "mask {mask}"
+                );
+            }
+        }
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn unscoped_batch_matches_individual_database_closures() -> Result<()> {
+        let config = isolation::fixture().database_config();
+        let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
+        let project = format!("retrieval-{}", Uuid::new_v4());
+        let mut ids = Vec::new();
+        for n in 0..7 {
+            ids.push(
+                store
+                    .insert_belief(&Belief::new_in_project(
+                        format!("path {n}"),
+                        0.6,
+                        0.6,
+                        project.clone(),
+                    )?)
+                    .await?
+                    .id,
+            );
+        }
+        for (a, b, label) in [
+            (0, 2, EdgeType::Supports),
+            (2, 3, EdgeType::Causes),
+            (3, 4, EdgeType::Defeats),
+            (1, 4, EdgeType::Supports),
+            (1, 5, EdgeType::Causes),
+            (0, 6, EdgeType::Contradicts),
+        ] {
+            store
+                .insert_edge(&Edge::new(ids[a], ids[b], label, 0.7)?)
+                .await?;
+        }
+        let links = store.retrieval_links().await?;
+        for seeds in [[ids[0], ids[1]], [ids[1], ids[0]]] {
+            let mut seen = HashSet::from(seeds);
+            let mut expected = vec![];
+            for seed in seeds {
+                for row in store.get_downstream_beliefs(seed).await? {
+                    if seen.insert(row.id) {
+                        expected.push(row.id);
+                    }
+                }
+            }
+            assert_eq!(expected.len(), 4);
+            assert!(!expected.contains(&ids[6]));
+            assert_eq!(crate::unscoped_descendants(&seeds, links.clone()), expected);
+        }
+        store.delete_project(&project).await?;
+        Ok(())
+    }
+
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
     #[tokio::test]
     async fn backfill_rechecks_selection_and_rolls_back_a_late_failure() -> Result<()> {
