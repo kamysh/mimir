@@ -83,6 +83,13 @@ impl Obstacle {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Preparation {
+    Ordinary,
+    Provisional,
+    AfterAnswer,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     pub id: Uuid,
@@ -90,7 +97,7 @@ pub(super) struct Entry {
     pub prior_review: i64,
     pub project: String,
     pub discussion: Option<Box<super::mailbox::Discussion>>,
-    pub draft_only: bool,
+    pub preparation: Preparation,
     pub fresh: bool,
     pub task: Task,
 }
@@ -103,7 +110,7 @@ impl Entry {
             prior_review: state.review_revision,
             project: state.experience.project.clone(),
             discussion: None,
-            draft_only: false,
+            preparation: Preparation::Ordinary,
             fresh: false,
             task: Task::Prepare,
         }

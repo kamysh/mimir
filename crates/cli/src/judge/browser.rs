@@ -1,8 +1,10 @@
 //! Read-only diagnosis until the operator explicitly opens the repair flow.
 use super::{
-    cases, config, repair,
+    cases, config,
+    lifecycle::{self, Phase},
+    repair,
     repair::terminal::{self, Key, Terminal},
-    state::{Remedy, RepairCase},
+    state::RepairCase,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -20,6 +22,7 @@ struct Case {
     project: String,
     context: String,
     repair: RepairCase,
+    phase: Phase,
     prior_review: i64,
 }
 
@@ -54,10 +57,11 @@ async fn list(db: &Client, project: &Option<String>) -> Result<Vec<Case>> {
             revision,
             repair: Some(repair.clone()),
         };
-        if cases::disposition(db, &held, revision, r.try_get(5)?).await?
-            == cases::Disposition::Actionable
-        {
+        let reviewed: i64 = r.try_get(5)?;
+        let phase = lifecycle::observe(db, &held, revision, reviewed).await?;
+        if lifecycle::visible(phase) {
             visible.push(Case {
+                phase,
                 id,
                 revision,
                 project: r.try_get(2)?,
@@ -101,17 +105,19 @@ pub(super) fn protocol_failure(events: &[Value]) -> Option<String> {
 
 impl Case {
     fn retry_handoff(&self) -> bool {
-        self.repair.fresh_retry()
+        matches!(self.phase, Phase::Retry | Phase::Release)
     }
 
     fn category(&self) -> &'static str {
-        match self.repair.remedy {
-            _ if self.retry_handoff() => "Handoff",
-            Remedy::AnswerQuestion => "Question",
-            Remedy::ChooseBackend => "Model",
-            Remedy::RestoreClient => "MCP",
-            Remedy::RestoreRead => "Database",
-            Remedy::EditReview => "Review",
+        match self.phase {
+            Phase::Retry | Phase::Release => "Handoff",
+            Phase::Draft => "Draft",
+            Phase::Question | Phase::Followup => "Question",
+            Phase::Backend => "Model",
+            Phase::Client => "MCP",
+            Phase::Access => "Database",
+            Phase::Edit => "Review",
+            _ => "Inspect",
         }
     }
 
@@ -148,11 +154,20 @@ impl Case {
         if history.is_empty() {
             history = "No transcript is available for this source revision.".into()
         }
+        if self.phase == Phase::Draft {
+            return Ok([format!(
+                "Your answer is saved. Press Enter to prepare a draft. Saving the review requires approval.\n\nExperience\n{}\n{} · revision {}",
+                self.context, self.id, self.revision
+            ), history]);
+        }
         if self.retry_handoff() {
             return Ok([format!(
                 "The judge did not return a review Mimir could save. No answer is needed.\n\nPress Enter to retry from the original evidence. You can inspect the draft before saving.\n\nExperience\n{}\n{} · revision {}",
                 self.context, self.id, self.revision
             ), history]);
+        }
+        if self.phase == Phase::InspectOnly {
+            return Ok([format!("The question record is incomplete. Inspect the source before supplying a corrected review.\n\n{}\n{} · revision {}", self.context, self.id, self.revision), history]);
         }
         if let Some(msg) = &self.repair.dialogue {
             detail = repair::dialogue_text(msg);
@@ -160,13 +175,7 @@ impl Case {
         if !detail.is_empty() && detail != why {
             why.push_str(&format!("\n\n{detail}"));
         }
-        let next=match self.repair.remedy {
-            Remedy::EditReview=>"Open the review to discuss the evidence or request a draft. Saving requires confirmation.",
-            Remedy::AnswerQuestion=>"Open the conversation to answer the judge or ask for clarification.",
-            Remedy::ChooseBackend=>"Check the configured model and account, then verify the service.",
-            Remedy::RestoreRead=>"Restore database access and verify the source can be read.",
-            Remedy::RestoreClient=>"Check the MCP executable and verify the connection.",
-        };
+        let (_, next) = super::diagnose::action_for_case(&self.repair);
         Ok([
             format!(
                 "{why}\n\nNext step\n{next}\n\nExperience\n{}\n{} · revision {}",
@@ -390,8 +399,25 @@ pub(super) async fn run(config_path: Option<&Path>, state_path: Option<&Path>) -
 
 #[cfg(test)]
 mod tests {
+    use super::super::state::Remedy;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn saved_question_and_released_handoff_have_distinct_owners() {
+        let mut case = RepairCase::new(Remedy::AnswerQuestion, "Question", String::new());
+        let id = Uuid::new_v4();
+        case.question_id = Some(id);
+        assert!(!case.awaiting_draft());
+        assert!(!case.released_handoff());
+        case.answers
+            .push(json!({"question_id":id,"answer":"Use the observation"}));
+        assert!(case.awaiting_draft());
+        assert!(!case.released_handoff());
+        case.question_id = None;
+        assert!(!case.awaiting_draft());
+        assert!(case.released_handoff());
+    }
 
     #[test]
     fn only_current_missing_findings_are_retried() {

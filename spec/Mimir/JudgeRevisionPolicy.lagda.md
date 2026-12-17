@@ -58,6 +58,7 @@ open import Relation.Nullary using (does)
 open import Mimir.UUIDGroups using (UUID; _≟UUID_)
 open import Data.Empty using (⊥)
 import Data.Product
+import Data.Sum
 open import Data.List using (List; []; _∷_; _++_)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Nat using (ℕ)
@@ -713,3 +714,269 @@ appendPreservesTurn (here later) arrivals = here (later ++ arrivals)
 appendPreservesTurn (ahead item order) arrivals = ahead item (appendPreservesTurn order arrivals)
 ```
 
+
+## One decision for a review
+
+A case belongs to one observation and one source revision. Rebuild its phase
+from the current database row whenever the watcher scans, an operator opens
+the case or an effect is about to start. The input includes the current review
+revision and the whole outstanding case for the selection check. An unavailable
+read authorizes no new effect. Inspect again after reconnecting. Neither a
+report nor a notification grants authority. The coordinator still owns all
+admission and settlement under [command coordination](JudgeCommandCoordination.lagda.md).
+
+For example, a watcher sees a human question. A person saves an answer while
+the watcher checks another observation. Both scans exclude the first review.
+Only the first scan can send a question reminder. After the answer, the same
+entry offers a draft. Closing the window leaves the answer available. Saving
+the approved draft removes that action. A new question about the completed
+review can still be answered, without creating a second review.
+
+A single flag such as “needs attention” cannot distinguish a quiet draft from
+an automatic retry. Separate flags in each client let a scan contradict the
+browser. Instead derive a phase from durable facts, with independent views for
+scanning, operator actions and delivery. This costs a read at each authority
+boundary. It avoids another mutable status column and keeps old databases usable.
+
+### Read a stored case
+
+Decode only known historic host requests and missing findings using
+[handoff recovery](HandoffRecovery.lagda.md). Keep a human question with its
+stable identifier. No current dialogue, saved answers and a question identifier
+mean an operator draft. History without a question identifier is evidence for
+the released automatic attempt. Incomplete question records grant no answer or
+automatic publication. Show them for inspection and allow an explicit corrected
+review on the current revision. Never send a fabricated question.
+
+A newer source supersedes every old task. A completed review keeps only a
+genuine outstanding question. Recognized handoffs on a pending source are
+withdrawn and released with earlier evidence preserved. A verified restoration
+of the relevant handler can release a missing finding, review correction or
+backend failure. A restoration never displaces a human question or draft.
+Check the latest matching diagnostic before granting that release. A failure
+to read it is an unavailable read. General account and tool problems keep
+their own verification actions.
+
+```agda
+module Lifecycle where
+  data Source : Set where
+    superseded complete unreviewed : Source
+
+  data Reason : Set where
+    noCase human saved history handoff missingFinding correction
+      backendFailure clientFailure readFailure incomplete : Reason
+
+  data Phase : Set where
+    discard closed release automatic followup question draft retry edit
+      backend client access inspectOnly : Phase
+
+  restore : Source → Reason → Bool → Phase
+  restore superseded _ _ = discard
+  restore complete human _ = followup
+  restore complete _ _ = closed
+  restore unreviewed noCase _ = automatic
+  restore unreviewed human _ = question
+  restore unreviewed saved _ = draft
+  restore unreviewed history _ = automatic
+  restore unreviewed handoff _ = release
+  restore unreviewed missingFinding true = automatic
+  restore unreviewed missingFinding false = retry
+  restore unreviewed correction true = automatic
+  restore unreviewed correction false = edit
+  restore unreviewed backendFailure true = automatic
+  restore unreviewed backendFailure false = backend
+  restore unreviewed clientFailure _ = client
+  restore unreviewed readFailure _ = access
+  restore unreviewed incomplete _ = inspectOnly
+
+  data Mail : Set where
+    withdraw quiet remind : Mail
+
+  data Scan : Set where
+    forget settle withdrawThenRun eligible hold : Scan
+
+  scan : Phase → Scan
+  scan discard = forget
+  scan closed = settle
+  scan release = withdrawThenRun
+  scan automatic = eligible
+  scan _ = hold
+
+  mail : Phase → Mail
+  mail discard = withdraw
+  mail release = withdraw
+  mail automatic = quiet
+  mail closed = quiet
+  mail draft = quiet
+  mail inspectOnly = quiet
+  mail _ = remind
+
+  visible : Phase → Bool
+  visible phase with scan phase
+  ... | hold = true
+  ... | _ = false
+
+  savedAlwaysHeld : ∀ restored → scan (restore unreviewed saved restored) ≡ hold
+  savedAlwaysHeld restored = refl
+
+  quietDraftStillVisible : ∀ restored →
+    Data.Product._×_ (mail (restore unreviewed saved restored) ≡ quiet)
+                     (visible (restore unreviewed saved restored) ≡ true)
+  quietDraftStillVisible restored = Data.Product._,_ refl refl
+
+  supersededNeverRuns : ∀ reason restored → scan (restore superseded reason restored) ≡ forget
+  supersededNeverRuns _ _ = refl
+```
+
+### How does the operator enter the workflow?
+
+A person can open the same missing finding to ask questions or to request
+a fresh proposal. The browser labels the entry **Handoff** and sends an
+explicit retry when the person selects that action. Direct terminal repair
+without the retry flag opens discussion. For example, asking which evidence
+is missing must leave room to type before the model starts. Always starting
+a retry would save one key but would skip that choice. A saved answer opens
+a **Draft** immediately because the person already supplied the extra
+evidence. A follow-up on a completed review accepts only an answer. A
+service problem opens the relevant settings and verification prompt.
+An unavailable action returns to inspection. Scripted input supplies an
+answer when required and then requests preparation, and an explicit review
+file uses the separate guarded submission path.
+
+### Which requests may proceed?
+
+A watcher may publish only through ordinary admission for an eligible source.
+It must complete withdrawal before running a released case. Humans can ask
+for a draft or supply a corrected review. A discussion stays provisional. A
+retry before handoff withdrawal is draft-only. A draft requested after an
+answer may raise a new durable question. A preparation failure leaves the
+answered action in place. A verification request can check a repaired service.
+All other requests are refused. A follow-up on a completed source can only
+record an answer. The selection comparison includes both revisions, project,
+case and question. Nonblank input, exact approval and readback remain required
+by [operator recovery](OperatorRecovery.lagda.md).
+
+A worker reports one source revision. A correction supersedes its previous
+selection. With no confirmation and no new record, keep the previous action.
+A replacement repair record starts a new obligation. Restore its phase from
+the record and replace only the action for that observation and revision.
+If the result is a new question, it goes to the user. The notification
+identity includes that question's identifier. Apply the
+[report update](JudgeStatusProtocol.lagda.md#which-action-survives-a-worker-result)
+before computing whether the operator is needed.
+
+An answer receipt replaces the human question with a draft or closes the
+follow-up. An approved submission stays pending until confirmed. If a worker
+confirms and raises a fresh question, keep only the new question. A changed
+source withdraws the old selection. A failed read retains the previous case
+without authorizing a retry. On restart use the same restoration function.
+This keeps a client crash between commands equivalent to leaving the draft
+pending. Assuming an interrupted command succeeded could lose the answer.
+Repeating an unconfirmed submission could publish twice.
+
+```agda
+  data Opening : Set where
+    conversation preview lineAnswer serviceCheck inspect deny : Opening
+
+  opening : Phase → Bool → Opening
+  opening retry true = preview
+  opening release true = preview
+  opening _ true = deny
+  opening retry false = conversation
+  opening release false = conversation
+  opening edit false = conversation
+  opening question false = conversation
+  opening followup false = lineAnswer
+  opening draft false = preview
+  opening backend false = serviceCheck
+  opening client false = serviceCheck
+  opening access false = serviceCheck
+  opening _ false = inspect
+
+  retryRequiresEligibleCase : ∀ phase → opening phase true ≡ preview →
+    Data.Sum._⊎_ (phase ≡ retry) (phase ≡ release)
+  retryRequiresEligibleCase retry _ = Data.Sum.inj₁ refl
+  retryRequiresEligibleCase release _ = Data.Sum.inj₂ refl
+
+  data Request : Set where
+    background answer discuss prepare submit : Request
+
+  data Effect : Set where
+    refuse runAutomatic recordAnswer provisional prepareAnswered verifyService publish : Effect
+
+  admit : Phase → Request → Effect
+  admit automatic background = runAutomatic
+  admit question answer = recordAnswer
+  admit followup answer = recordAnswer
+  admit question discuss = provisional
+  admit draft discuss = provisional
+  admit retry discuss = provisional
+  admit edit discuss = provisional
+  admit release discuss = provisional
+  admit draft prepare = prepareAnswered
+  admit retry prepare = provisional
+  admit release prepare = provisional
+  admit backend prepare = verifyService
+  admit client prepare = verifyService
+  admit access prepare = verifyService
+  admit edit prepare = provisional
+  admit question submit = publish
+  admit draft submit = publish
+  admit retry submit = publish
+  admit edit submit = publish
+  admit release submit = publish
+  admit backend submit = publish
+  admit client submit = publish
+  admit access submit = publish
+  admit inspectOnly submit = publish
+  admit _ _ = refuse
+
+  dispatch : Bool → Phase → Request → Effect
+  dispatch false _ _ = refuse
+  dispatch true phase request = admit phase request
+
+  staleRefused : ∀ phase request → dispatch false phase request ≡ refuse
+  staleRefused _ _ = refl
+
+  onlyAutomaticRuns : ∀ phase → admit phase background ≡ runAutomatic → phase ≡ automatic
+  onlyAutomaticRuns automatic _ = refl
+
+  onlyQuestionsAccept : ∀ phase → admit phase answer ≡ recordAnswer →
+    Data.Sum._⊎_ (phase ≡ question) (phase ≡ followup)
+  onlyQuestionsAccept question _ = Data.Sum.inj₁ refl
+  onlyQuestionsAccept followup _ = Data.Sum.inj₂ refl
+
+  data Receipt : Set where
+    answered confirmed confirmedWithQuestion newQuestion unchanged replaced : Receipt
+
+  advance : Phase → Receipt → Phase
+  advance _ replaced = discard
+  advance question answered = draft
+  advance followup answered = closed
+  advance p answered = p
+  advance _ confirmed = closed
+  advance _ confirmedWithQuestion = followup
+  advance _ newQuestion = question
+  advance p unchanged = p
+
+  answerAgreesWithRestart : ∀ restored →
+    advance (restore unreviewed human restored) answered ≡ restore unreviewed saved restored
+  answerAgreesWithRestart _ = refl
+
+  confirmedQuestionNeedsNoPublication : ∀ phase →
+    admit (advance phase confirmedWithQuestion) submit ≡ refuse
+  confirmedQuestionNeedsNoPublication _ = refl
+
+  failedPreparationKeepsOwner : ∀ phase → advance phase unchanged ≡ phase
+  failedPreparationKeepsOwner _ = refl
+
+  -- A new database record replaces the old action on an unconfirmed
+  -- attempt. An absent record is no evidence of a change.
+  replacementPhase : Phase → Maybe Reason → Phase
+  replacementPhase p nothing = advance p unchanged
+  replacementPhase p (just reason) = restore unreviewed reason false
+
+  replacementQuestionAgrees : ∀ p →
+    replacementPhase p (just human) ≡ advance p newQuestion
+  replacementQuestionAgrees _ = refl
+```

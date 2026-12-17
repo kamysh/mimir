@@ -92,48 +92,6 @@ pub struct RepairCase {
 }
 
 impl RepairCase {
-    pub fn user_question(&self) -> bool {
-        use super::interaction::{Audience, Message};
-        self.remedy == Remedy::AnswerQuestion
-            && matches!(
-                self.dialogue,
-                Some(Message::Question {
-                    recipient: Audience::User,
-                    ..
-                })
-            )
-    }
-
-    // HandoffRecovery.automatic. An obstacle is never a question, even
-    // when an older model addressed it to the user.
-    pub fn obsolete_request(&self) -> bool {
-        use super::interaction::{Audience, Message};
-        if self.remedy == Remedy::AnswerQuestion {
-            return matches!(
-                self.dialogue,
-                Some(
-                    Message::Question {
-                        recipient: Audience::Host,
-                        ..
-                    } | Message::Obstacle { .. }
-                )
-            );
-        }
-        // Older versions persisted exact sentences as reason codes.
-        self.remedy == Remedy::EditReview && self.dialogue.is_none() &&
-            matches!(self.explanation.as_str(),
-                "The judge asked the host to execute prose twice. The dispatcher requires a call with a tool name and JSON arguments." |
-                "The judge delegated a tool action to its host and stopped without submitting a review.")
-    }
-
-    pub fn fresh_retry(&self) -> bool {
-        self.obsolete_request() || (self.remedy == Remedy::EditReview && self.dialogue.is_none() &&
-            (self.missing_finding || matches!(self.explanation.as_str(),
-                "The judge repeated a finding instead of returning an executable call. No tool name and arguments were supplied for that step." |
-                "The judge finished a fresh attempt without submitting a review. Supply or correct the review." |
-                "The judge finished a fresh attempt without a confirmed review.")))
-    }
-
     fn edit_review() -> Remedy {
         Remedy::EditReview
     }

@@ -473,7 +473,8 @@ pub(super) async fn conversation(
     row: &ExperienceState,
     case: &RepairCase,
     selection: &Selection,
-    retry: bool,
+    phase: super::Phase,
+    opening: super::Opening,
 ) -> Result<Option<Decision>> {
     let terminal = Terminal::enter()?;
     let mut ui = Screen::new(row, case);
@@ -484,16 +485,27 @@ pub(super) async fn conversation(
     let mut size = terminal.size();
     let mut second = 0;
     let mut idle = false;
-    ui.answerable = case.user_question() && !retry;
+    ui.answerable =
+        super::lifecycle::admit(phase, super::Request::Answer) == super::Effect::RecordAnswer;
     if ui.answerable {
         ui.status = "Answer or question the judge".into();
     }
-    if retry {
+    if opening == super::Opening::Preview {
         ui.retrying = true;
         ui.history.clear();
         ui.pages[0] = vec![(
-            "Retry from original evidence".into(),
-            "No answer is needed. Nothing is saved until you approve a draft.".into(),
+            if phase == super::Phase::Draft {
+                "Prepare from saved evidence"
+            } else {
+                "Retry from original evidence"
+            }
+            .into(),
+            if phase == super::Phase::Draft {
+                "Your answer is saved. Preparing a draft for your approval."
+            } else {
+                "No answer is needed. Nothing is saved until you approve a draft."
+            }
+            .into(),
         )];
         request = Some(Box::pin(dispatch(settings, directory, ui.turn(selection))));
         waiting = Some(Instant::now());

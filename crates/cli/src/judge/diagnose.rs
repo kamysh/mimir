@@ -1,7 +1,9 @@
 //! Human-readable projections of the recorded watcher and review state.
 use super::{
-    config, notification,
-    state::{self, Remedy, RepairCase, Report},
+    config,
+    lifecycle::Phase,
+    notification,
+    state::{self, RepairCase, Report},
 };
 use serde_json::Value;
 use std::path::Path;
@@ -50,22 +52,17 @@ fn cause(code: Option<&str>) -> &'static str {
 }
 
 pub(super) fn action_for_case(case: &RepairCase) -> (&'static str, &'static str) {
-    match case.remedy {
-        _ if case.fresh_retry() => ("Judge", "No answer is needed. Select Retry from original evidence in judge diagnose and inspect the draft before saving."),
-        Remedy::AnswerQuestion => match &case.dialogue {
-            Some(_) => ("You", "Open the repair to read and answer the question."),
-            None => ("Judge", "Retry with the saved answer."),
-        },
-        Remedy::EditReview => (
-            "Judge",
-            "Open the repair to see the judge's proposed review before deciding whether to save it.",
-        ),
-        Remedy::ChooseBackend => ("You", "Open the repair to verify or change the backend."),
-        Remedy::RestoreClient => ("You", "Restore the review tool, then verify it in repair."),
-        Remedy::RestoreRead => (
-            "You",
-            "Restore database read access, then verify it in repair.",
-        ),
+    match case.phase() {
+        Phase::Retry | Phase::Release => ("Judge", "No answer is needed. Select Retry from original evidence in judge diagnose and inspect the draft before saving."),
+        Phase::Draft => ("You", "Open the saved answer to prepare and approve a draft."),
+        Phase::Question | Phase::Followup => ("You", "Open the repair to read and answer the question."),
+        Phase::Edit => ("Judge", "Open the repair to see the judge's proposed review before deciding whether to save it."),
+        Phase::Backend => ("You", "Open the repair to verify or change the backend."),
+        Phase::Client => ("You", "Restore the review tool, then verify it in repair."),
+        Phase::Access => ("You", "Restore database read access, then verify it in repair."),
+        Phase::InspectOnly => ("You", "Inspect the evidence and supply a corrected review."),
+        Phase::Automatic => ("Judge", "The watcher can resume this review."),
+        Phase::Discard | Phase::Closed => ("Judge", "No action is required."),
     }
 }
 

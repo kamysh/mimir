@@ -79,9 +79,28 @@ No passing runtime check is implied.
 | [Daily report](spec/Mimir/DailyReport.lagda.md) | A configured wake alone did not define which days or counts a report covered. | Separate arrivals, corrections, judge decisions and backlog. Resume after the last confirmed day. |
 | [Configuration changes](spec/Mimir/WatchDecisions.lagda.md) | The watcher could receive a change event without a rule for interpreting a replaced, missing or inaccessible file. | Rearm, distinguish observations, validate and drain on a scope change. |
 
-### Implementation differences to resolve before claiming conformance
+### Judge review and recovery
 
-| Evidence in the local checkout | Consequence and required behavior |
+[Lifecycle](spec/Mimir/JudgeRevisionPolicy.lagda.md#one-decision-for-a-review)
+defines the decisions shared by the watcher, mail delivery, repair commands
+and diagnosis. Saving an answer retires the question. A pending review remains
+available for an operator to prepare and approve, even after a restart.
+
+Change the literate specification first. Run
+`nix develop --command bash scripts/formal/judge-lifecycle.sh --write`
+to regenerate the Rust table. The coverage check evaluates the complete
+finite domains in Agda and rejects a differing table. This checks the
+decisions for each input. The [adapter](crates/cli/src/judge/lifecycle.rs)
+still has to interpret stored records and apply effects correctly. The
+[database recovery tests](crates/cli/tests/judge_database_recovery.rs)
+exercise those boundaries with real watcher and MCP processes.
+
+### Historical findings from the specification audit
+
+The following table records the checkout at the time of the audit.
+Use the current specification and tests to assess each finding.
+
+| Evidence at audit time | Consequence and required behavior |
 | --- | --- |
 | [Case classification](crates/cli/src/judge/browser.rs) examines whether any historical event was a handoff and also searches explanatory text. | An earlier event or a quoted word can outlive the reason for the current hold. Use evidence for the outstanding obligation. Unknown evidence calls for inspection. |
 | [Retry admission](crates/cli/src/judge/parallel.rs) checks case existence and later bypasses exclusions for repairs. [Retry messages](crates/cli/src/judge/mailbox.rs) carry no expected prior review or case identity. | An old selection cannot prove that the current hold still permits retry. Recheck the actual remedy and revisions at the owner. |
@@ -549,6 +568,8 @@ has been modeled or that the implementation follows it.
 | [cli/src/judge/evidence.rs](crates/cli/src/judge/evidence.rs) | [Evidence index](spec/Mimir/ReviewEvidence.lagda.md) |
 | [cli/src/judge/harness.rs](crates/cli/src/judge/harness.rs) | [JudgeMcpLifecycle](spec/Mimir/JudgeMcpLifecycle.lagda.md), [JudgeBackendComposition](spec/Mimir/JudgeBackendComposition.lagda.md) |
 | [cli/src/judge/interaction.rs](crates/cli/src/judge/interaction.rs) | [AgentInteraction](spec/Mimir/AgentInteraction.lagda.md), [JudgeRevision](spec/Mimir/JudgeRevision.lagda.md), [ReviewDecision](spec/Mimir/ReviewDecision.lagda.md) |
+| [cli/src/judge/lifecycle.rs](crates/cli/src/judge/lifecycle.rs) | [JudgeRevisionPolicy](spec/Mimir/JudgeRevisionPolicy.lagda.md), [JudgeStatusProtocol](spec/Mimir/JudgeStatusProtocol.lagda.md), [JudgeCommandCoordination](spec/Mimir/JudgeCommandCoordination.lagda.md) |
+| [cli/src/judge/lifecycle_table.rs](crates/cli/src/judge/lifecycle_table.rs) | [JudgeRevisionPolicy](spec/Mimir/JudgeRevisionPolicy.lagda.md) |
 | [cli/src/judge/mailbox.rs](crates/cli/src/judge/mailbox.rs) | [JudgeHostCoordination](spec/Mimir/JudgeHostCoordination.lagda.md), [JudgeCommandCoordination](spec/Mimir/JudgeCommandCoordination.lagda.md), [OperatorRecovery](spec/Mimir/OperatorRecovery.lagda.md) |
 | [cli/src/judge/mcp.rs](crates/cli/src/judge/mcp.rs) | [McpClientRequest](spec/Mimir/McpClientRequest.lagda.md), [McpClientTransport](spec/Mimir/McpClientTransport.lagda.md), [McpClientWire](spec/Mimir/McpClientWire.lagda.md), [JudgeClientStartup](spec/Mimir/JudgeClientStartup.lagda.md), [JudgeHandshakeBinding](spec/Mimir/JudgeHandshakeBinding.lagda.md), [JudgeMcpLifecycle](spec/Mimir/JudgeMcpLifecycle.lagda.md) |
 | [cli/src/judge/mod.rs](crates/cli/src/judge/mod.rs) | [JudgeHost](spec/Mimir/JudgeHost.lagda.md), [JudgeHostProtocol](spec/Mimir/JudgeHostProtocol.lagda.md), [JudgeStatusProtocol](spec/Mimir/JudgeStatusProtocol.lagda.md) |

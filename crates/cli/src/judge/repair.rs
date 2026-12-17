@@ -1,8 +1,9 @@
 use super::{
     config,
+    lifecycle::{self, Effect, Opening, Phase, Receipt, Request},
     mcp::Client,
     notification, runner,
-    state::{self, DeferredReview, Remedy},
+    state::{self, DeferredReview},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mimir_core::{
@@ -57,141 +58,99 @@ pub(super) async fn run(
     let inspected_review = current
         .as_deref()
         .map(|row| (row.experience.project.clone(), row.review_revision));
-    if retry
-        && !held
-            .as_ref()
-            .and_then(|h| h.repair.as_ref())
-            .is_some_and(state::RepairCase::fresh_retry)
-    {
-        println!("This case needs inspection, an answer or a service check. Open it with judge diagnose. No review was saved.");
-        return Ok(super::INCOMPLETE);
-    }
-    let retry = retry
-        || held
-            .as_ref()
-            .and_then(|h| h.repair.as_ref())
-            .is_some_and(|case| case.remedy == Remedy::AnswerQuestion && case.fresh_retry());
     let scripted = review.is_some();
-    let inspected = held.as_ref().and_then(|h| h.repair.clone());
-    if let Some(case) = inspected.as_ref() {
-        if !scripted
-            && io::stdin().is_terminal()
-            && io::stdout().is_terminal()
-            && (retry || matches!(case.remedy, Remedy::EditReview | Remedy::AnswerQuestion))
-        {
-            if let Some(row) = current
-                .as_deref()
-                .filter(|r| r.revision == revision && r.reviewed_revision < revision)
-            {
-                let selection = selection(row, held.as_ref().expect("inspected case"));
-                let decision = if !retry && case.remedy == Remedy::EditReview {
-                    historical_edit(&settings, row, &selection.held).await?
-                } else {
-                    Historical::Absent
-                };
-                let Some(proposal) = (match decision {
-                    Historical::Absent => {
-                        tui::conversation(&settings, &directory, row, case, &selection, retry)
-                            .await?
+    if let (Some(pin), Some(row)) = (held.as_mut(), current.as_deref()) {
+        let db = super::cases::connect(&settings.core.database).await?;
+        let mut phase = lifecycle::observe(&db, pin, row.revision, row.reviewed_revision).await?;
+        drop(db);
+        if lifecycle::opening(phase, retry) == Opening::Deny {
+            println!("This case needs inspection, an answer or a service check. Open it with judge diagnose. No review was saved.");
+            return Ok(super::INCOMPLETE);
+        }
+        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        if !scripted {
+            loop {
+                let case = pin.repair.as_ref().context("No current repair case.")?;
+                let selected = selection(row, pin);
+                let opening = lifecycle::opening(phase, retry);
+                let decision =
+                    if terminal && matches!(opening, Opening::Conversation | Opening::Preview) {
+                        let previous = if phase == Phase::Edit {
+                            historical_edit(&settings, row, pin).await?
+                        } else {
+                            Historical::Absent
+                        };
+                        match previous {
+                            Historical::Absent => {
+                                tui::conversation(
+                                    &settings, &directory, row, case, &selected, phase, opening,
+                                )
+                                .await?
+                            }
+                            Historical::Cancelled => None,
+                            Historical::Approved(review) => Some(tui::Decision::Submit(review)),
+                        }
+                    } else {
+                        println!("Review case for experience {id}, source revision {revision}.");
+                        println!("{}", case_summary(case));
+                        if lifecycle::admit(phase, Request::Answer) != Effect::RecordAnswer {
+                            break;
+                        }
+                        prompt("Your answer (empty leaves the question open) > ")?
+                            .filter(|text| !text.trim().is_empty())
+                            .map(tui::Decision::Answer)
+                    };
+                match decision {
+                    None => {
+                        println!(
+                            "The incident remains pending. No learning changes were submitted."
+                        );
+                        return Ok(super::INCOMPLETE);
                     }
-                    Historical::Cancelled => None,
-                    Historical::Approved(draft) => Some(tui::Decision::Submit(draft)),
-                }) else {
-                    println!("The incident remains pending. No learning changes were submitted.");
-                    return Ok(super::INCOMPLETE);
-                };
-                let proposal = match proposal {
-                    tui::Decision::Answer(answer) => {
+                    Some(tui::Decision::Submit(review)) => {
+                        println!("Saving the selected proposal and checking PostgreSQL…");
+                        let receipt = dispatch(&settings, &directory, replacement(selected, *review)).await
+                        .context("Save could not be confirmed. Reopen the case to check its state before retrying")?;
+                        ensure!(
+                            matches!(receipt, super::mailbox::Reply::Report { code: 0, .. }),
+                            "Unexpected save response. Reopen the case to check its state."
+                        );
+                        println!("Saved the selected proposal for {id}, revision {revision}.");
+                        return Ok(0);
+                    }
+                    Some(tui::Decision::Answer(answer)) => {
                         let receipt = dispatch(
                             &settings,
                             &directory,
                             super::mailbox::Command::Answer {
-                                held: held.as_ref().expect("inspected question").clone(),
+                                selection: selected,
                                 answer,
                             },
                         )
                         .await?;
-                        ensure!(
-                            matches!(receipt, super::mailbox::Reply::Answered(_)),
-                            "Answer unconfirmed. Reopen the question to check."
-                        );
-                        println!("Answer saved. The judge will use it to prepare the review.");
-                        return Ok(0);
+                        let super::mailbox::Reply::Answered(saved) = receipt else {
+                            bail!("The watcher did not confirm this answer. Reopen the case.");
+                        };
+                        *pin = *saved;
+                        phase = lifecycle::advance(phase, Receipt::Answered);
+                        println!("Your answer is saved.");
+                        if phase == Phase::Closed {
+                            return Ok(0);
+                        }
                     }
-                    tui::Decision::Submit(review) => *review,
-                };
-                println!("Saving the selected proposal and checking PostgreSQL…");
-                let receipt = dispatch(&settings, &directory, replacement(selection, proposal)).await
-                    .context("Save could not be confirmed. Reopen the case to check its state before retrying")?;
-                ensure!(
-                    matches!(receipt, super::mailbox::Reply::Report { code: 0, .. }),
-                    "Unexpected save response. Reopen the case to check its state."
-                );
-                println!("Saved the selected proposal for {id}, revision {revision}.");
-                return Ok(0);
+                }
             }
         }
-        if !scripted {
-            println!("Review case for experience {id}, source revision {revision}.");
-            println!("{}", case_summary(case));
+        if phase == Phase::InspectOnly && !scripted {
+            println!("This record has no valid question. Inspect the evidence and supply a corrected review.");
+            return Ok(super::INCOMPLETE);
         }
-        if !retry && review.is_none() && case.remedy == Remedy::AnswerQuestion {
-            if case.dialogue.is_some() {
-                ensure!(
-                    case.user_question(),
-                    "This case has an invalid question. No answer was saved."
-                );
-                let Some(answer) = prompt("Your answer (empty leaves the question open) > ")?
-                    .filter(|text| !text.trim().is_empty())
-                else {
-                    println!("No answer saved. The question remains open.");
-                    return Ok(super::INCOMPLETE);
-                };
-                let response = dispatch(
-                    &settings,
-                    &directory,
-                    super::mailbox::Command::Answer {
-                        held: held.as_ref().expect("held question").clone(),
-                        answer,
-                    },
-                )
-                .await?;
-                let super::mailbox::Reply::Answered(saved) = response else {
-                    bail!("The watcher did not confirm this answer. Reopen the case.");
-                };
-                held = Some(*saved);
-                println!("Your answer is saved. The judge will use it to prepare the review.");
-            } else if !case.answers.is_empty() {
-                println!(
-                    "The judge will prepare a review using the saved {}.",
-                    if case.answers.len() == 1 {
-                        "answer"
-                    } else {
-                        "answers"
-                    }
-                );
-            }
-        }
-        if !retry
-            && review.is_none()
-            && !matches!(case.remedy, Remedy::EditReview | Remedy::AnswerQuestion)
-        {
-            // Check for a racing save before offering a configuration or account change.
-            let Some(row) = current.as_ref() else {
-                println!("This experience has been removed.");
-                return Ok(0);
-            };
-            if row.revision != revision || row.reviewed_revision == revision {
-                println!("Current source revision {}, last reviewed revision {}. This case needs no further action.",
-                    row.revision, row.reviewed_revision);
-                return Ok(0);
-            }
-            match case.remedy {
-                Remedy::ChooseBackend => println!("The configured judge uses model {}. Edit [llm] to select another available backend/model or change its credentials. If you restored the existing account, choose verify.", settings.llm.model),
-                Remedy::RestoreClient => println!("The configured review tool is {}. Edit [judge].mcp_command or restore that program, then verify it.", settings.judge.mcp_command),
-                Remedy::RestoreRead => println!("Restore the review tool's database access, then verify that it can read this source."),
-                Remedy::EditReview => unreachable!(),
-                Remedy::AnswerQuestion => unreachable!(),
+        if !scripted && lifecycle::opening(phase, retry) == Opening::ServiceCheck {
+            match phase {
+                Phase::Backend => println!("The configured judge uses model {}. Edit [llm] to select another available backend/model or change its credentials. If you restored the existing account, choose verify.", settings.llm.model),
+                Phase::Client => println!("The configured review tool is {}. Edit [judge].mcp_command or restore that program, then verify it.", settings.judge.mcp_command),
+                Phase::Access => println!("Restore the review tool's database access, then verify that it can read this source."),
+                _ => bail!("This case has no service to verify."),
             }
             match prompt("[e]dit settings, [v]erify the corrected service, [q]uit > ")?.as_deref() {
                 Some("e" | "edit") => {
@@ -478,6 +437,7 @@ fn case_summary(case: &state::RepairCase) -> String {
     use super::interaction::Message;
     let (owner, next) = super::diagnose::action_for_case(case);
     let detail = match &case.dialogue {
+        _ if case.awaiting_draft() => "Your answer is saved. The review still needs approval.".into(),
         Some(Message::Question {
             question, context, ..
         }) => {

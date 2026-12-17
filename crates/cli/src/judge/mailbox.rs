@@ -75,7 +75,8 @@ pub(super) enum Command {
         review: Box<mimir_core::learning::Review>,
     },
     Answer {
-        held: super::state::DeferredReview,
+        #[serde(flatten)]
+        selection: Box<Selection>,
         answer: String,
     },
 }
