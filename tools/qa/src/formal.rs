@@ -7,11 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repository root")
+fn root() -> Result<PathBuf> {
+    let current = std::env::current_dir()?;
+    current
+        .ancestors()
+        .find(|path| path.join("spec/Mimir.lagda.md").is_file())
+        .map(Path::to_path_buf)
+        .context("run the inventory check from the Mimir source tree")
 }
 fn read(root: &Path, path: &str) -> Result<String> {
     fs::read_to_string(root.join(path)).with_context(|| path.to_string())
@@ -193,7 +195,7 @@ fn check_migrations(
 }
 
 pub fn check() -> Result<()> {
-    let root = root();
+    let root = root()?;
     check_agent_interaction(
         &read(&root, "spec/Mimir/AgentInteraction.lagda.md")?,
         &read(&root, "crates/cli/src/judge/interaction.rs")?,
@@ -267,6 +269,11 @@ pub fn check() -> Result<()> {
     )?;
     let mut modules = BTreeMap::new();
     for path in &agda {
+        ensure!(
+            path.to_string_lossy().ends_with(".lagda.md"),
+            "expected literate Agda: {}",
+            path.display()
+        );
         let name = module_name(path.strip_prefix(&root)?)?;
         let source = fs::read_to_string(path)?;
         let code = if path.extension().is_some_and(|ext| ext == "md") {
@@ -320,6 +327,18 @@ pub fn check() -> Result<()> {
             .as_array()
             .with_context(|| category.to_string())?
         {
+            for reference in item["existing_modules"]
+                .as_array()
+                .context("existing modules")?
+            {
+                let entry = reference.as_str().context("existing module")?;
+                let path = if entry.starts_with("spec/") {
+                    entry.to_owned()
+                } else {
+                    format!("spec/Mimir/{entry}.lagda.md")
+                };
+                referenced.insert(path);
+            }
             let paths = item["completion_modules"]
                 .as_array()
                 .context("completion modules")?;
@@ -338,9 +357,11 @@ pub fn check() -> Result<()> {
         }
     }
     let inventory_files = inventory["files"].as_array().context("source inventory")?;
+    let mut listed = BTreeSet::new();
     for item in inventory_files {
         let path = item["path"].as_str().context("artifact path")?;
-        ensure!(root.join(path).exists(), "missing artifact {path}");
+        ensure!(listed.insert(path), "duplicate source artifact {path}");
+        ensure!(root.join(path).is_file(), "missing artifact {path}");
         if item["classification"] == "production-behavior" {
             let specs = item["behavioral_specification"]
                 .as_array()
@@ -352,6 +373,28 @@ pub fn check() -> Result<()> {
             for p in specs {
                 referenced.insert(p.as_str().context("specification path")?.to_string());
             }
+        }
+    }
+    for entry in fs::read_dir(root.join("crates"))? {
+        let src = entry?.path().join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        let mut sources = Vec::new();
+        files(
+            &src,
+            &|p| p.extension().is_some_and(|e| e == "rs"),
+            &mut sources,
+        )?;
+        for source in sources {
+            let relative = source
+                .strip_prefix(&root)?
+                .to_str()
+                .context("source path")?;
+            ensure!(
+                listed.contains(relative),
+                "unlisted runtime source {relative}"
+            );
         }
     }
     for path in &referenced {

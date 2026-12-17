@@ -8,15 +8,22 @@ absence, an explicit empty value and malformed input when the contract
 distinguishes them. Preserve the identity of every accepted reference. Reject an
 unsupported shape before acting.
 
-**Example.** A list of references arrives as one string. Guessing a separator
-could produce a different set of targets. Return the field error so the sender can
-provide an actual list.
+**Example.** Two first reviews share the same timestamp. Their canonical IDs
+give a repeatable order.
 
-**Tradeoffs.** Coercing values lets more clients appear to succeed but creates
-ambiguous requests. Explicit decoding requires a correction on mismatch and
-preserves the caller’s intended operation.
+**Tradeoffs.** Keeping the storage scan order avoids comparison but makes
+pagination unstable.
 
 ## Formal specification
+
+## How are simultaneous records ordered?
+
+Compare canonical lowercase, hyphenated UUIDs in ascending order after
+the business keys tie. Fixed punctuation and hexadecimal digits preserve
+PostgreSQL byte order. For example, two first reviews in one clock tick
+keep the same positions across adjacent pages. Physical row order costs
+less to specify but can repeat a row or miss it when query plans change.
+Pagination describes one fixed set. Restart the scan if that set changes.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -35,6 +42,11 @@ abstract
 
   _≟UUID_ : (a b : UUID) → Dec (a ≡ b)
   _≟UUID_ = String._≟_
+
+  earlierID : UUID → UUID → Bool
+  earlierID a b with a String.<? b
+  ... | yes _ = true
+  ... | no _ = false
 
 member : UUID → List UUID → Bool
 member id [] = false

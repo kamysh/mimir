@@ -9,13 +9,11 @@ displayed draft names its exact observation and prior review. Only a deliberate
 decision on that draft can request publication. Keep the prior finding on failure
 or cancellation. Recheck authority before submitting.
 
-**Example.** A person reads a draft, asks a follow-up and closes the conversation.
-Nothing authorizes a save. If another reviewer changes the decision while the
-first person is reading, reopen the current decision before trying again.
+**Example.** If the operator cancels a pending question, the previous finding
+returns and the spent turn stays spent.
 
-**Tradeoffs.** Treating any reply as approval would reduce interaction but turn
-questions into unintended writes. A separate confirmation takes another action and
-preserves the meaning of consent.
+**Tradeoffs.** Refunding cancelled turns is convenient but lets repeated
+cancellations evade the turn limit.
 
 ## Formal specification
 

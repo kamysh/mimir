@@ -8,13 +8,10 @@ response with its request. A notification supplies no request result. Stop
 accepting work on closure and settle previously admitted work under the shutdown
 policy. Delivery failure alone cannot establish the outcome of a write.
 
-**Example.** A client receives half a response and then a notice for a different
-request. It cannot treat either as confirmation. It must obtain the complete
-matching response or recover the actual outcome.
+**Example.** Only a prefix of the encoded response reaches the pipe. Send the
+remaining bytes before completion.
 
-**Tradeoffs.** Assuming one read per message is simpler but fails when a stream
-splits a record. Explicit framing and matching require buffering and protect
-against attributing a reply to the wrong operation.
+**Tradeoffs.** Repeating the whole response would corrupt the first frame.
 
 ## Formal specification
 

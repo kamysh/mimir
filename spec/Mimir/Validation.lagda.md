@@ -8,13 +8,11 @@ error category and location through translation. A correctable request error
 permits a revised request. A storage failure requires recovery before relying on
 the outcome.
 
-**Example.** The second proposed link refers to a missing candidate. Naming the
-link and the unresolved key lets the caller repair that entry without
-reinterpreting unrelated evidence.
+**Example.** A blank rationale should point the author to the rationale field
+even when the rest of the request is valid.
 
-**Tradeoffs.** A single failure string is easy to display but forces a client to
-guess whether to retry or change the input. Structured errors add fields and
-enable targeted correction.
+**Tradeoffs.** A yes or no result is compact but makes every field a possible
+suspect.
 
 ## Formal specification
 

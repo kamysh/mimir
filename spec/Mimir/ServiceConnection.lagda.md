@@ -9,14 +9,11 @@ opening a session. Distinguish an absent credential from a failed connection or
 failed identity check. Respect the requested security mode through negotiation,
 startup and cleanup. Do not include credentials in a diagnostic.
 
-**Example.** Two accounts use the same server. A password entry for the other
-account cannot satisfy the current request. Report the missing match so the caller
-can correct the selected account or source.
+**Example.** The watcher and a command started with the same connection settings
+must select the same database.
 
-**Tradeoffs.** Trying every credential or relaxing transport requirements could
-increase connection success. It could also connect under the wrong identity or
-expose a secret. Explicit selection can require operator action but preserves the
-requested boundary.
+**Tradeoffs.** Independent service defaults are flexible but can split writes
+between databases.
 
 ## Formal specification
 

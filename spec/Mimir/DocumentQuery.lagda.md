@@ -21,13 +21,11 @@ associated with its section and search data. Prepare the replacement before
 switching readers to it. A failed replacement leaves the prior index usable.
 Search returns possible evidence and confers no authority to change a belief.
 
-**Example.** A handbook gains a new section. If preparation stops halfway, a
-search must not combine the old opening with the new ending. A later successful
-replacement exposes the new version together.
+**Example.** A query for restart instructions can return the matching passage
+and its ID for a later citation.
 
-**Tradeoffs.** Updating a passage at a time would reduce temporary storage but
-could mix versions and leave references pointing at removed material. An atomic
-switch needs enough space to prepare the replacement.
+**Tradeoffs.** Returning text alone saves space but makes identical passages
+hard to cite.
 
 ## Formal specification
 

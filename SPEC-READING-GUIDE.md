@@ -15,6 +15,7 @@ Follow the topic's links for the transaction and proof details.
 
 | Topic | What it covers | Implementation checks |
 | --- | --- | --- |
+| [Inventory checks](spec/Mimir/Coverage.lagda.md) | Source discovery, references and completeness | Unlisted file and missing module checks |
 | [MCP requests and replies](spec/Mimir/McpApplicationComposition.lagda.md) | Request admission, correction guidance, and how app results become tool replies | MCP admission and connection tests |
 | [Direct belief publication](spec/Mimir/BeliefEmbedding.lagda.md) and [beliefs from reviews](spec/Mimir/ReviewBeliefPreparation.lagda.md) | Which inputs must be prepared, where the UUID comes from, and when the complete belief is saved | PostgreSQL publication and MCP review tests |
 | [Weighted evidence](spec/Mimir/GroundingPublication.lagda.md) and [reading citations](spec/Mimir/EvidenceRead.lagda.md) | What changes the belief, what records a source, and how citations are selected | Evidence rollback and MCP retrieval tests |

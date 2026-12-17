@@ -8,13 +8,10 @@ and source revision. Require the source to be marked reviewed and the decision
 revision to have advanced. Record a changed source separately. When readback
 fails, restore the read before deciding whether to write again.
 
-**Example.** A model reports success for two observations. The database confirms
-one, while the other is still pending. Report one confirmation. Neither the first
-success nor the model message can close the other observation.
+**Example.** One of two selected observations has no readable result. The batch
+cannot establish complete success.
 
-**Tradeoffs.** Trusting a success message saves a read. A lost reply or an
-optimistic claim could then lose work or create duplicates. Readback costs another
-request and establishes which observation actually changed.
+**Tradeoffs.** Reporting just the successful row conceals outstanding work.
 
 ## Formal specification
 

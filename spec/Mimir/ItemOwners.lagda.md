@@ -8,13 +8,11 @@ citations against the original text. A correction must preserve the provenance o
 a retained item. Reject reuse of its identity for a different statement, including
 when importing older history.
 
-**Example.** A reviewer attributes a warning to the operator, but the cited
-sentence belongs to the evaluator. Matching words alone cannot justify the
-attribution. Correct the source reference before accepting the assessment.
+**Example.** An observation cites an item from another source. A reference does
+not transfer ownership.
 
-**Tradeoffs.** Matching only the text makes imports easier. Repeated phrases would
-let statements move between speakers. Tracking ownership requires durable
-identifiers and allows later readers to check attribution.
+**Tradeoffs.** Treating every mention as ownership would let later records
+rewrite earlier attribution.
 
 ## Formal specification
 

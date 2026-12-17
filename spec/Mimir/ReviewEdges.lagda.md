@@ -3,18 +3,9 @@
 Track the relationships contributed by each review. Replacing one review must not
 silently withdraw an independently justified relationship.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** Two reviews support the same conclusion. Replacing one removes its own links and preserves independent support.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Deleting by endpoint is cheaper than tracking ownership but erases unrelated reasons for the same conclusion. Keep an owner on each contributed edge.
 
 ## Formal specification
 

@@ -2064,7 +2064,13 @@ $$) AS (ok ag_catalog.agtype)"#
                 "Vector already filled. Rolling back the backfill."
             );
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(|error| {
+            if error.as_db_error().is_some() {
+                anyhow::Error::new(error).context("PostgreSQL rejected the backfill commit.")
+            } else {
+                anyhow::Error::new(error).context("The backfill commit outcome is unknown. Run mimir reembed again to check the current missing vectors.")
+            }
+        })?;
         Ok(prepared.len())
     }
 

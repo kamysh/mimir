@@ -8,13 +8,11 @@ holds against current observations. Select only eligible work within capacity an
 project scope. After progress, check again. Wait when nothing can advance. A
 restored connection must subscribe and scan afresh.
 
-**Example.** One observation needs a decision from a person. Another has all its
-evidence. Set the first aside and process the second. When the answer arrives,
-reconsider only the relevant hold.
+**Example.** With three eligible revisions and space for two, one waits for a
+later selection.
 
-**Tradeoffs.** Retrying the first item until it succeeds is simple but can block
-an entire project. Tracking separate holds requires reconciliation and lets
-independent work continue.
+**Tradeoffs.** Taking every pending item clears a short queue quickly but leaves
+the cost of one pass unbounded.
 
 ## Formal specification
 

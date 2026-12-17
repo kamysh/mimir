@@ -9,13 +9,11 @@ delivery with its own timeout, cleanup and configured retry allowance. Keep revi
 work independent of delivery failure. Protect credentials throughout refresh and
 delivery.
 
-**Example.** The mail provider times out after a question opens. The person can
-still find the question locally. Clean up the timed-out attempt before retrying.
-Successful delivery means the notice was sent and gives no answer to the question.
+**Example.** If a sender fails before confirming delivery, the pending alert
+remains available for retry.
 
-**Tradeoffs.** Waiting for email inside the review operation avoids a second queue
-but can stall the entire service. Independent delivery needs deduplication and
-recovery state and keeps reviews moving.
+**Tradeoffs.** Retiring it at dispatch prevents a duplicate after a lost reply
+but can lose the only warning.
 
 ## Formal specification
 
@@ -209,21 +207,44 @@ the pause to review reminders and check the exact incident key and error
 code again before delivery. A completed check can retire an obsolete key
 without sending a message claiming that the review was saved.
 
+A genuine failure being retried has no action for the user. Preserve its
+exact key and code without delivering another reminder. For example, when
+a backend restriction lifts, the next scan can start before review
+confirmation. Deleting the incident then would lose its recovery message.
+Once a review or answer is confirmed, let its owner enqueue recovery before
+closing the case. A stale revision, replaced question or erroneous handoff
+has no remaining obligation and may be withdrawn silently. Deferring every
+unmatched key would keep those obsolete incidents forever.
+
 ```agda
 data Check : Set where incomplete reconciled : Check
+data Obligation : Set where actionable retrying confirmed obsolete : Obligation
 data ReviewMail : Set where deferMail withdrawMail permitMail : ReviewMail
 
-reviewMail : Check → Check → Bool → ReviewMail
+reviewMail : Check → Check → Obligation → ReviewMail
 reviewMail incomplete _ _ = deferMail
 reviewMail reconciled incomplete _ = deferMail
-reviewMail reconciled reconciled false = withdrawMail
-reviewMail reconciled reconciled true = permitMail
+reviewMail reconciled reconciled actionable = permitMail
+reviewMail reconciled reconciled obsolete = withdrawMail
+reviewMail reconciled reconciled retrying = deferMail
+reviewMail reconciled reconciled confirmed = deferMail
 
-bothChecksRequired : ∀ localReport database matches →
-  reviewMail localReport database matches ≡ permitMail →
-  (localReport ≡ reconciled) × (database ≡ reconciled) × (matches ≡ true)
+bothChecksRequired : ∀ localReport database obligation →
+  reviewMail localReport database obligation ≡ permitMail →
+  (localReport ≡ reconciled) × (database ≡ reconciled) × (obligation ≡ actionable)
 bothChecksRequired incomplete _ _ ()
 bothChecksRequired reconciled incomplete _ ()
-bothChecksRequired reconciled reconciled false ()
-bothChecksRequired reconciled reconciled true refl = refl , refl , refl
+bothChecksRequired reconciled reconciled actionable refl = refl , refl , refl
+bothChecksRequired reconciled reconciled retrying ()
+bothChecksRequired reconciled reconciled confirmed ()
+bothChecksRequired reconciled reconciled obsolete ()
+
+onlyObsoleteWithdrawn : ∀ localReport database obligation →
+  reviewMail localReport database obligation ≡ withdrawMail → obligation ≡ obsolete
+onlyObsoleteWithdrawn incomplete _ _ ()
+onlyObsoleteWithdrawn reconciled incomplete _ ()
+onlyObsoleteWithdrawn reconciled reconciled actionable ()
+onlyObsoleteWithdrawn reconciled reconciled retrying ()
+onlyObsoleteWithdrawn reconciled reconciled confirmed ()
+onlyObsoleteWithdrawn reconciled reconciled obsolete refl = refl
 ```

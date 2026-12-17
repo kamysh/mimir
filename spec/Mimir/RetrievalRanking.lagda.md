@@ -8,13 +8,11 @@ separate from the matching of procedures. Report when semantic matching was
 unavailable. A recommendation alone supplies no observation about whether the
 procedure worked.
 
-**Example.** A team looks up a rollback procedure, then elects to postpone the
-deployment. The procedure may appear in search again. Its successful use count
-stays unchanged.
+**Example.** With one place available, a high-scoring ineligible result must
+leave room for the next eligible match.
 
-**Tradeoffs.** Counting retrievals as success gives immediate feedback but rewards
-popular suggestions even when nobody uses them. Waiting for an observed outcome
-produces fewer measurements with a defensible meaning.
+**Tradeoffs.** Filtering after taking one is cheaper but can return an empty
+page despite a usable match.
 
 ## Formal specification
 

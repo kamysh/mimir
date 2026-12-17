@@ -1,20 +1,19 @@
 # Which belief updates must accompany a decision?
 
-Make the estimates derived from a review visible with its contributions. Readers
-must not see a newly withdrawn vote still counted in a reported result.
+A correction changes both the recorded judgment and the confidence attached
+to the beliefs it affects. Prepare both changes privately. Recalculate from
+the old and new targets because removing support also changes a belief.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A review moves its support from A to B. If the new probability
+for B cannot be stored, keep A, B and the old review unchanged. Report the
+failure to the caller. Replaying an already accepted review changes neither
+score.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Saving the decision immediately and updating scores later
+shortens the transaction, but a reader could see the new judgment alongside
+the old confidence. Preparing both costs work before publication and leaves
+one coherent result even when calculation fails. A contradiction alone adds
+no numerical support. Dependency edges do affect their target.
 
 ## Formal specification
 

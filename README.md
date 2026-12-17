@@ -655,7 +655,7 @@ These laws model the lifecycle, not the SQL implementation itself.
 | `mimir decay [--factor 0.99] [--project NAME]` | Apply time decay to belief confidences |
 | `mimir contradictions [--project NAME]` | List active contradictions in the graph |
 | `mimir doc load PATH [--project NAME]` | Index a markdown file for semantic search |
-| `mimir doc query CONTEXT [--project NAME] [--limit N]` | Semantic search over chunks |
+| `mimir doc query CONTEXT [--project NAME] [--limit N]` | Semantic search over chunks. Copy the leading chunk ID into `mimir evidence add`. |
 | `mimir doc clear PATH` | Remove all chunks and embeddings for a document |
 
 ## Building from source

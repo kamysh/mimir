@@ -20,13 +20,11 @@ the relationship so the same passage can play different roles in different claim
 A change to weighted evidence and its effect on the belief must become visible
 together.
 
-**Example.** A paragraph defines a term but supplies no independent confirmation.
-A zero weight makes the definition available to a reader without counting it as a
-second observation.
+**Example.** Adding a weighted source changes both the link and the support
+derived from it.
 
-**Tradeoffs.** Assigning one weight to the entire paragraph would simplify updates
-but would treat every citation as equally strong. A separate link costs storage
-and supports independent judgments.
+**Tradeoffs.** Updating the score later shortens the write but can leave a
+citation beside an outdated estimate.
 
 ## Formal specification
 

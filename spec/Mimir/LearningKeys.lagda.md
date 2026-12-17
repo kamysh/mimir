@@ -7,13 +7,11 @@ Compare the fields that determine meaning after the declared normalization.
 Preserve distinctions that change ownership, evidence or effects. Do not base
 replay on how a caller happened to print an object.
 
-**Example.** Two clients send the same review with fields in a different display
-order. The learning effect should occur once. Changing the cited passage is a
-different decision even when the summary is unchanged.
+**Example.** Reformatting a request without changing its validated fields
+preserves the learning key.
 
-**Tradeoffs.** Comparing raw bytes is fast and easy to implement but treats
-harmless formatting as a change. Comparing meaning costs normalization and makes
-repeat requests predictable.
+**Tradeoffs.** Comparing raw messages costs less preparation but treats
+formatting changes as new work.
 
 ## Formal specification
 

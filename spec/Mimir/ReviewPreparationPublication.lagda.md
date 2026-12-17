@@ -3,18 +3,9 @@
 Keep the prepared changes together through publication. A failed candidate
 insertion cannot leave the rest of its review visible.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A new belief has a supporting edge and an assessment. Readers must see all three together.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Separate writes reduce the size of each step but expose a belief without its supporting reason. Joint publication keeps the explanation intact.
 
 ## Formal specification
 

@@ -9,14 +9,11 @@ opening a session. Distinguish an absent credential from a failed connection or
 failed identity check. Respect the requested security mode through negotiation,
 startup and cleanup. Do not include credentials in a diagnostic.
 
-**Example.** Two accounts use the same server. A password entry for the other
-account cannot satisfy the current request. Report the missing match so the caller
-can correct the selected account or source.
+**Example.** With identity verification required, a certificate for another host
+fails even on an encrypted channel.
 
-**Tradeoffs.** Trying every credential or relaxing transport requirements could
-increase connection success. It could also connect under the wrong identity or
-expose a secret. Explicit selection can require operator action but preserves the
-requested boundary.
+**Tradeoffs.** Encryption alone is simpler to arrange but cannot establish the
+intended peer.
 
 ## Formal specification
 

@@ -25,15 +25,15 @@ an incident. Keep the source and the supporting passage with the claim. Prepare
 required search data before publishing. A caller must be able to follow a claim
 back to the evidence that justified it.
 
-**Example.** A deployment guide requires a backup. Store the guide reference and
-the paragraph that says so. A single successful deployment cannot by itself
-establish that the guide requires a backup.
+**Example.** Two active reviews can mention the same belief. A page of one must
+let the caller reach the other.
 
-**Tradeoffs.** Saving free text immediately is fast and can work without a
-document index. It leaves the reader unable to check authority. Requiring support
-can delay publication but permits later explanation and correction.
+**Tradeoffs.** Returning every review avoids pagination but makes heavily cited
+beliefs expensive to explain.
 
 ## Formal specification
+
+If two reviews have equal creation time and revision, break the tie by experience ID. A clock alone cannot keep an explanation on a stable page.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -50,7 +50,7 @@ open import Data.Product using (_×_; _,_; proj₂)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Nat using (ℕ; _≟_; _≤?_; _<?_; _+_)
 open import Relation.Nullary using (yes; no; does)
-open import Mimir.UUIDGroups using (UUID; _≟UUID_; member)
+open import Mimir.UUIDGroups using (earlierID; UUID; _≟UUID_; member)
 open import Mimir.ReviewSchema using (Review; Feedback; Link)
 import Mimir.CandidateGraph as Graph
 import Mimir.ReviewEdges as Edges
@@ -99,8 +99,10 @@ OrderKey = ℤ × ℕ
 
 before : (OrderKey × Review) → (OrderKey × Review) → Bool
 before ((a , n) , r) ((b , m) , s) with a Integer.≟ b
-... | yes _ = does (n ≤? m)
 ... | no _ = does (a Integer.≤? b)
+... | yes _ with n ≟ m
+...   | yes _ = earlierID (Review.experienceID r) (Review.experienceID s)
+...   | no _ = does (n <? m)
 
 reviews : UUID → Store.World → List Review
 reviews id w = map proj₂ (Ranking.sort before (collect (Store.identities w)))

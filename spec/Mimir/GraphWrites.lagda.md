@@ -9,13 +9,10 @@ both endpoints before changing the graph. Deleting a node removes its attached
 relations and preserves unrelated nodes. Reads describe the visible records under
 their documented snapshot rules.
 
-**Example.** A cause links a service outage to an alarm. Following the alarm
-backwards as a cause of the outage would reverse the claim. A contradiction, by
-contrast, should be visible from either side.
+**Example.** A new support link changes which beliefs depend on its target.
 
-**Tradeoffs.** One undirected link type is easy to search but loses the difference
-between explanation and disagreement. Keeping relation types requires more checks
-and permits meaningful traversal.
+**Tradeoffs.** Recording only the edge is cheaper but leaves affected values
+stale.
 
 ## Formal specification
 

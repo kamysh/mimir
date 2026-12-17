@@ -20,21 +20,20 @@ struct Case {
     project: String,
     context: String,
     repair: RepairCase,
-    attempt: Option<Uuid>,
     prior_review: i64,
 }
 
 async fn list(db: &Client, project: &Option<String>) -> Result<Vec<Case>> {
     // A case can be committed before the diagnostic transaction assigns its ID.
     // Never fall back to another experience or another revision.
-    db.query(
-        "SELECT c.experience_id,c.source_revision,e.project,v.payload->>'context',c.remedy,t.id,
+    let rows=db.query(
+        "SELECT c.experience_id,c.source_revision,e.project,v.payload->>'context',c.remedy,e.reviewed_revision,
                 e.review_revision
          FROM mimir_review_repair_cases c
          JOIN mimir_experiences e ON e.id=c.experience_id AND e.revision=c.source_revision
          JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=c.source_revision
          LEFT JOIN LATERAL (
-            SELECT id,created_at,transcript FROM mimir_failed_review_transcripts
+            SELECT created_at FROM mimir_failed_review_transcripts
             WHERE experience_id=c.experience_id AND source_revision=c.source_revision
             ORDER BY created_at DESC,id DESC LIMIT 1
          ) t ON true
@@ -44,19 +43,31 @@ async fn list(db: &Client, project: &Option<String>) -> Result<Vec<Case>> {
         &[project],
     )
     .await?
-    .into_iter()
-    .map(|r| {
-        Ok(Case {
-            id: r.try_get(0)?,
-            revision: r.try_get(1)?,
-            project: r.try_get(2)?,
-            context: r.try_get(3)?,
-            repair: serde_json::from_value(r.try_get(4)?)?,
-            attempt: r.try_get(5)?,
-            prior_review: r.try_get(6)?,
-        })
-    })
-    .collect()
+    ;
+    let mut visible = Vec::new();
+    for r in rows {
+        let id = r.try_get(0)?;
+        let revision = r.try_get(1)?;
+        let repair: RepairCase = serde_json::from_value(r.try_get(4)?)?;
+        let held = super::state::DeferredReview {
+            id,
+            revision,
+            repair: Some(repair.clone()),
+        };
+        if cases::disposition(db, &held, revision, r.try_get(5)?).await?
+            == cases::Disposition::Actionable
+        {
+            visible.push(Case {
+                id,
+                revision,
+                project: r.try_get(2)?,
+                context: r.try_get(3)?,
+                repair,
+                prior_review: r.try_get(6)?,
+            });
+        }
+    }
+    Ok(visible)
 }
 
 pub(super) fn protocol_failure(events: &[Value]) -> Option<String> {
@@ -108,29 +119,29 @@ impl Case {
         let mut history = String::new();
         let mut why = self.repair.explanation.clone();
         let mut detail = self.repair.detail.clone();
-        if let Some(id) = self.attempt {
-            let row = db
-                .query_opt(
-                    "SELECT transcript FROM mimir_failed_review_transcripts
-                WHERE id=$1 AND experience_id=$2 AND source_revision=$3",
-                    &[&id, &self.id, &self.revision],
-                )
-                .await?;
-            if let Some(row) = row {
-                let transcript: Value = row.try_get(0)?;
-                if let Some(events) = transcript["events"].as_array() {
-                    for (i, event) in events.iter().enumerate() {
-                        let kind = event["kind"].as_str().unwrap_or("event").replace('_', " ");
-                        let tool = event["tool"].as_str().unwrap_or("");
-                        let data = &event["detail"];
-                        let text =
-                            if let Some(s) = data.as_str().or_else(|| data["reasoning"].as_str()) {
-                                s.to_owned()
-                            } else {
-                                serde_json::to_string_pretty(data)?
-                            };
-                        history.push_str(&format!("{}. {kind} {tool}\n{text}\n\n", i + 1));
-                    }
+        let attempts = db
+            .query(
+                "SELECT transcript,id FROM mimir_failed_review_transcripts
+            WHERE experience_id=$1 AND source_revision=$2 ORDER BY created_at DESC,id DESC",
+                &[&self.id, &self.revision],
+            )
+            .await?;
+        for row in attempts {
+            let id: Uuid = row.try_get(1)?;
+            history.push_str(&format!("Attempt {id}\n"));
+            let transcript: Value = row.try_get(0)?;
+            if let Some(events) = transcript["events"].as_array() {
+                for (i, event) in events.iter().enumerate() {
+                    let kind = event["kind"].as_str().unwrap_or("event").replace('_', " ");
+                    let tool = event["tool"].as_str().unwrap_or("");
+                    let data = &event["detail"];
+                    let text = if let Some(s) = data.as_str().or_else(|| data["reasoning"].as_str())
+                    {
+                        s.to_owned()
+                    } else {
+                        serde_json::to_string_pretty(data)?
+                    };
+                    history.push_str(&format!("{}. {kind} {tool}\n{text}\n\n", i + 1));
                 }
             }
         }

@@ -410,5 +410,6 @@ import Mimir.OperationalConfiguration
 import Mimir.OperationalLogProtocol
 import Mimir.OperationalLifecycle
 
+import Mimir.Coverage
 import Mimir.OptionalLimit
 ```

@@ -5,13 +5,11 @@ suggestions. Prompt and tool activity can supply relevant context. Before
 stopping, surface working notes that still need consolidation. A repeated stop
 must allow exit. Missing optional context must not trap the session.
 
-**Example.** Two sessions are open for different projects. A note from the first
-must not interrupt the second solely because both sessions share a database. A
-global note can still be relevant to both.
+**Example.** A project chosen at session start remains available to a later
+prompt in that session.
 
-**Tradeoffs.** One machine-wide project setting is easy to configure but lets
-concurrent sessions overwrite each other. Session scope requires an identifier and
-keeps their decisions independent.
+**Tradeoffs.** One global project is convenient but can mix suggestions across
+simultaneous sessions.
 
 ## Choosing a project once
 

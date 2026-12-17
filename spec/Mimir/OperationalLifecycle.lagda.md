@@ -8,13 +8,11 @@ the configured retention policy. Distinguish a missing limit from a zero limit.
 Keep local operational information separate from durable task data. Respect the
 rejection rule for invalid replies.
 
-**Example.** If an old log entry is removed to honor a size limit, its unresolved
-review must still appear as pending. If the logger cannot start, report that
-condition without claiming the review itself failed.
+**Example.** A configuration error still needs to reach the operator when the
+log directory cannot be opened.
 
-**Tradeoffs.** Keeping everything forever helps investigation but consumes
-unbounded disk space. Bounded operational history can lose old detail and protects
-the records needed to continue work.
+**Tradeoffs.** Using only the log simplifies reporting but loses the remedy when
+logging itself fails.
 
 ## Formal specification
 

@@ -8,13 +8,11 @@ error category and location through translation. A correctable request error
 permits a revised request. A storage failure requires recovery before relying on
 the outcome.
 
-**Example.** The second proposed link refers to a missing candidate. Naming the
-link and the unresolved key lets the caller repair that entry without
-reinterpreting unrelated evidence.
+**Example.** If the second item has a bad weight, the reported position directs
+the caller to that item.
 
-**Tradeoffs.** A single failure string is easy to display but forces a client to
-guess whether to retry or change the input. Structured errors add fields and
-enable targeted correction.
+**Tradeoffs.** Sending just the message reduces payload size but loses the
+location of repeated fields.
 
 ## Formal specification
 

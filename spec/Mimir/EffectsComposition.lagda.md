@@ -8,13 +8,11 @@ which answers are meaningful and what may happen next. Replacing an abstract ste
 with a more detailed procedure must preserve its result, ordering and allowed
 effects.
 
-**Example.** A read returns an error before a proposed publication. Formatting
-that error must not run the publication or request a second read. A successful
-read still permits the remaining checks.
+**Example.** A lookup returns key K and a follow-up uses K. The combined history
+contains both interactions in order.
 
-**Tradeoffs.** Describing only the final value is shorter and sufficient for a
-pure calculation. It misses extra writes and abandoned resources. Recording each
-interaction makes sequencing inspectable at the cost of a larger description.
+**Tradeoffs.** Separate success flags are compact but cannot show which key
+reached the second operation.
 
 ## Formal specification
 

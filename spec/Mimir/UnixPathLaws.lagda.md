@@ -7,13 +7,11 @@ Preserve the operating system’s path identity. Check path components and file
 metadata at the boundary required by the operation. A convenient display spelling
 cannot substitute for a checked path when deciding which directory to use.
 
-**Example.** A user selects a directory with a parent traversal component. Its
-printed prefix looks like the permitted state directory. The ownership decision
-must account for the traversal before accepting it.
+**Example.** Adding logs to /var leaves /var/logs independent of the current
+directory.
 
-**Tradeoffs.** Checking the displayed prefix is fast but can mistake a different
-location for the intended directory. Component checks require more work and
-preserve the actual selection.
+**Tradeoffs.** Relative names are shorter but can select different files when
+the process moves.
 
 ## Formal specification
 

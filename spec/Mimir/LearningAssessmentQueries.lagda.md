@@ -7,13 +7,11 @@ An assessment belongs to an identified lesson, observation revision, scope and
 evaluation rule. Keep earlier judgments for audit. Compute the current view from
 eligible contributions and distinguish measured outcomes from unresolved reports.
 
-**Example.** An agent says a workaround succeeded. A later tool result shows it
-failed. History explains both records. The current assessment must not award a
-success merely because the earlier report sounded confident.
+**Example.** Two rubrics score the same belief. Return the requested rubric and
+scope.
 
-**Tradeoffs.** Keeping only the latest score is quick to read but hides why it
-changed. Retaining the contributing judgments costs space and allows a disputed
-score to be checked.
+**Tradeoffs.** Combining them gives a larger sample at the cost of mixing
+different questions.
 
 ## Formal specification
 

@@ -8,13 +8,10 @@ Distinguish a checked application update from the underlying machine operation. 
 revision that cannot be represented cannot authorize an update under a different
 number.
 
-**Example.** At the largest permitted revision, the next change must not wrap
-around and look like the creation of a new observation. Return the range failure
-while preserving the old record.
+**Example.** At the final permitted revision, reject another increment.
 
-**Tradeoffs.** Wrapping arithmetic is inexpensive and useful inside bounded
-encodings. At a public revision boundary it could reuse an existing identity.
-Explicit range checks can reject an update and protect revision ordering.
+**Tradeoffs.** Wrapping would reuse an earlier version and invalidate stale-
+write checks.
 
 ## Formal specification
 

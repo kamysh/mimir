@@ -9,13 +9,11 @@ delivery with its own timeout, cleanup and configured retry allowance. Keep revi
 work independent of delivery failure. Protect credentials throughout refresh and
 delivery.
 
-**Example.** The mail provider times out after a question opens. The person can
-still find the question locally. Clean up the timed-out attempt before retrying.
-Successful delivery means the notice was sent and gives no answer to the question.
+**Example.** A reminder needs enough information to identify the open decision.
+A daily summary serves a different purpose.
 
-**Tradeoffs.** Waiting for email inside the review operation avoids a second queue
-but can stall the entire service. Independent delivery needs deduplication and
-recovery state and keeps reviews moving.
+**Tradeoffs.** A single loose set of optional fields is easy to extend but
+permits incomplete messages.
 
 ## Formal specification
 

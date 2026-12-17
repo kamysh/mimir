@@ -9,13 +9,11 @@ revision the author read. Validate the source, action, outcome and references
 before committing. Keep earlier revisions available for explanation while using
 the current observation for future decisions.
 
-**Example.** A check originally reported as successful actually timed out. Correct
-the same observation. A competing edit based on the old success must reread before
-changing the new account.
+**Example.** A review names a proposed item by local key. Resolve its stored
+identity before comparing references.
 
-**Tradeoffs.** Inserting a second observation is simple but makes one incident
-look like two independent results. Revision checks add a read on conflict and
-prevent both double counting and silent replacement.
+**Tradeoffs.** Comparing spelling alone can treat two references to one item as
+distinct.
 
 ## Formal specification
 

@@ -132,13 +132,11 @@ slot and an identity that changes on reuse. An owner must handle corrections and
 shutdown while workers are busy. Retire the old authority before a replacement can
 act. Settle any write already sent.
 
-**Example.** A worker is still waiting for a response when someone corrects its
-source. The late response belongs to the old revision even if a replacement worker
-occupies the same slot. Discard it and process the correction.
+**Example.** A command issued while the watcher owns the endpoint reaches that
+owner for admission.
 
-**Tradeoffs.** Running everything in one long blocking loop simplifies ownership
-but makes a slow provider block incoming corrections. Independent workers improve
-responsiveness at the cost of explicit retirement and cleanup.
+**Tradeoffs.** Starting a second owner avoids routing but lets two schedulers
+accept conflicting work.
 
 ## Formal specification
 

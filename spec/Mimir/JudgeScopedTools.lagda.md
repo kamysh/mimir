@@ -5,14 +5,11 @@ capabilities, versions and required fields. Limit evidence to the selected subje
 and permitted scope. Keep preparation separate from publication authority. Close
 owned resources after a refusal, cancellation or failed handshake.
 
-**Example.** A reviewer for project Birch asks for a private claim from project
-Pine. Even if the underlying service can read it, reject the request in this
-review. A missing optional search capability may reduce the evidence available
-without changing the project boundary.
+**Example.** A reviewer for Birch asks for a graph explanation about Pine.
+Return the scope correction.
 
-**Tradeoffs.** Forwarding every service operation offers flexibility but gives an
-evaluator unrelated access. A restricted catalogue needs explicit compatibility
-checks and keeps responsibility for publication with the application.
+**Tradeoffs.** Global access to context can aid reasoning but does not establish
+project ownership.
 
 ## Absence does not establish visibility
 

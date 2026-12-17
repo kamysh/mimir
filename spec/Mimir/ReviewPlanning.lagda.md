@@ -4,18 +4,9 @@ Check whether the submitted content and revision justify replay before doing
 fresh work. Similar wording alone cannot authorize reusing an earlier
 publication.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A replay asks for an assigned identity whose candidate has since been deleted. Inspect the reservation before returning a live result.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Preparing every retry anew might recreate a deleted candidate. Resolving the existing reservation takes a read but respects later decisions.
 
 ## Formal specification
 

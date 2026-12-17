@@ -8,13 +8,11 @@ which answers are meaningful and what may happen next. Replacing an abstract ste
 with a more detailed procedure must preserve its result, ordering and allowed
 effects.
 
-**Example.** A read returns an error before a proposed publication. Formatting
-that error must not run the publication or request a second read. A successful
-read still permits the remaining checks.
+**Example.** Render a count of three as “three records” after one query. The
+query still runs once.
 
-**Tradeoffs.** Describing only the final value is shorter and sufficient for a
-pure calculation. It misses extra writes and abandoned resources. Recording each
-interaction makes sequencing inspectable at the cost of a larger description.
+**Tradeoffs.** Running a second query for the caption is convenient but can
+display a different count.
 
 ## Formal specification
 

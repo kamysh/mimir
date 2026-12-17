@@ -10,15 +10,11 @@ distinguish a successful change, a successful read, a correctable refusal and a
 failure to complete. Returning a result in a different format cannot change the
 authority of the operation.
 
-**Example.** A person asks to remove a belief by its identifier. A second client
-submits the same request after the belief is gone. Both clients must observe the
-same deletion policy even if one prints text and the other receives a structured
-result.
+**Example.** A person types a search with an explicit zero count. Reject the
+invalid count before searching.
 
-**Tradeoffs.** Separate implementations could tailor each operation to its client
-and avoid translation. They could also disagree about scope or let one caller
-bypass validation. A shared decision costs an explicit translation at each
-boundary and keeps the safeguards consistent.
+**Tradeoffs.** Using zero for every omitted count internally cannot justify
+accepting zero from a caller.
 
 ## Formal specification
 
@@ -269,4 +265,21 @@ module Run (conversion : Library.Contract) (environment : Application.Environmen
   exit : Failure ⊎ ⊤ → ℕ
   exit (inj₁ _) = 1
   exit (inj₂ tt) = 0
+```
+
+## Which passage can I cite?
+
+Print the chunk ID with every `mimir doc query` hit. For example, two
+passages under the same heading may differ by a single word. Copy the
+chosen ID into `mimir evidence add`. A heading alone is shorter but cannot
+identify the intended passage. The renderer may abbreviate presentation
+only if the exact identifier remains available.
+
+```agda
+import Mimir.DocumentQuery as Passage
+passageRow : Passage.Hit → UUID × Passage.Hit
+passageRow h = Passage.Hit.identity h , h
+
+canGroundHit : ∀ h → Data.Product.proj₁ (passageRow h) ≡ Passage.Hit.identity h
+canGroundHit h = refl
 ```

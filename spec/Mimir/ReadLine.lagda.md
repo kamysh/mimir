@@ -8,13 +8,11 @@ response with its request. A notification supplies no request result. Stop
 accepting work on closure and settle previously admitted work under the shutdown
 policy. Delivery failure alone cannot establish the outcome of a write.
 
-**Example.** A client receives half a response and then a notice for a different
-request. It cannot treat either as confirmation. It must obtain the complete
-matching response or recover the actual outcome.
+**Example.** A final line ends at EOF with no newline. Keep its accumulated
+bytes for the reader.
 
-**Tradeoffs.** Assuming one read per message is simpler but fails when a stream
-splits a record. Explicit framing and matching require buffering and protect
-against attributing a reply to the wrong operation.
+**Tradeoffs.** Requiring a delimiter everywhere would discard the last complete
+value in a file.
 
 ## Formal specification
 

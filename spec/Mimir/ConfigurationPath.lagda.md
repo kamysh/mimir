@@ -9,13 +9,10 @@ Check the format version and the whole proposed configuration before replacing
 working settings. An inspection leaves the file alone. A failed edit must not be
 advertised as a successful upgrade.
 
-**Example.** A user changes the database port and supplies an invalid second
-setting. Applying the port alone could redirect the next session. Reject the
-combination and let the user correct it together.
+**Example.** A command names a configuration explicitly while an environment
+default also exists. Use the explicit selection.
 
-**Tradeoffs.** Applying each field as it arrives would let independent edits
-succeed sooner. A later error would leave an ambiguous mix of settings. Checking
-the entire change takes more preparation and makes failure predictable.
+**Tradeoffs.** Combining both could send a command to the wrong database.
 
 ## Formal specification
 

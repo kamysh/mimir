@@ -3,18 +3,9 @@
 Distinguish what was requested from what was applied. Fresh identifiers assigned
 during publication must remain available when an identical request is repeated.
 
-A decision applies to one version of an observation. Validate scope, targets and
-previous decision before changing shared knowledge. Replace the old contribution
-as a unit. Keep history for explanation. An exact replay returns the existing
-result without adding a second contribution.
+**Example.** A candidate called sample receives a stored ID. Retrying the original request still uses sample.
 
-**Example.** Two reviewers start with the same revision. One saves a correction.
-The second must see that change before replacing it. Resending the first identical
-request after a lost response must not multiply its influence.
-
-**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
-conclusions active. Tracking which revision contributes requires more bookkeeping
-and permits corrections to undo earlier effects.
+**Tradeoffs.** Comparing only the materialized row would reject an identical retry. Recording the request alongside its applied result costs storage but preserves idempotence.
 
 ## Formal specification
 

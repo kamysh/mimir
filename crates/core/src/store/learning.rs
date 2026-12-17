@@ -179,7 +179,7 @@ impl AgeStore {
         ensure!(!project.trim().is_empty(), "project must be explicit");
         let client = self.client.lock().await;
         let lookahead = limit.and_then(|count| i64::try_from(count).ok()?.checked_add(1));
-        let rows = client.query("SELECT a.experience_id,a.review_revision,r.experience_revision,a.payload::text,r.created_at,(e.review_revision=r.revision AND e.revision=r.experience_revision) AS active FROM mimir_assessment_contributions a JOIN mimir_experiences e ON e.id=a.experience_id JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=a.review_revision WHERE e.project=$1 AND a.belief_id=$2 AND a.scope=$3 AND a.rubric=$4 ORDER BY r.created_at,a.review_revision LIMIT $5 OFFSET $6", &[&project,&belief_id,&scope,&rubric,&lookahead,&(offset as i64)]).await?;
+        let rows = client.query("SELECT a.experience_id,a.review_revision,r.experience_revision,a.payload::text,r.created_at,(e.review_revision=r.revision AND e.revision=r.experience_revision) AS active FROM mimir_assessment_contributions a JOIN mimir_experiences e ON e.id=a.experience_id JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=a.review_revision WHERE e.project=$1 AND a.belief_id=$2 AND a.scope=$3 AND a.rubric=$4 ORDER BY r.created_at,a.review_revision,a.experience_id LIMIT $5 OFFSET $6", &[&project,&belief_id,&scope,&rubric,&lookahead,&(offset as i64)]).await?;
         let entries = rows.iter().take(limit.unwrap_or(rows.len())).map(|r| Ok(serde_json::json!({"experience_id":r.get::<_,Uuid>(0),"review_revision":r.get::<_,i64>(1),"experience_revision":r.get::<_,i64>(2),"assessment":serde_json::from_str::<serde_json::Value>(r.get::<_,&str>(3))?,"created_at":r.get::<_,chrono::DateTime<chrono::Utc>>(4),"active":r.get::<_,bool>(5)}))).collect::<Result<Vec<_>>>()?;
         let next_offset = (entries.len() < rows.len()).then(|| offset + entries.len());
         Ok(serde_json::json!({"entries":entries,"next_offset":next_offset}))
@@ -227,7 +227,7 @@ impl AgeStore {
         // No PostgreSQL result can exceed i64::MAX rows.
         let count = count.and_then(|limit| i64::try_from(limit).ok());
         let client = self.client.lock().await;
-        client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,v.created_at LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
+        client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,e.id LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
     }
     /// One snapshot: stale review data is never presented as current coverage.
     pub async fn learning_review(&self, id: Uuid) -> Result<serde_json::Value> {
@@ -1095,7 +1095,7 @@ impl AgeStore {
         let sql = format!("{ACTIVE_REVIEWS} WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.payload->'feedback','[]'::jsonb)) f WHERE f->>'belief_id'=$1) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.payload->'superseded_beliefs','[]'::jsonb)) s WHERE s=$1) OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.payload->'links','[]'::jsonb)) l WHERE l->>'from_id'=$1 OR l->>'to_id'=$1)");
         let reviews: Vec<Review> = client
             .query(
-                &format!("{sql} ORDER BY r.created_at,r.revision"),
+                &format!("{sql} ORDER BY r.created_at,r.revision,r.experience_id"),
                 &[&id_text],
             )
             .await?

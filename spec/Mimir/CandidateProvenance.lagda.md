@@ -8,13 +8,11 @@ an incident. Keep the source and the supporting passage with the claim. Prepare
 required search data before publishing. A caller must be able to follow a claim
 back to the evidence that justified it.
 
-**Example.** A deployment guide requires a backup. Store the guide reference and
-the paragraph that says so. A single successful deployment cannot by itself
-establish that the guide requires a backup.
+**Example.** A citation supporting the first proposal cannot fill a missing
+source on the second.
 
-**Tradeoffs.** Saving free text immediately is fast and can work without a
-document index. It leaves the reader unable to check authority. Requiring support
-can delay publication but permits later explanation and correction.
+**Tradeoffs.** Batch-wide citations reduce repetition but obscure which claim
+each source supports.
 
 ## Formal specification
 

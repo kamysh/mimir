@@ -9,13 +9,11 @@ to its declared kind and contents before resolving references. Preserve the
 binding across an exact replay. A revised declaration needs a different key.
 Publish the bindings and their objects together.
 
-**Example.** A review proposes a procedure under the key rollback. A later
-assessment uses that key where a belief is required. Ask for a valid belief
-reference or removal of the assessment. Do not turn the procedure into a belief.
+**Example.** A candidate declares a procedure but provides a belief payload.
+Reject the mismatch.
 
-**Tradeoffs.** Allocating new identifiers on every request avoids comparing
-declarations. A repeated request would create duplicates and break references.
-Stable reservations add a conflict check and make retries safe.
+**Tradeoffs.** Inferring the kind from whichever fields happen to appear makes
+errors hard to identify.
 
 ## Formal specification
 
