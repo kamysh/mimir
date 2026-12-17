@@ -631,6 +631,55 @@ async fn test_get_edges_among_excludes_outside_set() {
 }
 
 // ---------------------------------------------------------------------------
+// Unscoped and project-scoped graph expansion
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn unscoped_retrieval_crosses_hidden_bridge_without_returning_it() {
+    let svc = service().await;
+    let ctx = TestCtx::new().await;
+    let term = Uuid::new_v4().simple().to_string();
+    let seed = ctx
+        .store
+        .insert_belief(&ctx.belief(term.clone(), 0.8, 0.7))
+        .await
+        .unwrap();
+    let bridge = ctx
+        .store
+        .insert_belief(
+            &ctx.belief("bridge".into(), 0.5, 0.7)
+                .with_memory_type(mimir_core::graph::MemoryType::Working),
+        )
+        .await
+        .unwrap();
+    let end = ctx
+        .store
+        .insert_belief(&ctx.belief("endpoint".into(), 0.4, 0.7))
+        .await
+        .unwrap();
+    for (a, b, kind) in [
+        (seed.id, bridge.id, EdgeType::Supports),
+        (bridge.id, end.id, EdgeType::Causes),
+    ] {
+        ctx.store
+            .insert_edge(&Edge::new(a, b, kind, 0.6).unwrap())
+            .await
+            .unwrap();
+    }
+    for (scope, limit, expected) in [
+        (None, 0, vec![seed.id, end.id]),
+        (None, 1, vec![seed.id]),
+        (Some(ctx.project.as_str()), 0, vec![seed.id]),
+    ] {
+        let result = svc.query_relevant(&term, limit, scope, None).await.unwrap();
+        assert_eq!(
+            result.beliefs.iter().map(|b| b.id).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    ctx.cleanup().await;
+}
+
 // get_downstream_beliefs
 // ---------------------------------------------------------------------------
 

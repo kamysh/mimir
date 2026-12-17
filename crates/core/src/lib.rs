@@ -29,6 +29,37 @@ fn usable_cosine_vector(vector: &[f32]) -> bool {
     vector.iter().all(|value| value.is_finite()) && vector.iter().any(|value| *value != 0.0)
 }
 
+/// RetrievalProtocol.Batch. Walk every link at most once, but preserve the
+/// UUID order of each seed's closure because stable ranking uses that order.
+fn unscoped_descendants(
+    seeds: &[Uuid],
+    mut links: std::collections::HashMap<Uuid, Vec<Uuid>>,
+) -> Vec<Uuid> {
+    let mut seen: std::collections::HashSet<_> = seeds.iter().copied().collect();
+    let mut result = Vec::new();
+    let mut pending = Vec::new();
+    for &seed in seeds {
+        let start = result.len();
+        pending.push(seed);
+        while let Some(id) = pending.pop() {
+            // Removing a node's outgoing links marks it expanded. A later
+            // seed may be on this path even though it is already in seen.
+            if let Some(children) = links.remove(&id) {
+                for child in children {
+                    if seen.insert(child) {
+                        result.push(child);
+                    }
+                    if links.contains_key(&child) {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        result[start..].sort_unstable();
+    }
+    result
+}
+
 /// Weighted Reciprocal Rank Fusion. Each ranked list contributes
 /// `weight / (K + rank)` (0-based rank, K = 60) to every id it contains; the
 /// per-id contributions sum. Score-agnostic (ranks only), so lists on
@@ -765,66 +796,55 @@ impl MimirService {
             .filter_map(|id| by_id.get(id).map(|&b| b.clone()))
             .collect();
 
-        // ── Graph expansion: SUPPORTS/CAUSES/DEFEATS reachable beliefs.
-        let matched_ids: Vec<Uuid> = matched.iter().map(|b| b.id).collect();
-        // The seeds are independent first-hop reads. Prefetch them in one
-        // observation, then consume each seed in the original traversal order.
-        let mut prefetched = match project {
-            Some(p) => {
-                self.store
-                    .get_direct_downstream_batch_by_project(&matched_ids, p)
-                    .await?
-            }
-            None => std::collections::HashMap::new(),
-        };
-        for id in matched_ids {
-            match project {
-                Some(p) => {
-                    // Hop-by-hop BFS through in-scope nodes only, so a node
-                    // reached solely via an out-of-scope intermediate is
-                    // correctly excluded — AGE can't express per-hop-node
-                    // filtering inside one variable-length-path query (see
-                    // get_direct_downstream_by_project's doc comment), so the
-                    // unbounded closure `get_downstream_beliefs` + an
-                    // endpoint-only filter would admit that bridging case.
-                    let mut visited: std::collections::HashSet<Uuid> =
-                        matched.iter().map(|m| m.id).collect();
-                    visited.insert(id);
-                    let mut frontier = vec![id];
-                    while !frontier.is_empty() {
-                        let mut next_frontier = Vec::new();
-                        for fid in frontier {
-                            let neighbors = match prefetched.remove(&fid) {
-                                Some(rows) => rows,
-                                None => self.store.get_direct_downstream_by_project(fid, p).await?,
-                            };
-                            for b in neighbors {
-                                if b.memory_type == MemoryType::Working
-                                    || superseded.contains(&b.id)
-                                {
-                                    continue;
-                                }
-                                if visited.insert(b.id) {
-                                    next_frontier.push(b.id);
-                                    matched.push(b);
-                                }
+        if let Some(p) = project {
+            let matched_ids: Vec<Uuid> = matched.iter().map(|b| b.id).collect();
+            let mut prefetched = self
+                .store
+                .get_direct_downstream_batch_by_project(&matched_ids, p)
+                .await?;
+            for id in matched_ids {
+                // Hop-by-hop BFS through in-scope nodes only, so a node
+                // reached solely via an out-of-scope intermediate is
+                // correctly excluded — AGE can't express per-hop-node
+                // filtering inside one variable-length-path query (see
+                // get_direct_downstream_by_project's doc comment), so the
+                // unbounded closure `get_downstream_beliefs` + an
+                // endpoint-only filter would admit that bridging case.
+                let mut visited: std::collections::HashSet<Uuid> =
+                    matched.iter().map(|m| m.id).collect();
+                visited.insert(id);
+                let mut frontier = vec![id];
+                while !frontier.is_empty() {
+                    let mut next_frontier = Vec::new();
+                    for fid in frontier {
+                        let neighbors = match prefetched.remove(&fid) {
+                            Some(rows) => rows,
+                            None => self.store.get_direct_downstream_by_project(fid, p).await?,
+                        };
+                        for b in neighbors {
+                            if b.memory_type == MemoryType::Working || superseded.contains(&b.id) {
+                                continue;
+                            }
+                            if visited.insert(b.id) {
+                                next_frontier.push(b.id);
+                                matched.push(b);
                             }
                         }
-                        frontier = next_frontier;
                     }
-                }
-                None => {
-                    let downstream = self.store.get_downstream_beliefs(id).await?;
-                    for b in downstream {
-                        if b.memory_type == MemoryType::Working || superseded.contains(&b.id) {
-                            continue;
-                        }
-                        if !matched.iter().any(|m| m.id == b.id) {
-                            matched.push(b);
-                        }
-                    }
+                    frontier = next_frontier;
                 }
             }
+        } else if matched.len() < by_id.len() {
+            // The eligible pool already excludes working and superseded rows.
+            // They can still connect visible endpoints in an unscoped search.
+            let links = self.store.retrieval_links().await?;
+            let extra = unscoped_descendants(&seed_ids, links);
+            matched.extend(
+                extra
+                    .iter()
+                    .filter_map(|id| by_id.get(id).copied())
+                    .cloned(),
+            );
         }
 
         // ── Final ranking: weighted Reciprocal Rank Fusion of THREE ranked lists
