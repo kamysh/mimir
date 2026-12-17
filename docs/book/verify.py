@@ -1,57 +1,116 @@
-from html.parser import HTMLParser
-from pathlib import Path
-import os, re
-os.chdir(Path(__file__).resolve().parent)
-root = Path(__file__).resolve().parents[2]
-class Reader(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.ids=set()
-        self.links=[]
-        self.modules={}
-        self.current=None
-        self.inside=False
-        self.index=[]
-        self.chapters=[]
-    def handle_starttag(self,tag,pairs):
-        attrs=dict(pairs)
-        if 'id' in attrs:
-            ident=attrs['id']
-            assert ident not in self.ids,ident
-            self.ids.add(ident)
-        if attrs.get('class')=='chapter': self.chapters.append(attrs['id'])
-        if attrs.get('class')=='module':
-            self.current=attrs['id']
-            self.modules[self.current]=[]
-        if tag=='pre':
-            self.inside=True
-            self.modules[self.current].append('')
-        if tag=='a':
-            h=attrs['href']
-            assert h.startswith(('#','https://github.com/pgvector/')),h
-            if h.startswith('#'): self.links.append(h[1:])
-        assert not attrs.get('src')
-    def handle_data(self,s):
-        if self.inside: self.modules[self.current][-1]+=s
-    def handle_endtag(self,tag):
-        if tag=='pre': self.inside=False
-reader=Reader()
-page=Path('Mimir-3.5.0.html').read_text(encoding='utf8')
-reader.feed(page)
-reader.close()
-assert not set(reader.links)-reader.ids,set(reader.links)-reader.ids
-assert len(reader.chapters)==12
-paths=list((root / 'spec').rglob('*.lagda.md'))
-assert len(paths)==len(reader.modules)==271
-index=page.split('<section id="index">')[1].split('</section>')[0]
-for p in paths:
-    key=p.name.split('.')[0]
-    assert index.count('href="#'+key+'"')==1,key
-    actual=reader.modules[key]
-    expected=[]
-    for line in p.read_text(encoding='utf8').splitlines(True):
-        if line.strip()=='```agda': block=[]
-        elif line.strip()=='```': expected.append(''.join(block)); block=None
-        elif 'block' in globals() and block is not None: block.append(line)
-    assert actual==expected and len(expected)>0,key
-print(len(reader.links),'internal links resolved;',len(reader.modules),'modules indexed;',sum(map(len,reader.modules.values())),'blocks matched exactly')
+"""Verify the actual PDF, including bookmarks, links, and typeset code."""
+
+import ctypes
+import re
+import sys
+
+sys.dont_write_bytecode = True
+import pypdfium2 as pdf
+import build
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def check_links(doc, page):
+    raw = pdf.raw
+    position = ctypes.c_int()
+    link = raw.FPDF_LINK()
+    count = 0
+    while raw.FPDFLink_Enumerate(page, position, link):
+        dest = raw.FPDFLink_GetDest(doc, link)
+        if dest:
+            target = raw.FPDFDest_GetDestPageIndex(doc, dest)
+            check(0 <= target < len(doc), f"Bad destination {target}")
+            count += 1
+        else:
+            action = raw.FPDFLink_GetAction(link)
+            check(
+                action and raw.FPDFAction_GetType(action) == raw.PDFACTION_URI,
+                "Invalid link",
+            )
+    return count
+
+
+def inspect(doc):
+    links = 0
+    pages = {}
+    for n in range(1, len(doc) + 1):
+        page = doc[n - 1]
+        text = page.get_textpage()
+        lines = text.get_text_range().splitlines()
+        text.close()
+        check(lines, f"Blank page {n}")
+        if n > 1:
+            check(lines[0].startswith("MIMIR / 3.5.0"), f"Header on page {n}")
+            check(lines[-1].endswith(f"INDEX {n}"), f"Footer on page {n}")
+            pages[n] = "\n".join(lines[1:-1])
+        for obj in page.get_objects(filter=[pdf.raw.FPDF_PAGEOBJ_TEXT]):
+            left, bottom, right, top = obj.get_bounds()
+            check(
+                51 <= left
+                and right <= page.get_width() - 51
+                and bottom >= 8
+                and top <= page.get_height() - 8,
+                f"Text beyond margins on page {n} at {obj.get_bounds()}",
+            )
+        links += check_links(doc, page)
+        page.close()
+    check(links >= 2 * (len(doc) - 1), "Missing navigation links")
+    print(f"{len(doc)} pages, {links} internal link annotations")
+    return pages
+
+
+def compact(text):
+    return "".join(text.split())
+
+
+def verify():
+    with pdf.PdfDocument(build.PDF) as doc:
+        pages = inspect(doc)
+        bookmarks = list(doc.get_toc(max_depth=8))
+        dests = [b.get_dest().get_index() + 1 for b in bookmarks]
+        check(
+            all(n in pages for n in dests) and dests == sorted(dests),
+            "Bookmark destination order",
+        )
+        parts = {b.get_title(): n for b, n in zip(bookmarks, dests) if b.level == 0}
+        for i, (title, _, _) in enumerate(build.chap, 1):
+            row = f"{i:02} {title} {parts[title]} {parts['Rules · '+title]}"
+            check(row in pages[2], f"Contents mismatch for {title}")
+        modules = [(b.get_title(), n) for b, n in zip(bookmarks, dests) if b.level == 2]
+        check(len(modules) == len(build.src) == 271, "Missing module bookmark")
+        entries = "\n".join(t for n, t in pages.items() if n >= parts["Module index"])
+        rows = re.findall(r"(\w+)\s*\.{2,}\s*(\d+)", entries)
+        check(len(rows) == len(modules), "Module index size")
+        index = dict(rows)
+        for key, (title, n) in zip(build.order, modules):
+            check(
+                compact(title) == compact(build.title[key]), f"Bookmark title for {key}"
+            )
+            check(
+                index[key] == str(n) and key in pages[n], f"Index destination for {key}"
+            )
+        print(f"{len(bookmarks)} bookmarks, {len(index)} indexed modules")
+        text = compact("\n".join(pages.values()))
+        code = [
+            m[1] for key in build.order for m in build.proof.finditer(build.src[key])
+        ]
+        check(len(code) == text.count("AGDA/") == 346, "Listing count")
+        cursor = 0
+        for i, source in enumerate(code, 1):
+            expected = f"AGDA/{i:03}" + compact(source)
+            pos = text.find(expected, cursor)
+            check(pos >= 0, f"Listing {i} differs from the literate source")
+            cursor = pos + len(expected)
+        print(f"{len(code)} source listings checked with whitespace removed")
+    check(
+        f"(docs/book/{build.PDF.name})" in build.read(build.root / "README.md"),
+        "README target",
+    )
+
+
+if __name__ == "__main__":
+    verify()
