@@ -112,3 +112,45 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
 
     module Certified (ids : List UUID) = S.RecoveryPlan (plan ids)
 ```
+
+## Who removes a temporary global belief?
+
+A watcher test can create a global belief to check how a review handles a
+source outside its project. Keep the UUID returned at creation. Once the
+watcher has stopped, use the single belief deletion above on that UUID.
+Require confirmation that the row was removed before reporting success.
+A missing row or a storage error leaves the fixture unable to confirm
+that it controlled the lifetime of its own record.
+
+For example, a later reader expecting two project facts and one global
+fact will see four if the watcher leaves its global fact behind. Cleaning
+the project alone misses global records. Clearing every global fact would
+also remove other tests’ data. Tracking one UUID requires keeping the
+creation result until shutdown and preserves independent fixtures.
+
+```agda
+module Fixture where
+  open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+  open import Data.Product using (_×_; _,_)
+
+  data Phase : Set where observing stopped : Phase
+
+  request : UUID → Phase → Maybe UUID
+  request owned observing = nothing
+  request owned stopped = just owned
+
+  onlyOwnerAfterStop : ∀ owned phase target → request owned phase ≡ just target →
+    (phase ≡ stopped) × (target ≡ owned)
+  onlyOwnerAfterStop owned observing target ()
+  onlyOwnerAfterStop owned stopped .owned refl = refl , refl
+
+  -- An absent reply includes a failed storage operation.
+  confirmed : Maybe Bool → Bool
+  confirmed nothing = false
+  confirmed (just removed) = removed
+
+  removalRequired : ∀ reply → confirmed reply ≡ true → reply ≡ just true
+  removalRequired nothing ()
+  removalRequired (just false) ()
+  removalRequired (just true) refl = refl
+```
