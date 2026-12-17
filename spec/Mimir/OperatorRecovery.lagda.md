@@ -20,13 +20,18 @@ calls for restoring access. A provider refusal calls for checking the
 account or waiting for a known reset. None of those problems is fixed by
 pretending that the user has answered.
 
-**Alternatives.** Asking everyone to rewrite a review would avoid classifying
+Asking everyone to rewrite a review would avoid classifying
 the cause but would make the user operate the model protocol. Retrying
 everything would reduce keystrokes but could bypass an actual decision and
 repeatedly call an unavailable service. Classifying the outstanding obligation
 requires reliable records. Missing evidence means inspect, with an explanation
 of what is missing. Neither an isolated word in prose nor an earlier event
 in an unrelated or superseded attempt can establish a current handoff.
+
+A remedy should identify the next actor. A provider outage can require a service
+check while a missing fact requires a witness. An undifferentiated text box makes
+both appear answerable. `Cause` and `Remedy` force the choice before the interface
+asks the user to do anything.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -308,7 +313,7 @@ replaced, refresh it and let the person decide again. A nonblank reply to
 the current question can be sent to the owner. An empty reply leaves the
 question open. Closing the window never supplies an answer.
 
-**Example.** An automatic review correctly records a test failure and asks
+An automatic review correctly records a test failure and asks
 whether the test environment was intentionally restricted. The review is
 already visible. Saving “yes” resolves that question. Only a separate
 decision can change the published review. Requiring a pending review to
@@ -345,6 +350,14 @@ module Question (pin : O.Pin) (identity : UUID) (need : Decision.Need) where
   ...   | false = retain
   ...   | true = submit identity text
 
+```
+
+A question can be replaced while its window stays open. Matching only its wording
+would let a stale answer resolve the replacement. Read `wrongQuestion` alongside
+`releasesOnlyQuestion` to see the distinction between recognizing an answer and
+releasing the obligation to which it belongs.
+
+```agda
   wrongQuestion : ∀ current text → identity ≢ current →
     act (just current) (respond text) ≡ refresh
   wrongQuestion current text changed with identity ≟UUID current
@@ -383,6 +396,14 @@ cannot hide the cause of the first.
 
 ```agda
 open import Data.Bool using (Bool; true; false)
+```
+
+Imagine reopening the case after saving the fact but before approving the proposal.
+Repeating the question would waste the saved answer. Closing the case would hide an
+outstanding decision. `answeredShowsOnlyPendingDraft` identifies the remaining
+action when the review is still pending.
+
+```agda
 data Obligation : Set where
   openQuestion answered retryInProgress needsRepair : Obligation
 

@@ -3,18 +3,16 @@
 Retain the error code and readable reason together. A generic transport error
 would conceal whether changing the arguments can help.
 
-State which input failed, where it failed and what the caller can change. Keep the
-error category and location through translation. A correctable request error
-permits a revised request. A storage failure requires recovery before relying on
-the outcome.
-
-**Example.** An agent can correct a rejected field when it receives both the
+An agent can correct a rejected field when it receives both the
 refusal code and the explanation.
 
-**Tradeoffs.** Free text reads naturally but forces programs to guess the
+Free text reads naturally but forces programs to guess the
 category from wording.
 
-## Formal specification
+A failure message saying “try again” can follow a lost commit. Treating those words
+as proof of rollback risks a second change. `Refusal` records a category separately
+from the human explanation. The decoding functions establish what the peer actually
+supplied.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -145,6 +143,15 @@ data Recovery : Set where
   inspectReceipt : Error → Recovery
   serviceFailure : Error → Recovery
 
+```
+
+Start with an unknown failure after a review request.
+`unknownReviewFailureReadFirst` takes the caller to observation before another
+write. A certified refusal permits a stronger conclusion. `certifiedMeansNoChange`
+requires evidence about the operation itself. Encoding an error with the same
+wording cannot manufacture that evidence.
+
+```agda
 recover : Operation → Classification → Recovery
 recover operation (rejected (refusal invalidInput detail)) = correctArguments detail
 recover operation (rejected (refusal candidateConflict detail)) = reconsiderCandidate detail

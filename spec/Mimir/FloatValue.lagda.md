@@ -3,18 +3,16 @@
 Keep the value supplied to admission distinct from later computations. A valid
 input says nothing about whether a derived score is usable.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** Two finite inputs can overflow when multiplied. The product needs
+Two finite inputs can overflow when multiplied. The product needs
 its own check.
 
-**Tradeoffs.** Carrying the input guarantee forward removes a check but admits
+Carrying the input guarantee forward removes a check but admits
 an unusable result.
 
-## Formal specification
+The operation here changes the sign while preserving the magnitude of a finite
+value. Zero is the useful edge case. Arithmetic equality on rationals alone would
+erase its sign. `signedZero` keeps that bit explicit. `negate` separately handles
+infinity and leaves the NaN case outside ordinary magnitude arithmetic.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -4,19 +4,16 @@ Check the requested mutation and its dependencies before publication. A
 relationship needs both endpoints. Creating a missing endpoint implicitly would
 invent a claim.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
-
-**Example.** A graph change requires updating a dependent score. If
+A graph change requires updating a dependent score. If
 recalculation fails, preserve the earlier graph.
 
-**Tradeoffs.** Separate commits let readers see relationships paired with
+Separate commits let readers see relationships paired with
 obsolete scores.
 
-## Formal specification
+A new defeat can change the values a reader sees downstream. Publishing the link
+first and scheduling a second write would leave a window in which a reader saw the
+defeat alongside the old values. `DefeatReceipt` makes the extra work part of the
+evidence for publication. A plain statement has its own, smaller receipt.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -80,6 +77,15 @@ data StatementReceipt (command : Statement) (before : Store.World) : DB.Receipt 
   published : ∀ proposed receipt after → meaning command before ≡ Writes.applied proposed →
     DB.Atomic before proposed receipt after → StatementReceipt command before receipt after
 
+```
+
+Follow the response type for each operation. A successful statement supplies a
+database receipt. The embedding step has its own possible failure, so an embedding
+error alone tells a caller too little to conclude that an earlier write rolled back.
+Recovery claims below apply at the boundary of the particular operation they
+quantify over.
+
+```agda
 data Effect : Set where
   -- PostgreSQL creates the pattern and returns its stored identity.
   createPattern : Text → Text → Float → Maybe Text → Effect

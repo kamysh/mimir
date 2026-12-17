@@ -3,18 +3,15 @@
 Follow changes through dependent claims. Limiting recalculation to the edited
 claim would leave a downstream conclusion based on withdrawn support.
 
-Use the current evidence for affected beliefs, including still-active inputs
-outside the set being updated. Keep a hypothetical intervention separate from a
-change to stored beliefs. Recalculation must preserve independent support and
-avoid counting the same contribution twice.
-
-**Example.** If B depends on A, revising A can change B even though nobody
+If B depends on A, revising A can change B even though nobody
 edited B.
 
-**Tradeoffs.** An ideal calculation explains dependency effects but leaves
+An ideal calculation explains dependency effects but leaves
 rounding to the machine model.
 
-## Formal specification
+A smaller stored magnitude after a decay step should stay bounded even after many
+steps. The one-step inequality supplies the induction step for `decay-≤`. Read the
+number domain carefully when applying that argument to a calculation with rounding.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -276,6 +273,14 @@ record Edge : Set where
 -- Keep an edge under do(t = …) iff it is a CAUSES edge AND does not point
 -- into the intervened node t. Mirrors the Rust filter predicate exactly:
 --   to != target_id && et == Causes
+```
+
+To ask what follows if B is set externally in A causes B causes C, cut the causal
+input from A and keep the route from B to C. Removing every incident edge would
+erase the consequence being investigated. The decision inspects direction, label and
+target so that other kinds of evidence survive the intervention.
+
+```agda
 keepForIntervention : NodeId → Edge → Bool
 keepForIntervention t e = isCausesᵇ (Edge.label e) ∧ not (nodeEqᵇ (Edge.toId e) t)
 

@@ -3,18 +3,17 @@
 Tie reminders to the unresolved obligation. A second observation of the same
 failure can update it without creating another independent incident.
 
-Record the affected source and what could resolve its obstruction. Keep repeated
-observations of the same episode together. A new question has its own identity.
-Reconcile recorded progress against the affected work before announcing recovery.
-Report local recording failures separately from the review outcome.
-
-**Example.** Observing the same open question twice updates one obligation. A
+Observing the same open question twice updates one obligation. A
 different question needs its own identity.
 
-**Tradeoffs.** A fresh incident per observation preserves every sighting but
+A fresh incident per observation preserves every sighting but
 multiplies reminders.
 
-## Formal specification
+Three distinct histories matter when a service fails. The incident remembers the
+current problem, the outbox remembers the send still owed and the schedule remembers
+when to remind. Combining them would make successful delivery look like recovery.
+`Incident` keeps them separate so a person can receive an alert while the cause
+remains active.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -61,6 +60,15 @@ record Alert : Set where
 
 -- Seconds from the original failure: 1 hour, 8 hours, 24 hours, then daily.
 -- This defines the business schedule, not a calendar or timer implementation.
+```
+
+Take a failure observed at midnight. The first deadlines fall at 01:00, 08:00 and
+the next midnight. If the machine returns at 11:00, sending two overdue messages
+conveys no extra information. The subtraction measures elapsed time from the
+original failure. The final branch selects the next daily boundary, which avoids
+accumulating drift from late sends.
+
+```agda
 nextReminderAfter : ℕ → ℕ → ℕ
 nextReminderAfter started now with (now ∸ started) <ᵇ 3600
 ... | true = started + 3600
@@ -141,6 +149,22 @@ refreshPreservesDelivery old latest details (alert i k s c t d n due delivery er
 ...   | yes _ = _ , refl , refl
 ...   | no _ = _ , refl , refl
 
+```
+
+A progress report can arrive between a failure and its confirmation. Letting any
+successful operation clear the incident would suppress the recovery the operator is
+waiting for. Read the clauses in event order and watch the three fields that change
+together.
+
+| Event | Prior evidence | Effect |
+| --- | --- | --- |
+| Progress | Any | Preserve the incident |
+| Recovery | No active code | Keep any queued work as it is |
+| Recovery | Active code | Clear the active code and plan, queue recovery |
+| Failure | New or different code | Start a new plan and queue the failure |
+| Failure | Same code with a plan | Refresh the advice and preserve delivery history |
+
+```agda
 reconcile : Text → ℕ → Incident → Event → Incident
 reconcile identity now before e with Event.status e
 ... | progress = before
@@ -220,6 +244,15 @@ outcome before with Incident.outbox before
 
 -- Only one message can be pending. A late wake coalesces missed reminders;
 -- it never creates a backlog of one message per missed scheduled time.
+```
+
+The outbox test comes first. Replacing a pending message would throw away its retry
+history. Even an empty outbox needs an active code, a plan and a reached deadline
+before the operation can create a reminder. `noReminderBeforeDue` states the time
+restriction. `acceptedDoesNotResolveIncident` shows why an acknowledgement from mail
+transport cannot close the underlying review.
+
+```agda
 remind : Text → ℕ → Incident → Incident
 remind identity now before with Incident.outbox before
 ... | just queued = before

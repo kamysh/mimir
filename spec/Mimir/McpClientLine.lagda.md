@@ -1,20 +1,10 @@
 # When has a client received a whole message?
 
-A reply may span several reads. Accumulate through the line ending. Parsing every
-fragment separately would reject valid replies split by transport buffering.
-
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** The first read ends in the middle of a JSON string. Keep the bytes
-until the frame is complete.
-
-**Tradeoffs.** Parsing each chunk separately gives earlier feedback but rejects
-valid split responses.
-
-## Formal specification
+Imagine a read that ends halfway through a multibyte character in a JSON string.
+Parsing the fragment immediately would mistake a buffer boundary for a syntax
+error. The client retains bytes until it has a complete line. This requires
+storage for the unfinished line and lets `advance` handle each ordinary byte
+without guessing where the characters end.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -63,6 +53,15 @@ module Framing where
     failed : Failure → Outcome
     complete : Buffer → Outcome
 
+```
+
+The line feed completes the accumulated reply. End of stream before that delimiter
+takes a different route. The reader enters `settling` before `diagnostic` so the
+final error output has a chance to arrive before the snapshot. Returning the
+partial line as a reply would conceal the interrupted write. The failure carries
+diagnostic bytes instead.
+
+```agda
   data State : Set where
     reading : Buffer → State
     settling diagnostic : State

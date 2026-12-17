@@ -3,15 +3,10 @@
 Keep an unresolved incident until the relevant recovery condition holds. An idle
 observation and a verified recovery answer different questions.
 
-Record the affected source and what could resolve its obstruction. Keep repeated
-observations of the same episode together. A new question has its own identity.
-Reconcile recorded progress against the affected work before announcing recovery.
-Report local recording failures separately from the review outcome.
-
-**Example.** An empty queue after a failed attempt does not establish that the
+An empty queue after a failed attempt does not establish that the
 failed review succeeded.
 
-**Tradeoffs.** Clearing on an idle pass keeps the list short but loses
+Clearing on an idle pass keeps the list short but loses
 unresolved incidents.
 
 ## When only part of a batch succeeds
@@ -24,7 +19,10 @@ erase failures for work excluded from scheduling. Filter by the original
 revision before recording each worker's evidence. In this ledger Id denotes
 the pinned identity. An unrelated revision cannot provide its receipt.
 
-## Formal specification
+Picture a second failure after one member of the original batch recovered. Starting
+a new incident would lose that confirmation. Retaining only the first diagnostic
+would conceal the new cause. `latest` carries forward the historical facts while
+updating what the operator sees.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -133,6 +131,15 @@ module Over (Id : Set) (equal : (x y : Id) → Dec (x ≡ y)) (Evidence : List I
   workerReceipts report = record report
     { status = toList "complete" ; selectedIds = R.Report.confirmedIds report }
 
+```
+
+A partial batch cannot speak for an unrelated revision. `onlyConfirmedSelected`
+limits the evidence credited to this batch. `idleDoesNotConfirm` prevents a quiet
+queue from manufacturing a receipt. Closing an incident and accumulating
+confirmations remain separate decisions, as `confirmationsDoNotClose` makes
+explicit.
+
+```agda
   settlePartial : ∀ report opened → Evidence (R.Report.confirmedIds report) →
     Result (workerReceipts report) (just opened)
   settlePartial report opened evidence =

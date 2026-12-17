@@ -3,19 +3,16 @@
 A failed send must remain distinguishable from confirmed delivery. Retiring an
 alert when a worker starts would lose it on a connection failure.
 
-Validate delivery settings and the destination before attempting delivery. A
-notice identifies the problem, who can act and how to proceed. Supervise each
-delivery with its own timeout, cleanup and configured retry allowance. Keep review
-work independent of delivery failure. Protect credentials throughout refresh and
-delivery.
-
-**Example.** If a sender fails before confirming delivery, the pending alert
+If a sender fails before confirming delivery, the pending alert
 remains available for retry.
 
-**Tradeoffs.** Retiring it at dispatch prevents a duplicate after a lost reply
+Retiring it at dispatch prevents a duplicate after a lost reply
 but can lose the only warning.
 
-## Formal specification
+Sending a message can outlive the deadline observed by the supervisor. Retrying at
+the instant the deadline expires risks two live senders. The model stores an owner
+during active work and keeps it through cleanup. A slot becomes available for
+another send only through the corresponding transition.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -76,6 +73,21 @@ restartDelivery : Message → Configuration.Config → Delivery
 restartDelivery message settings =
   starting (record message { policy = configuredPolicy settings }) (Configuration.Config.maxAttempts settings)
 
+```
+
+Read the counter as the attempts still available for this message. Resetting it on a
+timer tick would let an outage produce unlimited retries. Cleanup is the point at
+which the supervisor can decide between a delay and exhaustion.
+
+| Starting state | Observation | Next decision |
+| --- | --- | --- |
+| Active | Temporary failure or configured deadline | Stop the owned sender |
+| Cleaning for retry | Stopped with attempts left | Wait for the configured delay |
+| Cleaning for retry | Stopped with zero left | Mark exhausted |
+| Waiting | Delay expires | Start with the remaining allowance |
+| Exhausted | Delivery restored with enabled settings | Restart under the new policy |
+
+```agda
 data DeliveryStep : Delivery → DeliveryEvent → Delivery → Set where
   begin : ∀ message → DeliveryStep idle (enqueue message) (starting message (Policy.maxAttempts (Message.policy message)))
   own : ∀ message owner remaining → DeliveryStep (starting message (suc remaining)) (acquired owner) (active message owner remaining)
@@ -219,6 +231,14 @@ unmatched key would keep those obsolete incidents forever.
 ```agda
 data Check : Set where incomplete reconciled : Check
 data Obligation : Set where actionable retrying confirmed obsolete : Obligation
+```
+
+A queued message may outlive the review question it describes. Recheck the
+obligation before sending. `bothChecksRequired` and `onlyObsoleteWithdrawn` separate
+evidence that permits sending from evidence that permits removal. An inability to
+establish either fact cannot safely stand for both.
+
+```agda
 data ReviewMail : Set where deferMail withdrawMail permitMail : ReviewMail
 
 reviewMail : Check → Check → Obligation → ReviewMail

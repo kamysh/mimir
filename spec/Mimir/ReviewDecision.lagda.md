@@ -48,21 +48,17 @@ The following classification takes the results of field, scope and evidence
 checks. Each rejected element retains its exact fault. The only successful
 paths consume the complete list. A valid prefix has no effect on its own.
 
-## Design choice
-
-Mimir owns persistence. A judge supplies its assessment, asks for permitted
-evidence or identifies a specific decision that requires a person. Check the
-entire response before acting. Give a precise correction once, then report a
-protocol error if correction fails. A stored handoff from an older version can be
-retried from the evidence.
-
-**Example.** An isolated success may justify a reasoned decision to leave shared
+An isolated success may justify a reasoned decision to leave shared
 beliefs unchanged.
 
-**Tradeoffs.** Requiring a new lesson on every review increases output but
+Requiring a new lesson on every review increases output but
 rewards unsupported generalization.
 
-## Formal specification
+An apparently well formed question can still ask the wrong party. “Which log belongs
+to this run?” may require a witness. “Will you save the review?” requests an
+operation Mimir owns. A string tag alone could name either responsibility.
+`Personal` has constructors for only the two that a person may discharge. A `Need`
+must carry a witness as well as a question and an explanation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -110,6 +106,13 @@ record Need : Set where
         explains : Nonblank context
         directQuestion : Questions.accept (declaredNeed personal) question context ≡ Bool.true
 
+```
+
+A valid review for another incident would pass a shape check. Indexing `Finding` by
+the pin makes that substitution a separate proof obligation. The review itself and
+the evidence that it belongs here travel together.
+
+```agda
 record Finding (pin : O.Pin) : Set where
   field payload : R.Review
         valid : R.ReviewValid payload
@@ -247,6 +250,11 @@ requires keeping a whole turn available, but avoids a compensating write.
 The law below quantifies over every prefix, suffix, fault, mode, correction
 state and database. The prefix can itself contain a fault. The argument
 does not assume that executing an accepted action would be harmless.
+
+A useful adversarial example puts the malformed element last. The `later`
+constructor carries its error through a valid prefix. `noPartialExecution` then
+rules out dispatch of that prefix. Checking only the first element would be cheaper
+on long lists but could never justify this conclusion about the entire turn.
 
 ```agda
   data HasError : List Part → Set where

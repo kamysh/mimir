@@ -3,18 +3,16 @@
 Finish partial writes and check the flush. A successful first write can still
 leave the last bytes or delimiter undelivered.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A writer accepts three bytes from a ten-byte reply. Resume at byte
+A writer accepts three bytes from a ten-byte reply. Resume at byte
 four.
 
-**Tradeoffs.** Assuming a single write consumes everything makes short writes
+Assuming a single write consumes everything makes short writes
 silently truncate replies.
 
-## Formal specification
+A frame of ten bytes might take writes of four, three and three. Resending all ten
+after the first short write would duplicate a prefix. Accepting the first four as
+success would truncate the frame. The state keeps both sides of the boundary so the
+next write starts at the first unsent byte.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -70,6 +68,21 @@ resume : List Byte → List Byte → State
 resume sent [] = flushing sent
 resume sent pending@(_ ∷ _) = writing sent pending
 
+```
+
+A zero-length write on nonempty input cannot make progress, and a report larger than
+the outstanding suffix is impossible for a correct writer. Both become explicit
+failures. Notice that a flush can still fail with an empty pending list.
+
+| State | Reply | Result |
+| --- | --- | --- |
+| Writing | Positive count within the suffix | Transfer exactly that prefix |
+| Writing | Last bytes accepted | Flush before reporting success |
+| Flushing | Failure, timeout or cancellation | Preserve sent bytes and report the reason |
+| Flushing | Successful flush | Complete |
+| Failed or complete | No inhabitant of the reply type | No further step |
+
+```agda
 step : ∀ state → Reply state → Result
 step (writing sent pending) (wrote zero) = result (failed sent pending) (just writeZero)
 step (writing sent pending) (wrote (suc count)) with suc count ≤? length pending
@@ -212,6 +225,14 @@ stepReceipt (flushing sent) flushCancelled ()
 stepReceipt (complete sent) () completed
 stepReceipt (failed sent pending) () completed
 
+```
+
+It is tempting to infer completion from the length of the sent prefix. The receipt
+argument follows the transitions instead, retaining evidence for the final flush.
+`successfulSendWasFlushed` provides the fact a higher-level sender can use. It
+cannot establish whether a remote peer parsed the frame.
+
+```agda
 completionReceipt : ∀ {before events bytes} → Trace before events (complete bytes) →
   isComplete before ≡ false → Any (λ event → flushReceipt event ≡ true) events
 completionReceipt (empty .(complete _)) ()

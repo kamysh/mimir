@@ -3,17 +3,16 @@
 Resolve the exact passage before accepting a quotation. Character positions and
 byte positions can differ when a sentence contains accented letters.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** A quotation omits the final word of a passage. Compare exactly the
+A quotation omits the final word of a passage. Compare exactly the
 selected portion.
 
-**Tradeoffs.** Matching the whole paragraph would reject valid excerpts.
+Matching the whole paragraph would reject valid excerpts.
 
-## Formal specification
+In a passage containing the same phrase twice, finding the phrase somewhere does not
+identify the occurrence a reviewer selected. `Location` first separates the prefix
+before the start and then splits off the requested extent. Each split retains enough
+information to rebuild the input. An overlong request fails where clipping it would
+silently change the quotation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -146,6 +145,15 @@ module Matching (A : Set) (_≟_ : DecidableEquality A) where
 -- A scalar-aligned quotation remains contiguous under any per-scalar byte
 -- encoding, in particular UTF-8. This does not assume an inverse decoder or
 -- confuse a JSON-escaped representation with the underlying source string.
+```
+
+An accented letter may occupy one element in a character list and several in an
+encoded representation. Reusing the original numerical positions across
+representations would select the wrong bytes. The proof instead follows the prefix,
+selected passage and suffix through concatenation. It preserves containment without
+requiring equal offsets.
+
+```agda
 module Encoding (A B : Set) (eqA : DecidableEquality A) (eqB : DecidableEquality B)
   (encodeOne : A → List B) where
   module From = Matching A eqA

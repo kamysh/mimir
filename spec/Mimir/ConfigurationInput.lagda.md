@@ -3,18 +3,17 @@
 Read an edit as a key and a value. An unrecognized key needs correction. Silently
 ignoring it could report success while the intended setting stays unchanged.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
-
-**Example.** A command supplies a misspelled setting name. Reject it before
+A command supplies a misspelled setting name. Reject it before
 writing.
 
-**Tradeoffs.** Ignoring it looks successful while leaving the intended value
+Ignoring it looks successful while leaving the intended value
 unchanged.
 
-## Formal specification
+A password can contain the same punctuation as the separator between a key and its
+value. Parsing every piece as a new option could both corrupt the secret and produce
+a misleading later error. `pair` and `collect` distinguish a single override from
+the ordered sequence. `firstErrorPreserved` identifies which failure reaches the
+caller, while `literalPasswordAccepted` covers the literal input path.
 
 ```agda
 {-# OPTIONS --safe #-}

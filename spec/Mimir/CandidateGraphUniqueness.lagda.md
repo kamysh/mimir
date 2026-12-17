@@ -3,17 +3,16 @@
 A new allocation must leave existing identifiers unique. Reusing a key from an
 unrelated node could redirect old feedback to a new claim.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A generated ID already belongs to a different node. Refuse the
+A generated ID already belongs to a different node. Refuse the
 collision.
 
-**Tradeoffs.** Replacing by ID is simple but could erase an unrelated lesson.
+Replacing by ID is simple but could erase an unrelated lesson.
 
-## Formal specification
+Suppose two fresh commands both choose an unused UUID. Each passes a check against
+the original graph. Together they are ambiguous. `Known` records the identities
+already accounted for. `batchUnique` carries the increasing knowledge through the
+batch and `preparedUnique` lifts the argument to prepared commands. This proof
+depends on the freshness premises at admission.
 
 ```agda
 {-# OPTIONS --safe #-}

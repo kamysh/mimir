@@ -3,18 +3,17 @@
 Decode the complete request before issuing a learning operation. A valid incident
 identifier cannot compensate for a malformed contribution at the end.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A request contains a valid observation but omits its expected
+A request contains a valid observation but omits its expected
 revision. The caller must supply the concurrency condition.
 
-**Tradeoffs.** Defaulting to a guessed revision hides the distinction between
+Defaulting to a guessed revision hides the distinction between
 creation and correction.
 
-## Formal specification
+The wire format can name an existing target directly or refer to a proposed
+candidate. Converting every name to a UUID during JSON parsing would reject a
+perfectly valid forward reference. `target` and the feedback and link readers
+preserve the alternatives until resolution. Compare `experienceInput` with
+`reviewInput` to see which identities are supplied at each boundary.
 
 ```agda
 {-# OPTIONS --safe #-}

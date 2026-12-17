@@ -4,18 +4,17 @@ Distinguish a proposed new item from a reference to one already recorded.
 Requiring a durable identifier before allocation would force the caller to invent
 one.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A caller describes an action and its result. The store assigns
+A caller describes an action and its result. The store assigns
 durable identities.
 
-**Tradeoffs.** Allowing clients to choose all identities reduces coordination
+Allowing clients to choose all identities reduces coordination
 but risks collisions.
 
-## Formal specification
+A caller writing a new experience may refer to an item before it has a database
+UUID. Disallowing local keys would force a separate public allocation step.
+`canonicalItem` installs the assigned identity while retaining the local key.
+`canonicalAssessment` handles the corresponding references. The last preservation
+laws describe what the converted review must still say about those assignments.
 
 ```agda
 {-# OPTIONS --safe #-}

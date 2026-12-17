@@ -3,18 +3,17 @@
 Visit present values and preserve absences. An omitted optional citation does not
 request a lookup, while a present invalid reference requires a refusal.
 
-Keep keys distinct and preserve unrelated entries when updating one item. When
-every input requires a result, a missing match must remain visible to the caller.
-A failure to resolve one reference cannot silently shorten the requested
-operation.
-
-**Example.** An omitted citation needs no lookup. A supplied citation that
+An omitted citation needs no lookup. A supplied citation that
 cannot be found fails the traversal.
 
-**Tradeoffs.** Dropping every missing result simplifies collection but silently
+Dropping every missing result simplifies collection but silently
 removes an explicit request.
 
-## Formal specification
+Mapping only the successful items would shift every position after a failure.
+`traverse` makes the entire result optional so later evidence indices retain their
+meaning. `preservesLength` prevents silent loss and `allOutputs` relates the
+returned elements to the input operation. The stronger `unchanged` result applies
+when the operation preserves its arguments.
 
 ```agda
 {-# OPTIONS --safe #-}

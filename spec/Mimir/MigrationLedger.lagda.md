@@ -3,19 +3,16 @@
 Match an applied migration with its recorded entry. A conflict cannot be resolved
 merely by treating every repeated insert as a new success.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A second startup sees the same applied change. It needs no second
+A second startup sees the same applied change. It needs no second
 application.
 
-**Tradeoffs.** Appending a receipt at every startup is easy but confuses checks
+Appending a receipt at every startup is easy but confuses checks
 with changes.
 
-## Formal specification
+A migration can apply to several schemas. Copying its script independently into
+every association would allow two descriptions of the same change. `Ledger` stores
+canonical metadata once and records the pair of migration name and schema
+separately. `WellFormed` requires each association to have a canonical witness.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -97,6 +94,14 @@ foreignKeysPreserved migration schema old valid query target present
     (Association.insertOther (name migration , schema) tt (associations old) (query , target) different)) present)
 ...   | previous , found = previous , retainsCanonical migration schema old query previous found
 
+```
+
+A second recording may produce a different internal table representation. What a
+caller needs is the same answer at every relevant lookup. `recordingIdempotent`
+states the replay guarantee using the ledger’s equivalence relation. It does not
+license running arbitrary SQL twice.
+
+```agda
 Equivalent : Ledger → Ledger → Set
 Equivalent left right = Canonical.Equivalent (canonical left) (canonical right) ×
   Association.Equivalent (associations left) (associations right)

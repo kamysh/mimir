@@ -4,20 +4,19 @@ A direct lookup asks about one observation. The pending list selects only work
 still requiring attention. Absence from that list does not mean the observation
 was deleted.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A reviewed source disappears from the pending queue but remains
+A reviewed source disappears from the pending queue but remains
 available by ID.
 
-**Tradeoffs.** A single view would be easier to maintain but would confuse
+A single view would be easier to maintain but would confuse
 completion with deletion.
 
-## Formal specification
-
 For two sources updated simultaneously choose the smaller experience ID first. Ordering by version creation time would add an independent clock and still leave ties.
+
+When an observation disappears from the pending page, the caller cannot tell whether
+it was completed, corrected or merely displaced by a limit. `get` asks about
+identity directly. `scopeMatches` and `pending` determine who qualifies for the
+separate work list. `before` then supplies a deterministic order before the page is
+cut. The lookup laws cover both the target row and a different identity.
 
 ```agda
 {-# OPTIONS --safe #-}

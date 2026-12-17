@@ -78,20 +78,22 @@ finite slot pool, message transitions, and readback decisions. Worker cleanup
 evidence, fair dispatch under recurring capacity, and the binding of these
 transitions to the host remain implementation obligations.
 
-## Design choice
-
-One owner admits work for a given observation revision. Every worker has a bounded
-slot and an identity that changes on reuse. An owner must handle corrections and
-shutdown while workers are busy. Retire the old authority before a replacement can
-act. Settle any write already sent.
-
-**Example.** When revision five arrives during review of revision four,
+When revision five arrives during review of revision four,
 scheduling must retain the newer observation.
 
-**Tradeoffs.** Ignoring arrivals for busy experiences reduces bookkeeping but
+Ignoring arrivals for busy experiences reduces bookkeeping but
 can miss a correction.
 
-## Formal specification
+Imagine two backend calls that finish in reverse order. Serializing whole calls
+would simplify ownership but one stalled provider would delay every correction.
+Serializing just the decisions leaves the calls concurrent. The distinction is
+visible in the two complementary modules. Follow `JudgeCoordinator` for admission
+and cell ownership and `JudgeHostCoordination` for the obligations of the host
+during recovery and shutdown.
+
+This short module imports the coordinator. Importing them adds no fairness proof. In
+particular, showing that a free slot may be used cannot establish when a scheduler
+will give a waiting observation its turn.
 
 ```agda
 {-# OPTIONS --safe #-}

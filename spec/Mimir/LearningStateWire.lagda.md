@@ -3,18 +3,16 @@
 Decode the stored observation alongside its revision markers. A response with the
 right text but unusable revision fields cannot authorize a correction.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A client sees source revision four and reviewed revision three.
+A client sees source revision four and reviewed revision three.
 Work remains pending.
 
-**Tradeoffs.** A single reviewed flag would lose the revision needed to detect
+A single reviewed flag would lose the revision needed to detect
 stale answers.
 
-## Formal specification
+Decoding a stored snapshot involves the relationship between identifiers as well as
+the syntax of each UUID. A repeated candidate identity can be perfectly valid as
+text. `ids` and `candidateIDs` expose the lists relevant to validation. `Decode`
+then connects the fields to the snapshot consumed by the learning code.
 
 ```agda
 {-# OPTIONS --safe #-}

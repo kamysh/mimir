@@ -3,18 +3,16 @@
 Select credentials for the actual host, port, database and user. A wildcard and a
 specific entry can both match. Preserve the configured matching order.
 
-Resolve the destination, permitted credential source and transport policy before
-opening a session. Distinguish an absent credential from a failed connection or
-failed identity check. Respect the requested security mode through negotiation,
-startup and cleanup. Do not include credentials in a diagnostic.
-
-**Example.** A wildcard entry before a matching account entry wins under first-
+A wildcard entry before a matching account entry wins under first-
 match selection.
 
-**Tradeoffs.** Choosing the most specific entry tolerates careless ordering but
+Choosing the most specific entry tolerates careless ordering but
 changes the meaning of existing files.
 
-## Formal specification
+A colon inside an escaped password is data. A colon separating columns is structure.
+`Scans` carries the remainder after a field so later decoding starts in the right
+place. Splitting the whole line before handling escapes would make the two colons
+indistinguishable.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -197,6 +195,15 @@ nonempty : Maybe Text → Maybe Text
 nonempty (just []) = nothing
 nonempty other = other
 
+```
+
+Work down the available sources. Configuration can settle the question without
+consulting a fallback. An empty environment value and an insecure file need their
+own cases because mere presence is insufficient. `insecureFileIgnored` depends on
+the metadata furnished to the resolver and makes no claim about how that metadata
+was acquired.
+
+```agda
 resolve : Maybe Text → Maybe Text → Selectors → FileInput → Maybe Text
 resolve (just configured) environment s input = just configured
 resolve nothing environment s input with nonempty environment

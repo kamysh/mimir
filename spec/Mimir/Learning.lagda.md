@@ -4,11 +4,16 @@ A corrected review replaces the active contributions of its predecessor.
 Retaining the old entries as history explains the change without adding a second
 vote.
 
-**Example.** When the same experience changes from supporting to contradicting a belief, only the replacement counts.
+When the same experience changes from supporting to contradicting a belief, only the replacement counts.
 
-**Tradeoffs.** Summing every historical judgment would count a single experience twice. Keeping a current pointer adds a lookup and preserves the earlier explanation.
+Summing every historical judgment would count a single experience twice. Keeping a current pointer adds a lookup and preserves the earlier explanation.
 
-## Formal specification
+An active contribution is attached to an identity. Replacing it by appending another
+positive sample would let one observation vote twice. Inside `Contributions`,
+`remove` clears the previous entry and `replace` installs its successor.
+`replacement-forgets-old` checks that the old value no longer influences the
+replacement. `stale-review-contributes-nothing` addresses the distinct case in which
+the source has moved ahead.
 
 ```agda
 {-# OPTIONS --safe #-}

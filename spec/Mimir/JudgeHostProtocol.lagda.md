@@ -214,19 +214,16 @@ The [watcher](../../crates/cli/src/judge/watcher.rs) and
 [batch runner](../../crates/cli/src/judge/runner.rs) are the corresponding runtime entry points.
 [Operations](../../docs/operations.md) describes the operator actions.
 
-## Design choice
-
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** After a worker stops, the next pass checks the outstanding work
+After a worker stops, the next pass checks the outstanding work
 before resuming it.
 
-**Tradeoffs.** Blind replay saves a read but may repeat a completed review.
+Blind replay saves a read but may repeat a completed review.
 
-## Formal specification
+The hard case for a long running service is work that arrives between checking the
+queue and going to sleep. A poll after a fixed delay bounds that gap only if the
+poller keeps running and makes an idle service wake needlessly. Read the
+subscription, wake and repair cases together. Each wait describes which event can
+make another attempt useful.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -481,6 +478,14 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     serving : WorkSubscription → List Recovery.Entry → Script Host.Outcome → WatchState
     controlling : Script WatchState → WatchState
 
+```
+
+A working connection and an active subscription are separate resources. A fresh
+connection cannot receive events addressed to the old subscription. The reconnect
+path therefore has to lead back through subscription and a new look at the backlog.
+`outageRetryResubscribes` records that obligation.
+
+```agda
   reconnect : Script WatchState
   reconnect = ask waitForReconnect λ where
     retryDue → done (subscribing true)
@@ -541,6 +546,14 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterSubscription true (inj₁ (databaseUnavailable _)) = controlling reconnect
   afterSubscription _ (inj₂ subscription) = watching subscription (once Recovery.scanQueue true)
 
+```
+
+When a batch hands control back, its outcome determines what can wake the host. A
+repair becoming available can matter even when no new experience has arrived. Use
+`batchResultHasContinuation` to locate the next decision and `repairWakesIdleQueue`
+to follow that particular wake.
+
+```agda
   afterWork : WorkSubscription → Text ⊎ WorkWake → Script WatchState
   afterWork subscription (inj₁ detail) = ask (dropWorkSubscription subscription) (λ _ → restartDatabase detail)
   afterWork subscription (inj₂ configurationChanged) = ask (dropWorkSubscription subscription) (λ _ → done (subscribing false))
@@ -698,6 +711,14 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   failedReadback : WorkSubscription → WatchState
   failedReadback subscription = controlling (ask (dropWorkSubscription subscription) (λ _ → reconnect))
 
+```
+
+A failing connection can be observed on many successive scans. Reporting every scan
+as a new outage would turn an availability problem into a flood of notices.
+`repeatedOutageIsSilent` and `unsolicitedRecoveryIsSilent` cover the two mistaken
+repetitions. Only evidence of recovery can close the recorded episode.
+
+```agda
   nextSession : SessionState → SessionNext
   nextSession (verified , state) = awaitSession reportDatabaseRecovery (λ _ → available , state)
   nextSession (disrupted , watching subscription (done (Host.outcome code Host.whenDatabaseReturns))) =

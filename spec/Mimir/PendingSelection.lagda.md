@@ -3,18 +3,17 @@
 Apply holds to their recorded source revision. An identifier can have a newer
 revision awaiting work even while an older revision remains in the hold history.
 
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** With three eligible revisions and space for two, one waits for a
+With three eligible revisions and space for two, one waits for a
 later selection.
 
-**Tradeoffs.** Taking every pending item clears a short queue quickly but leaves
+Taking every pending item clears a short queue quickly but leaves
 the cost of one pass unbounded.
 
-## Formal specification
+A row may be both pending in the database and deliberately held for a person.
+`Pending` captures the first fact. `Eligible` adds the exclusion check. Filtering on
+the reviewed revision alone would bypass the hold. The last two directions of the
+argument matter equally. Excluded rows cannot qualify, and the validator must accept
+a selection that already carries all required evidence.
 
 ```agda
 {-# OPTIONS --safe #-}

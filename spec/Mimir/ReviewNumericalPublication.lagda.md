@@ -4,18 +4,21 @@ A correction changes both the recorded judgment and the confidence attached
 to the beliefs it affects. Prepare both changes privately. Recalculate from
 the old and new targets because removing support also changes a belief.
 
-**Example.** A review moves its support from A to B. If the new probability
+A review moves its support from A to B. If the new probability
 for B cannot be stored, keep A, B and the old review unchanged. Report the
 failure to the caller. Replaying an already accepted review changes neither
 score.
 
-**Tradeoffs.** Saving the decision immediately and updating scores later
+Saving the decision immediately and updating scores later
 shortens the transaction, but a reader could see the new judgment alongside
 the old confidence. Preparing both costs work before publication and leaves
 one coherent result even when calculation fails. A contradiction alone adds
 no numerical support. Dependency edges do affect their target.
 
-## Formal specification
+Withdrawing the last defeat of a belief can change its posterior even when the
+replacement review contains no links at all. Computing only from the replacement
+would miss that belief. `oldTargets` keeps the prior contributions available when
+selecting work.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -72,6 +75,15 @@ module For (calculation : Posterior.Calculation)
   module P = Planning.For before current requested clock unique expected
   module F = P.F
 
+```
+
+Numerical failure gets its own outcome. A structurally valid request may still
+produce values that cannot be stored. Publishing its graph changes first would
+strand them alongside stale numbers. The two preservation results below also
+distinguish this failure from a successful replay, which already has an answer and
+needs no new publication.
+
+```agda
   data Decision : Set where
     refused : Validation.Fault → Decision
     numericFailure : NumericFailure → Decision

@@ -3,18 +3,17 @@
 Decide eligibility before taking the highest ranked matches. Filtering after the
 limit can return no results even when a valid lower-ranked match exists.
 
-Retrieve eligible material in the requested scope. Keep the ranking of beliefs
-separate from the matching of procedures. Report when semantic matching was
-unavailable. A recommendation alone supplies no observation about whether the
-procedure worked.
-
-**Example.** With one place available, a high-scoring ineligible result must
+With one place available, a high-scoring ineligible result must
 leave room for the next eligible match.
 
-**Tradeoffs.** Filtering after taking one is cheaper but can return an empty
+Filtering after taking one is cheaper but can return an empty
 page despite a usable match.
 
-## Formal specification
+A word hit, a vector distance and a prior probability use different scales. Adding
+their raw values would make the ranking depend on arbitrary units. Each signal
+orders beliefs first. Combining positions instead makes a strong showing in several
+lists valuable, at the cost of forgetting the size of the gap between neighbouring
+entries.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -173,6 +172,14 @@ module Fusion (ops : F32) where
   leg weight rank (id ∷ ids) scores = leg weight (suc rank) ids
     (credit id (divide weight (add (fromNat 60) (fromNat rank))) scores)
 
+```
+
+Track one identity through the nested calls. The vector list has weight one, the
+token list three tenths, the prior one tenth and the preferred memory kind one half.
+A missing preference contributes no entries. The cap applies after fusion so an
+early cut in one list cannot by itself remove a candidate from every other list.
+
+```agda
   scores : List UUID → List UUID → List UUID → List UUID → Scores
   scores vector token prior preferred =
     leg (decimal 5 10) 0 preferred

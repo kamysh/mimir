@@ -3,18 +3,17 @@
 A positional record assigns meaning by field order. Omitting a middle element
 must not move a later value into the wrong role.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** An ordered record omits a required middle position. Later values
+An ordered record omits a required middle position. Later values
 cannot stand in for it.
 
-**Tradeoffs.** Inferring positions from value types fails when adjacent fields
+Inferring positions from value types fails when adjacent fields
 share a type.
 
-## Formal specification
+A decoder reading a sequence has already committed to the order of the fields.
+Retrying the same bytes as a later field after a malformed value could shift the
+whole record. `Field` separates the rule for a missing input from decoding a
+supplied one. `presentFailure` protects that distinction and `decodedUnique` rules
+out a second successful interpretation under the same rules.
 
 ```agda
 {-# OPTIONS --safe #-}

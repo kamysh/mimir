@@ -3,17 +3,16 @@
 Recognize a parent component by its complete spelling. A filename containing two
 adjacent dots need not request traversal to a parent.
 
-Preserve the operating system’s path identity. Check path components and file
-metadata at the boundary required by the operation. A convenient display spelling
-cannot substitute for a checked path when deciding which directory to use.
-
-**Example.** The component .. names a parent. The component report..old is an
+The component .. names a parent. The component report..old is an
 ordinary name.
 
-**Tradeoffs.** Rejecting every pair of dots is simple but blocks legitimate
+Rejecting every pair of dots is simple but blocks legitimate
 filenames.
 
-## Formal specification
+An ordinary component can contain two dots, as in “run..log”. Rejecting every such
+substring would refuse legitimate names. `Meaning` distinguishes the complete parent
+component from other names. `NoParent` lifts the distinction to the list and
+`noParent?` decides it without claiming to resolve filesystem aliases.
 
 ```agda
 {-# OPTIONS --safe #-}

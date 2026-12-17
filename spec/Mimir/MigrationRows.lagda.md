@@ -3,19 +3,16 @@
 Validate the types and presence of fields obtained from storage. An unreadable
 version is an error, even when later rows look usable.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A history row has an unreadable identity. It cannot establish that
+A history row has an unreadable identity. It cannot establish that
 the named script ran.
 
-**Tradeoffs.** Skipping malformed rows permits progress at the cost of possibly
+Skipping malformed rows permits progress at the cost of possibly
 repeating an applied migration.
 
-## Formal specification
+A malformed checksum in a returned row must surface as a failure. Dropping the row
+would misclassify an applied script as pending. `load` constructs the lookup table
+while `RowsValid` describes its inputs. `loadDomain` and `loadDomainBack` address
+added and lost keys, two mistakes a simple row count could miss.
 
 ```agda
 {-# OPTIONS --safe #-}

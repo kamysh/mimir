@@ -1,20 +1,10 @@
 # When is the application ready to serve requests?
 
-Establish the connection and required storage before accepting business requests.
-A service that merely opened its transport cannot yet promise usable knowledge.
-
-Resolve the destination, permitted credential source and transport policy before
-opening a session. Distinguish an absent credential from a failed connection or
-failed identity check. Respect the requested security mode through negotiation,
-startup and cleanup. Do not include credentials in a diagnostic.
-
-**Example.** If storage preparation fails, a running process still cannot serve
-a query safely.
-
-**Tradeoffs.** Preparing on the first request starts faster but makes that
-request discover a setup error.
-
-## Formal specification
+A process that answers on a socket can still be unable to run a query. Deferring
+preparation to the first caller shortens startup, but that caller would then
+discover migration failures. Mimir requires a usable connection and a valid graph
+name before it offers a service. The `Service` record carries evidence of both and
+allows the embedding configuration to be absent.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -68,6 +58,16 @@ module Run (config : Config.Config) (env : Connection.Environment)
     connection : Connection.Failure → Failure
     invalidGraphName : Failure
 
+```
+
+Follow `start` through the constructors of `Step`. Only a completed migration can
+start the service connection. Only a usable client reaches `connected`, which
+checks the graph name. An invalid name can therefore fail startup after migration
+has succeeded. A failed startup alone tells an operator too little to conclude
+that storage stayed unchanged. Each `Trace` records a sequence of steps and can
+end partway through startup.
+
+```agda
   data State : Set where
     migrating : M.E.Script (M.Problem ⊎ Data.Unit.⊤) → State
     connecting : Connection.P.Script (Connection.Failure ⊎ Connection.Usable (Config.Database.mode db)) → State

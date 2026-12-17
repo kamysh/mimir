@@ -4,15 +4,10 @@ Require identity, project, reviewed source and advancement of the review
 revision. A previously saved review of the same observation cannot establish that
 the latest correction was judged.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** A source is at revision five while the saved review covers revision
+A source is at revision five while the saved review covers revision
 four.
 
-**Tradeoffs.** Checking only that some review exists would close the current
+Checking only that some review exists would close the current
 case too early.
 
 A caller that recorded an item under a local name needs its assigned ID
@@ -22,7 +17,10 @@ an observation names `trace` and the judge extracts `cause`, both appear on
 the receipt. Storing that combined map on every read would expose names from
 superseded reviews. Omit an empty map to keep older clients compatible.
 
-## Formal specification
+A client sends a review for source revision four and loses the connection. Finding
+that the experience exists proves little. `pinSnapshot` records what the client knew
+before submitting, so readback can ask whether the same source has acquired a newer
+review. Otherwise an old success can masquerade as the result of this attempt.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -122,6 +120,23 @@ record Ack (p : Pin) (s : Snapshot) : Set where
   constructor ack
   field proof : Confirmed p s
 
+```
+
+Identity and project are checked before interpreting revisions. A changed source
+means the old question has been superseded. For an unchanged source, confirmation
+needs both the matching acknowledgment and a review revision beyond the pin.
+
+The last case is subtle. An already reviewed row can satisfy `pending` when the
+counter did not advance. Scheduling a retry requires a separate decision about
+outstanding work. An absent row supplies no confirmation either.
+
+| Readback | Interpretation |
+| --- | --- |
+| Source advanced to five | Reconsider the corrected source. |
+| Still four, reviewed at four, review counter advanced | A fresh acknowledgment is visible. |
+| Still four, same review counter | No fresh acknowledgment has been established. |
+
+```agda
 data Observed (p : Pin) (s : Snapshot) : Set where
   confirmed : Ack p s → Observed p s
   corrected : IdentityMatches p s → Snapshot.revision s ≢ Pin.sourceRevision p → Observed p s

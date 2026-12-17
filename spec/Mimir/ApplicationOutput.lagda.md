@@ -4,18 +4,16 @@ Give the caller the outcome of the selected operation. A successful lookup with
 no match must remain distinguishable from a failed lookup even if neither
 supplies a belief.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A document lookup fails because the provider is unavailable. Return
+A document lookup fails because the provider is unavailable. Return
 that failure to the caller.
 
-**Tradeoffs.** An empty result is shorter but would suggest a completed search.
+An empty result is shorter but would suggest a completed search.
 
-## Formal specification
+Consider a search returning a useful lexical match after a failed embedding call. A
+bare array would make it indistinguishable from a full semantic search. The
+`Project` module separates the projection of a result from the rendering of the
+semantic status. The caller gets both the matches and the conditions under which
+they were found.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -154,6 +152,14 @@ module Project (environment : Application.Environment) (format : Encoding.Format
     ("independent_provenance" , independent (Explain.Explanation.independentProvenance e)) ∷ [])
     where page = Explain.Explanation.learning e
 
+```
+
+A current judgment and the observations used to explain it need different views of
+the same records. Trace `currentReview` into the projection functions. Projecting
+existing values avoids recomputing an assessment under a different rule during
+serialization.
+
+```agda
   currentReview : History.CurrentReview → V.Value
   currentReview r = object (("experience_id" , uuid (Experience.Experience.identity (Observation.Snapshot.experience s))) ∷
     ("revision" , V.signed (Observation.Snapshot.revision s)) ∷ ("review_revision" , V.signed (Observation.Snapshot.reviewRevision s)) ∷

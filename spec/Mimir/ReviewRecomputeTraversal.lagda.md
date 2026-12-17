@@ -3,18 +3,16 @@
 Follow the affected frontier from the changed contributions. A downstream claim
 may require recalculation even though its own text was never edited.
 
-Use the current evidence for affected beliefs, including still-active inputs
-outside the set being updated. Keep a hypothetical intervention separate from a
-change to stored beliefs. Recalculation must preserve independent support and
-avoid counting the same contribution twice.
-
-**Example.** A correction to A can reach C through B even when the review never
+A correction to A can reach C through B even when the review never
 mentions C.
 
-**Tradeoffs.** Scanning every belief catches remote effects but also revisits
+Scanning every belief catches remote effects but also revisits
 unrelated components.
 
-## Formal specification
+Starting with a changed belief, follow the links that can carry the change. If A
+supports B and B contradicts C, the walk can reach B by that route and stops there.
+Treating every relation alike would spread numerical changes through a link whose
+purpose is to record incompatibility.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -72,6 +70,14 @@ inScope? (just project) (just found) with Targets.checkProject project (Targets.
 ... | accepted owned = yes owned
 ... | rejected failure foreign = no foreign
 
+```
+
+The frontier holds work for the next step. The visited list lets the walk recognize
+a return to A in a cycle. Keeping these lists separate makes it possible to say
+which reachable nodes have already been dealt with and which are still owed
+attention. A scoped walk additionally checks the destination against the project.
+
+```agda
 record State : Set where
   constructor state
   field visited frontier : List UUID
@@ -183,6 +189,14 @@ module For (project : Maybe Text) (beliefs : List Targets.Belief) (edges : List 
   Closed visited = ∀ e → e ∈ edges → Carries (Edges.Edge.relation e) → Owned (Edges.Edge.to e) →
     Edges.Edge.from e ∈ visited → Edges.Edge.to e ∈ visited
 
+```
+
+An empty queue by itself says little. A walk that dropped every neighbour would also
+finish immediately. The accounting invariant supplies the missing argument that
+eligible successors have been covered. The final theorem uses that closure to
+include reachable nodes. Its premises matter when reasoning about termination.
+
+```agda
   exhaustedClosed : ∀ visited → Accounted (state visited []) → Closed visited
   exhaustedClosed visited accounted e member carries owned source with accounted e member carries owned source
   ... | inj₁ target = target

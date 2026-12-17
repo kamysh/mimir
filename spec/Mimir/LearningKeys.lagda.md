@@ -3,17 +3,16 @@
 Compare the meaning of a request under the declared fields. A formatting
 difference alone should not force a second review revision.
 
-Compare the fields that determine meaning after the declared normalization.
-Preserve distinctions that change ownership, evidence or effects. Do not base
-replay on how a caller happened to print an object.
-
-**Example.** Reformatting a request without changing its validated fields
+Reformatting a request without changing its validated fields
 preserves the learning key.
 
-**Tradeoffs.** Comparing raw messages costs less preparation but treats
+Comparing raw messages costs less preparation but treats
 formatting changes as new work.
 
-## Formal specification
+Replaying a request is a comparison of meaning. Whitespace in a JSON object would
+make a poor discriminator. `optional` represents absence and presence with different
+structures, and `many` retains the order of the supplied values. These choices
+prevent a missing value from colliding with a supplied empty string.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -148,6 +147,14 @@ status unresolved = natural 1
 coverage : Coverage → Key
 coverage c = fields (text (Coverage.reference c) ∷ status (Coverage.status c) ∷ text (Coverage.reason c) ∷ [])
 
+```
+
+Read the final composition as a checklist when adding a field. Omitting a field that
+changes an assessment could cause a genuine correction to be classified as a replay.
+Including transport-only metadata would instead make a retry look like a new
+decision. The components above define the distinctions the comparison actually sees.
+
+```agda
 review : Review → Key
 review r = fields (uuid (Review.experienceID r) ∷ integer (Review.experienceRevision r) ∷
   text (Review.reviewer r) ∷ text (Review.rationale r) ∷ many feedback (Review.feedbacks r) ∷

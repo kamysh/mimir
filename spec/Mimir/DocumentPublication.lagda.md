@@ -3,18 +3,17 @@
 Replace passage records and their search vectors together. A new paragraph with
 an old vector can appear under a query for text that has disappeared.
 
-The source path identifies the document being replaced. Keep each passage
-associated with its section and search data. Prepare the replacement before
-switching readers to it. A failed replacement leaves the prior index usable.
-Search returns possible evidence and confers no authority to change a belief.
-
-**Example.** Changing a paragraph from installation to removal also replaces its
+Changing a paragraph from installation to removal also replaces its
 search vector.
 
-**Tradeoffs.** Updating text first saves waiting for the vector but temporarily
+Updating text first saves waiting for the vector but temporarily
 returns misleading matches.
 
-## Formal specification
+A search index joins rows, vectors and identifiers. Even matching lengths permit an
+accidental swap. `shape` and `align` describe what the publisher can associate, and
+`newPairIDsAgree` makes identity agreement explicit. The row-level preservation
+lemmas isolate the index change from subsequent belief calculations.
+`abortedKeepsOld` explains why a failed attempt can be retried.
 
 ```agda
 {-# OPTIONS --safe #-}

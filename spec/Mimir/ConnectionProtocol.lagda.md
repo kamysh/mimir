@@ -3,18 +3,16 @@
 Establish the requested transport before handing a connection to a caller. A
 socket that opened successfully can still fail during authentication.
 
-Resolve the destination, permitted credential source and transport policy before
-opening a session. Distinguish an absent credential from a failed connection or
-failed identity check. Respect the requested security mode through negotiation,
-startup and cleanup. Do not include credentials in a diagnostic.
-
-**Example.** The server accepts a socket and then rejects authentication. No
+The server accepts a socket and then rejects authentication. No
 usable connection reaches the caller.
 
-**Tradeoffs.** Returning at socket creation reduces startup delay but shifts the
+Returning at socket creation reduces startup delay but shifts the
 failure into the first query.
 
-## Formal specification
+A password file may exist with unacceptable metadata, or a TLS identity may be
+unusable. Delaying those checks until after a socket opens would mix preparation
+errors with peer failures. `Parameters` describes what the connection needs.
+`Usable` records evidence that the preparation path reached a usable result.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -173,6 +171,13 @@ module Prepare (decimalPort : ℕ → Text) (certificateBlocks : Text → List T
         (inj₁ error) → done (inj₁ (connectorBuild error))
         (inj₂ tt) → done (inj₂ tt)
 
+```
+
+Trace the options through the connector and compare the path-specific entry points.
+`uniformConnectionPolicy` exists because a convenient second entry point could
+otherwise omit a check that the first one performs.
+
+```agda
   openConnection : (config : Config.Database) → Environment → Script (Failure ⊎ Usable (Config.Database.mode config))
   openConnection config env = password config env >>= λ selected → connector config >>= λ where
     (inj₁ error) → done (inj₁ error)

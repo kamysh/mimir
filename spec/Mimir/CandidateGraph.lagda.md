@@ -4,18 +4,16 @@ A fresh claim must have the complete values needed by its readers. Publishing it
 identifier before the statement is ready would make lookup appear to succeed with
 no claim.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A proposed procedure has a situation and approach. Store it in a
+A proposed procedure has a situation and approach. Store it in a
 form that preserves both.
 
-**Tradeoffs.** Flattening it into a belief loses the distinction needed to
+Flattening it into a belief loses the distinction needed to
 evaluate later outcomes.
 
-## Formal specification
+Reserving an identifier gives no assurance that its new graph node contains the
+proposed text or even belongs to the right project. The two values records
+distinguish a claim from a procedure. `identityExact` and `projectExact` check that
+the conversion keeps the intended subject.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -126,6 +124,13 @@ allLinked {experience = experience} project clock
 
 -- A collision with any independently existing graph node is a refusal even
 -- if that identity does not yet appear in the candidates SQL table.
+```
+
+There are three independent collision domains. A new command can collide with a live
+graph identity, a reserved identity or another command in this batch. The following
+three checks explain why testing only the first database lookup is insufficient.
+
+```agda
 allFreshForGraph : ∀ {occupied experience before candidates after bindings} project clock
   (batch : Batch.Batch occupied experience before candidates after bindings) →
   All (λ command → Registry.IDs.Absent (Creation.identity command) occupied) (commands project clock batch)

@@ -3,18 +3,17 @@
 Encode and replace a complete state record. If the replacement fails, a later
 reader must distinguish old status from current database evidence.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** Encoding the new status fails. The previous complete report remains
+Encoding the new status fails. The previous complete report remains
 readable.
 
-**Tradeoffs.** Overwriting directly saves a temporary file but risks losing both
+Overwriting directly saves a temporary file but risks losing both
 versions.
 
-## Formal specification
+Reading the first part of a local report might seem sufficient for a status display.
+A truncated record can hide the very failure that changes its meaning.
+`allStateReadsAreComplete` explains the choice of read limit for this family.
+Compare `filename` and `lockFilename` before tracing acquisition. Serializing access
+requires a stable object even when the data file is replaced.
 
 ```agda
 {-# OPTIONS --safe #-}

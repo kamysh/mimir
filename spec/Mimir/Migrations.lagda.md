@@ -3,19 +3,17 @@
 Identify the ordered changes shipped together. A server with an older history
 must distinguish changes still due from changes already applied.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A new change depends on an earlier migration. Keep that dependency
+A new change depends on an earlier migration. Keep that dependency
 with its identity.
 
-**Tradeoffs.** Inferring order from the latest script would leave older
+Inferring order from the latest script would leave older
 installations without a reliable upgrade path.
 
-## Formal specification
+The manifest fixes the names and dependencies against which an installation is
+assessed. A latest-version integer would erase the reason a predecessor matters.
+`Pending` describes what remains to publish, while `AtomicPublication` requires a
+database observation for the proposed change. Compare `atomicReceipt` and
+`rollbackPreserves` to see which states are visible at that boundary.
 
 ```agda
 {-# OPTIONS --safe #-}

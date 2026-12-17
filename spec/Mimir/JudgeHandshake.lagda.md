@@ -3,18 +3,16 @@
 Verify the capabilities required by the work before asking for a model decision.
 A responding service may lack the learning operations necessary to save it.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A server advertises an incompatible learning version. Refuse
+A server advertises an incompatible learning version. Refuse
 selection before reading a source.
 
-**Tradeoffs.** Deferring the check can waste a review on a protocol that cannot
+Deferring the check can waste a review on a protocol that cannot
 save it.
 
-## Formal specification
+A connection can speak the transport protocol and still lack a tool needed for a
+review. Checking names alone would miss a changed argument contract.
+`CheckedCatalogue` pairs the advertised definitions with coverage evidence. `Ready`
+makes successful negotiation a prerequisite for use.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -216,6 +214,15 @@ module Contract (contractVersion assessmentModelVersion : ℕ) where
     (E.replied .initializedNotification _ reply {events} rest) | yes matched =
     cong (initializedNotification ∷_) (notificationEffects reply events permission rest)
 
+```
+
+Session startup has observable ordering even if its final result happens to be
+identical. For example, discovery before initialization would rely on an
+unnegotiated peer. This last theorem follows the successful branch through the
+effect lists. A trace ending in failure has no obligation to contain the later
+requests.
+
+```agda
   successfulStartupOrder : ∀ events permission → E.Runs start events (inj₂ permission) →
     effectNames events ≡ initialize ∷ initializedNotification ∷ listTools ∷ learningCapabilities ∷ []
   successfulStartupOrder .((initialize , reply) ∷ events) permission

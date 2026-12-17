@@ -4,18 +4,16 @@ Resolve missing identities while holding the transaction’s current view.
 Allocating from a preliminary read may conflict with a correction that has since
 committed.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A review names a proposed item by local key. Resolve its stored
+A review names a proposed item by local key. Resolve its stored
 identity before comparing references.
 
-**Tradeoffs.** Comparing spelling alone can treat two references to one item as
+Comparing spelling alone can treat two references to one item as
 distinct.
 
-## Formal specification
+A private allocation can be necessary even though a failed correction must expose no
+new owner. `install` isolates the key and ownership changes from source history and
+current rows. `abortedPlanKeepsKeys` and `abortedPlanKeepsOwners` close both routes
+by which an abandoned plan could leak an assignment.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -223,6 +221,15 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
       (itemAlreadyReserved experience input before name identity omitted keyed valid saved owned)
       (namedItemsRecorded experience before rest remaining others)
 
+```
+
+Substituting a UUID into an assessment is a second obligation after allocating an
+item. The constructors walk those references together. Compare
+`recordedExperienceNeedsNoAllocation` with `recordedReviewNeedsNoAllocation`.
+Already recorded inputs should be usable without acquiring new identities during
+replay.
+
+```agda
   data ResolvedAssessments (keys : Allocation.Keys) (experience : UUID) :
     List Input.Assessment → List L.Assessment → Set where
     noAssessments : ResolvedAssessments keys experience [] []

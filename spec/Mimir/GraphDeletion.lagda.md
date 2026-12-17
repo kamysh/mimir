@@ -3,18 +3,16 @@
 Remove an identified node under the same serialization policy as competing
 changes. A concurrent link must not survive with a missing endpoint.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
+Removing one endpoint also removes its incident edges.
 
-**Example.** Removing one endpoint also removes its incident edges.
-
-**Tradeoffs.** Keeping those edges for convenience would let traversal reach a
+Keeping those edges for convenience would let traversal reach a
 missing node.
 
-## Formal specification
+Consider a test that finishes while its worker still holds a reference to the parent
+node. Removing the node first lets the worker recreate children after cleanup.
+Waiting costs a synchronization step and gives the owner a point at which it can
+safely issue the request. The order also matters when accounting for what was
+actually removed.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -127,6 +125,11 @@ fact will see four if the watcher leaves its global fact behind. Cleaning
 the project alone misses global records. Clearing every global fact would
 also remove other tests’ data. Tracking one UUID requires keeping the
 creation result until shutdown and preserves independent fixtures.
+
+The fixture models two independent checks. `onlyOwnerAfterStop` limits who may
+request deletion and when. `removalRequired` deals with the result. Even an
+authorized request can lose its response. Treating silence as confirmation would
+allow a later run to inherit the old fixture.
 
 ```agda
 module Fixture where

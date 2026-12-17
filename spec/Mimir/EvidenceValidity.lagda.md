@@ -3,19 +3,17 @@
 Check the stored claim before changing its evidence. A damaged prior cannot be
 repaired by adding another vote. Preserve unrelated records on refusal.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
-
-**Example.** A passage is removed while a belief still refers to it. Recheck the
+A passage is removed while a belief still refers to it. Recheck the
 remaining evidence.
 
-**Tradeoffs.** Trusting the old count can leave a belief supported only by
+Trusting the old count can leave a belief supported only by
 missing material.
 
-## Formal specification
+A belief can pass an input check and later acquire invalid evidence through an
+update. `validBeliefSound` connects the executable test to the predicate.
+`updatedValid` checks what is preserved on the update route and
+`updatedPreservesOriginal` keeps the original component accountable. Reading via
+`lookupValid` relies on those stored validity conditions.
 
 ```agda
 {-# OPTIONS --safe #-}

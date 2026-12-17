@@ -3,17 +3,15 @@
 Match the response to its request identifier. Another request’s error must not
 terminate the current call.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
+The waiting request has ID 12. A response for 13 cannot settle it.
 
-**Example.** The waiting request has ID 12. A response for 13 cannot settle it.
-
-**Tradeoffs.** Accepting the next response needs less state but can assign the
+Accepting the next response needs less state but can assign the
 wrong result.
 
-## Formal specification
+A request expecting one response may receive any number of notifications first. A
+single write followed by a single read would mistake the first notification for the
+result. `Pending` fixes the expected identifier while its state records how many
+notices have passed.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -63,6 +61,20 @@ module Pending (expected : Text) where
     waiting : ℕ → State
     finished : Outcome → State
 
+```
+
+Separate failure to read a line from failure to decode it. Only the latter has bytes
+to inspect. Once the reply decodes, protocol failure and rejection by the
+application also carry different remedies.
+
+| State | Input | New state |
+| --- | --- | --- |
+| Sending | Send fault | Finished with transport failure |
+| Sending | Send accepted | Waiting with zero notices |
+| Waiting | Notification | Waiting with advanced count |
+| Waiting | Matched result or rejection | Finished with the corresponding outcome |
+
+```agda
   afterLine : ℕ → Reply readLine → State
   afterLine notices (inj₁ failure) = finished (transportFailure failure)
   afterLine notices (inj₂ bytes) with Wire.line bytes
@@ -103,6 +115,13 @@ module Pending (expected : Text) where
   start : Text → V.Value → State
   start = sending
 
+```
+
+There is no useful reason to consume another response after a failed send in this
+exchange. The terminal result prevents a read intended for this request from
+accidentally consuming a line intended for the next one.
+
+```agda
   failedSendStops : ∀ failure → afterSend (inj₁ failure) ≡ finished (transportFailure failure)
   failedSendStops failure = refl
 ```

@@ -3,18 +3,21 @@
 A lookup, an explanation and a page of records answer different questions. An
 empty page beyond the end cannot establish that the project contains no beliefs.
 
-Preserve the identities and direction of the participating beliefs. A supporting
-observation, a cause, a defeat and a contradiction make different claims. Check
-both endpoints before changing the graph. Deleting a node removes its attached
-relations and preserves unrelated nodes. Reads describe the visible records under
-their documented snapshot rules.
-
-**Example.** A reader asks for a missing belief. Absence and a failed graph read
+A reader asks for a missing belief. Absence and a failed graph read
 require distinct outcomes.
 
-**Tradeoffs.** An empty fallback would conceal an outage.
+An empty fallback would conceal an outage.
 
-## Formal specification
+A page can report a total of ten and contain no rows at offset nine if a deletion
+intervenes. Follow `start` for `beliefPage`. It checks the bounds, requests the
+count, then requests the rows. Both reads use `nothing` for the transaction handle.
+One snapshot would prevent this discrepancy but would hold the read transaction
+across both operations.
+
+An explanation uses a single snapshot. The distinction matters when a citation is
+missing. A missing belief, an invalid page and invalid stored provenance each
+produce a different answer, so a caller can distinguish changing the request from
+investigating the stored data.
 
 ```agda
 {-# OPTIONS --safe #-}

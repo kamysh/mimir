@@ -3,11 +3,15 @@
 Keep the prepared changes together through publication. A failed candidate
 insertion cannot leave the rest of its review visible.
 
-**Example.** A new belief has a supporting edge and an assessment. Readers must see all three together.
+A new belief has a supporting edge and an assessment. Readers must see all three together.
 
-**Tradeoffs.** Separate writes reduce the size of each step but expose a belief without its supporting reason. Joint publication keeps the explanation intact.
+Separate writes reduce the size of each step but expose a belief without its supporting reason. Joint publication keeps the explanation intact.
 
-## Formal specification
+Imagine an assessment row becoming visible before the candidate it names. A reader
+could count the assessment yet fail to explain it. The proposed world therefore
+collects the ledger, identity registry, ownership, nodes, assessments and edges.
+These pieces can be examined separately in the proof while describing one
+publication.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -136,6 +140,14 @@ module For (before : World) (current : Experience) (requested : Review)
     (Review.assessments (P.materialized (Fresh.preparation selected)))
     (P.materializedTargetsResolved (Fresh.preparation selected))
 
+```
+
+A row count catches an omitted assessment but would miss replacing one payload by a
+duplicate of another. The following results check the payloads, keys and ownership
+as well. For graph links the checks run in both directions, preserving other owners'
+links and accounting for each edge installed by this review.
+
+```agda
   assessmentCountExact : ∀ {expected} (selected : Fresh expected) →
     length (assessmentRows selected) ≡ length (Review.assessments requested)
   assessmentCountExact selected = trans

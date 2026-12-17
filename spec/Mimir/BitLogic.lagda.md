@@ -4,17 +4,15 @@ Combine flags position by position. For example, a positive ownership check and 
 missing permission flag are independent facts. Treating the entire word as a
 single yes or no loses that distinction.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
-
-**Example.** A file has a write flag and a read flag. Test each required
+A file has a write flag and a read flag. Test each required
 permission independently.
 
-**Tradeoffs.** Comparing the entire word ties one permission to unrelated flags.
+Comparing the entire word ties one permission to unrelated flags.
 
-## Formal specification
+With inputs one, zero and one, `choose` takes the second bit and returns zero.
+`majority` counts two ones and returns one. This difference matters when replacing a
+branch with a mask. The truth tables establish the Boolean identities first, then
+the word proofs reuse them at each position.
 
 ```agda
 {-# OPTIONS --safe #-}

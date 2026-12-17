@@ -4,17 +4,15 @@ Reusing a local key means referring to its original declaration. A revised claim
 needs a fresh key. Matching on similar text would make identity depend on
 wording.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** An identical local declaration returns with the same key on retry.
+An identical local declaration returns with the same key on retry.
 Resolve its existing reservation.
 
-**Tradeoffs.** Allocating a second ID would make one claim appear twice.
+Allocating a second ID would make one claim appear twice.
 
-## Formal specification
+Treat the key as local to its experience. A project-wide string key would make two
+unrelated reviews compete for “first suggestion”. A freshly allocated UUID on every
+retry would split one lesson across multiple identities. `Entry` keeps the
+declaration, allocated node and retirement information together.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -95,6 +93,14 @@ publish {registry} (reuse e found valid) = registry
 publish {registry} {experience = experience} {c} (create fresh found absent) =
   entry experience c fresh false ∷ registry
 
+```
+
+A prepared reservation becomes durable only through the transaction outcome.
+`abortPreservesRegistry` covers the failed branch. For an existing binding,
+`reuseKeepsIdentity` preserves the accepted identity and `retiredCannotBeReused`
+prevents a replay from resurrecting a withdrawn object.
+
+```agda
 data TransactionOutcome : Set where aborted committed : TransactionOutcome
 
 finish : ∀ {registry occupied experience c} → Plan registry occupied experience c → TransactionOutcome → Registry

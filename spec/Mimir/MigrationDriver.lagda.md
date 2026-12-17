@@ -4,19 +4,16 @@ Preserve the order of discovery, validation and application. Applying the first
 available script before inspecting history can conceal an incompatible
 installation.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** A change that adds a reference must wait for the table it
+A change that adds a reference must wait for the table it
 references.
 
-**Tradeoffs.** Sorting filenames alone is cheap but cannot enforce a dependency
+Sorting filenames alone is cheap but cannot enforce a dependency
 declared by another script.
 
-## Formal specification
+Think of an upgrade as two nested obligations. The outer run owns a connection and
+lock. A single migration may additionally own a transaction. A cleanup action safe
+for one lifetime may be incorrect for the other. The initial `Pure` record isolates
+the plan and history decisions from those resource effects.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -76,6 +73,20 @@ module Driver (Problem Migration Receipt Checksums Snapshot : Set) where
 
   -- Transaction::drop enqueues ROLLBACK synchronously on pre-commit failure.
   -- There is no await and thus no separate rollback error that can win here.
+```
+
+Follow the single-migration program backwards from its last operation. Each
+successful reply authorizes the next request. Before commit, a failure with an owned
+transaction queues rollback. Once commit has been entered the client must consume
+the result without trying to commit or roll back that transaction again.
+
+| Failure point | Transaction obligation |
+| --- | --- |
+| Begin refused | No transaction to drop |
+| Local path, SQL or ledger write | Abandon the open transaction |
+| Commit entered | Report its outcome without a second transaction command |
+
+```agda
   abandon : Problem → Script (Result ⊤)
   abandon problem = ask enqueueRollback (λ _ → done (inj₁ problem))
 
@@ -246,6 +257,14 @@ module Driver (Problem Migration Receipt Checksums Snapshot : Set) where
     events ≡ [] × result ≡ inj₁ problem
   beginFailureDoesNotDropUnownedTransaction _ _ _ _ (replied _ _ _ (returned _)) = refl , refl
 
+```
+
+A statement returning normally cannot establish that migration succeeded.
+`successfulTrace` lists the receipts from beginning to commit. The intermediate
+success lemmas peel away one stage at a time so `successRequiresAllReceipts` can
+rule out a trace that silently skipped the ledger write.
+
+```agda
   successfulTrace : Migration → List Event
   successfulTrace migration =
     (beginTransaction , inj₂ tt) ∷ (setLocalSearchPath , inj₂ tt) ∷

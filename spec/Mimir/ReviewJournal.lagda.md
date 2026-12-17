@@ -3,11 +3,13 @@
 Preserve how the accepted review changed the active evidence. A correction should
 explain both what was added and what ceased to contribute.
 
-**Example.** A second decision corrects the first. Reading history returns the correction first and the original remains available.
+A second decision corrects the first. Reading history returns the correction first and the original remains available.
 
-**Tradeoffs.** Overwriting one row uses less space but prevents explaining a changed judgment. Appending history with the active change makes both views agree.
-
-## Formal specification
+A retry after a lost reply should leave one history entry. A later correction must
+still let an auditor see that entry. Keeping only the latest payload saves space but
+makes these histories indistinguishable to the reader. `Ordered` relates the newest
+revision to its predecessors, and `orderedCount` turns the revision into a check on
+the length of the journal.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -78,6 +80,13 @@ module Over (Payload Contribution : Set) (equal : DecidableEquality Payload)
     (L.install identity (R.commit (current before identity) payload) (active before))
     (Histories.write identity (next identity before payload ∷ histories before identity) (histories before))
 
+```
+
+Trace a submission at one identity. The classification determines whether the head
+advances. Only a fresh submission needs a new entry. The proofs check that the old
+entries are still present and that a second identity has the same view as before.
+
+```agda
   apply : ∀ identity before payload {after} → P.Plan (current before identity) payload after → World
   apply identity before payload P.refused = before
   apply identity before payload P.replayed = before
@@ -147,6 +156,13 @@ module Over (Payload Contribution : Set) (equal : DecidableEquality Payload)
      (L.exactRetryPlan identity (active before) original payload valid
       committed))
 
+```
+
+Correcting the underlying report can invalidate the current conclusion while the
+fact that a reviewer once reached it stays true. The correction proof therefore
+compares histories at every queried identity, including the one being corrected.
+
+```agda
   correction : UUID → World → World
   correction identity before = world (L.correction identity (active before)) (histories before)
 

@@ -13,20 +13,17 @@ produce two links. Removing that pair removes both links.
 
 [Why a published belief starts with a zero-weight link](BeliefEmbedding.lagda.md#why-the-source-link-has-zero-evidence-weight)
 
-## Design choice
-
-A passage can be cited without increasing confidence. Keep the evidence weight on
-the relationship so the same passage can play different roles in different claims.
-A change to weighted evidence and its effect on the belief must become visible
-together.
-
-**Example.** Adding a weighted source changes both the link and the support
+Adding a weighted source changes both the link and the support
 derived from it.
 
-**Tradeoffs.** Updating the score later shortens the write but can leave a
+Updating the score later shortens the write but can leave a
 citation beside an outdated estimate.
 
-## Formal specification
+A source chunk can be linked for reference with weight zero. Deleting that link
+changes what a reader can inspect without withdrawing positive evidence. By
+contrast, removing a positive link can change a belief and its dependants.
+Recomputing every time would be simpler but would make a reference edit depend on a
+successful numerical calculation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -101,7 +98,7 @@ together. If calculation fails, the previous links and values survive.
 If an attempt fails, the caller can correct the cause and submit it
 again from the beginning. Two successful adds are two contributions.
 
-[Rust adds evidence](../../crates/core/src/store.rs#L2059) · [Rust removes evidence](../../crates/core/src/store.rs#L2165)
+[Rust adds evidence](../../crates/core/src/store.rs#L2274) · [Rust removes evidence](../../crates/core/src/store.rs#L2438)
 
 ```agda
 module Operation (database : ℕ) (calculation : Posterior.Calculation) where
@@ -120,6 +117,14 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
     (Store.groundingMasses proposed))
     where learn = Store.World.learning proposed; pub = Learning.World.publication learn
 
+```
+
+For removal, inspect the old matching links before unlinking. After deletion the
+evidence needed to choose the branch would be gone. Addition can use the supplied
+weight after checking its range and both endpoints. When a calculation is required,
+its failure rejects the proposal, keeping links and values consistent.
+
+```agda
   plan : Request → Store.World → T.Decision
   plan (remove chunk belief) before
     with filterᵇ (λ link → matches chunk belief link ∧ (0.0 <ᵇ Store.Ground.weight link)) (Store.World.grounds before)

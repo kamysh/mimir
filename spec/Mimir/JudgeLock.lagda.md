@@ -3,18 +3,15 @@
 Close a partially acquired lock on every failure path. An unsuccessful setup must
 not leave the next launch waiting for its predecessor.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** A watcher fails after acquiring its lock. Release ownership when
+A watcher fails after acquiring its lock. Release ownership when
 the operation ends.
 
-**Tradeoffs.** Holding the lock indefinitely prevents a replacement from
+Holding the lock indefinitely prevents a replacement from
 restoring service.
 
-## Formal specification
+A successful open proves the existence of a handle. It cannot establish that another
+watcher has relinquished its lock. `inspectFile` and `checkOwner` protect the object
+being locked. `requestLock` asks the separate question of exclusive use.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -94,6 +91,14 @@ module With (Path Handle NativeError : Set) where
   closeResult handle result final events (replied _ _ tt (returned _)) = refl , refl
 
   -- Unlock failure is ignored, but the descriptor still closes exactly once.
+```
+
+Suppose inspection succeeds and the lock operation fails. Treating an open handle as
+ownership would allow both contenders to run. `lockSuccessRequiresReceipt` recovers
+the positive evidence required for success. The release trace accounts for disposing
+of the resource when the caller is done.
+
+```agda
   releaseTrace : ∀ held events result → Runs (release held) events result →
     Data.Product.Σ (IO Data.Unit.⊤) (λ reply →
       events ≡ ((unlock (Locked.handle held) , reply) ∷

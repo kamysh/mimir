@@ -3,17 +3,16 @@
 Every selection needs an outcome, including those skipped after a failure.
 Counting only returned calls would let a short batch look complete.
 
-Confirm each selected observation against the database. Match identity, project
-and source revision. Require the source to be marked reviewed and the decision
-revision to have advanced. Record a changed source separately. When readback
-fails, restore the read before deciding whether to write again.
-
-**Example.** One of two selected observations has no readable result. The batch
+One of two selected observations has no readable result. The batch
 cannot establish complete success.
 
-**Tradeoffs.** Reporting just the successful row conceals outstanding work.
+Reporting just the successful row conceals outstanding work.
 
-## Formal specification
+A report can be incomplete even if every worker that returned a result succeeded.
+The missing worker might be held. `Batch` preserves the selection and `hasDeferred`
+exposes that possibility. `completeRequiresEvidenceForEverySelection` covers
+omissions while `heldCannotComplete` covers explicit deferral. The converse
+`confirmedNonemptyCompletes` includes nonemptiness to keep idle scans distinct.
 
 ```agda
 {-# OPTIONS --safe #-}

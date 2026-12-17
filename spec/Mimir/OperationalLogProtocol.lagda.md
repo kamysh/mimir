@@ -1,20 +1,9 @@
 # Which log entries survive a storage limit?
 
-Keep each log entry complete when appending. Interleaved fragments from
-independent workers would obscure which operation failed.
-
-Identify the failing operation and retain enough information for diagnosis under
-the configured retention policy. Distinguish a missing limit from a zero limit.
-Keep local operational information separate from durable task data. Respect the
-rejection rule for invalid replies.
-
-**Example.** Two workers append separate outcomes. A retained entry must not mix
-the start of one with the end of the other.
-
-**Tradeoffs.** Writing fragments lowers buffer use but makes concurrent reports
-ambiguous.
-
-## Formal specification
+Suppose two workers report failures at the same instant. A reader must be able to
+tell which message belongs to which operation. Writing fragments without
+coordinating the workers saves buffering but can splice two messages together. The
+protocol requires the writer to hold the lock across the read and append.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -46,6 +35,16 @@ module For (directory : Text) where
     written : Contents → Outcome
     failed : Text → Contents → Outcome
 
+```
+
+Compare the two failure paths. A writer refused the lock owns nothing. If the
+append fails after acquisition, the trace must show restoration of the original
+contents before release. On success the new contents are exactly the old bytes
+followed by the entire entry. That guarantee rules out clipping the message to fit
+a quota. The model has no rotation or size limit and assumes the storage layer can
+supply the restoration receipt.
+
+```agda
   data Attempt (entry : List Byte) : List Event → Outcome → Set where
     acquisitionFailed : ∀ before error →
       Attempt entry (lockFailed directory error ∷ []) (failed error before)

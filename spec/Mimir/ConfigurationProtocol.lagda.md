@@ -4,17 +4,15 @@ Keep inspection separate from replacement. Checking an old configuration must no
 upgrade it as a side effect. A separate upgrade requires an explicit action but
 permits review first.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
-
-**Example.** An existing settings file is opened for editing without replacement
+An existing settings file is opened for editing without replacement
 values.
 
-**Tradeoffs.** Recreating a template first would erase the values being edited.
+Recreating a template first would erase the values being edited.
 
-## Formal specification
+Checking a configuration and editing one share a path but permit different effects.
+An absent file during a check must remain distinguishable from the decision to
+create one for editing. `Effect` exposes existence, parsing, writing, announcing and
+invoking an editor as separate operations.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -104,6 +102,14 @@ module Run (sizeMaximum : ℕ) where
 
   -- A writer must supply both its native event and the certified atomic
   -- publication. There is no executable partial-write state to resume.
+```
+
+A successful system call is only half of the claim “the settings were installed”.
+`WriteRun` additionally requires publication evidence about the target. Compare
+`writeFailureRestoresTarget` with `writeSuccessPublishesComplete`. Both conclusions
+rely on that evidence. Neither derives the filesystem guarantee from an error code.
+
+```agda
   data WriteRun (writeSettings : IO.Settings) (path : Path.Path) (content : Content) :
     Maybe Content → List P.Event → Maybe Content → IO.Result → Set where
     published : ∀ before reply after →
@@ -144,6 +150,14 @@ module Run (sizeMaximum : ℕ) where
     failureRestoresOriginal before events after failure (published _ _ _ receipt) =
       Publication.unchanged before (IO.failed failure) after receipt (λ ())
 
+```
+
+Consider an editor that fails to launch immediately after a file is created.
+Reporting that creation failed could lead a caller to repeat an exclusive write.
+Follow `afterWrite` through the preparation states to see which effect has already
+occurred when control reaches the editor.
+
+```agda
   module Creation (parser : Unsigned.Parser) where
     module Overrides = Input.Read parser sizeMaximum
 

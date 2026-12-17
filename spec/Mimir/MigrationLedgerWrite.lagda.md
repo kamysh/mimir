@@ -3,19 +3,16 @@
 Tie recording an applied change to the transaction that performed it. Recording
 first could make recovery skip a change that never committed.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** The schema changes but writing the receipt fails. Treat the
+The schema changes but writing the receipt fails. Treat the
 operation as incomplete.
 
-**Tradeoffs.** Separate transactions make each step smaller but permit the next
+Separate transactions make each step smaller but permit the next
 startup to repeat work.
 
-## Formal specification
+Inserting the schema association first would briefly create a reference to metadata
+that might never be installed. The `Context` and `Command` choices also matter when
+the caller already owns a transaction. Follow `enter`, `finish` and `abort` before
+considering the two inserts.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -119,6 +116,14 @@ module Write (Problem Migration Schema : Set) where
     (inj₁ problem) → Restricted.returned _
     (inj₂ tt) → canonicalNested migration schema
 
+```
+
+A failed final command is already the result of an attempted boundary crossing.
+Sending it again could act on different transaction state. The trace lemmas identify
+the success receipts required for both writes and separate that evidence from merely
+issuing the command.
+
+```agda
   finalCommandDoesNotRetry : ∀ context response events result →
     Runs (publish context) ((awaitCommand (finish context) , response) ∷ events) result →
     events ≡ [] × result ≡ response

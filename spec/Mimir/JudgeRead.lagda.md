@@ -3,16 +3,14 @@
 Apply size and metadata checks to the actual state read. A truncated record is a
 failure, even if its initial bytes resemble a valid status.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
+An existing report contains broken JSON. Report it as unreadable.
 
-**Example.** An existing report contains broken JSON. Report it as unreadable.
+An empty default would turn corruption into apparent inactivity.
 
-**Tradeoffs.** An empty default would turn corruption into apparent inactivity.
-
-## Formal specification
+A pathname check followed by a second open would leave room for a different object
+to supply the data. Here the admission evidence belongs to the read operation.
+Follow `afterOpen` through inspection of the file and its owner before following the
+bytes into the decoder.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -130,6 +128,14 @@ module With (Path Handle NativeError Value DecodeError : Set)
         (inj₁ error) → done (inj₁ error)
         (inj₂ _) → ask (openFile filePath readNoFollowCloseOnExec) (afterOpen limit)
 
+```
+
+There are two independent obligations at the end of a read. The value must describe
+the bytes actually obtained and the handle must be released. The byte lemmas address
+the former. `readCloses` addresses the latter even though the caller only wanted a
+value.
+
+```agda
   decodedBytesSound : ∀ limit observed user valid bytes bounded reply exact accepted →
     decodedBytes limit observed user valid bytes bounded reply exact ≡ inj₂ (just accepted) →
     Read.bytes accepted ≡ bytes × Read.observed accepted ≡ observed × Read.user accepted ≡ user

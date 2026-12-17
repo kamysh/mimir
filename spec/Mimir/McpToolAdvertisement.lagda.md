@@ -3,17 +3,16 @@
 Check each required operation and its declared arguments. A matching name with
 the wrong field type cannot support a well-formed request.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
+A tool has the expected name but omits the required ID property.
 
-**Example.** A tool has the expected name but omits the required ID property.
-
-**Tradeoffs.** Matching just the name reduces handshake work but cannot
+Matching just the name reduces handshake work but cannot
 establish that the caller can use the tool.
 
-## Formal specification
+An advertised name can match while a required property is absent. `First` fixes the
+selected definition in the list so later checks cannot borrow fields from a
+different occurrence. `validateFound` checks the chosen object.
+`selectedHasExactName` lets a caller recover the name match even after selection and
+validation have been combined.
 
 ```agda
 {-# OPTIONS --safe #-}

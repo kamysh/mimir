@@ -4,18 +4,17 @@ A prompt uses the declared session project. The stop check tries its explicit
 project, then the repository and working directory. A repeated stop exits so that
 a warning cannot trap the caller.
 
-A session can name its project once and reuse that selection for later
-suggestions. Prompt and tool activity can supply relevant context. Before
-stopping, surface working notes that still need consolidation. A repeated stop
-must allow exit. Missing optional context must not trap the session.
-
-**Example.** A stop check with an explicit project considers it before falling
+A stop check with an explicit project considers it before falling
 back to the repository.
 
-**Tradeoffs.** Always deriving the project from the directory is simple but
+Always deriving the project from the directory is simple but
 loses an explicit choice.
 
-## Formal specification
+A stop event may originate outside the project currently shown in a terminal.
+Choosing the current directory for every hook would silently change scope as the
+session moves. `sessionScope` and `stopScope` describe where each decision obtains
+its project. `deliver` and `inject` then distinguish producing a message from
+changing what reaches the agent.
 
 ```agda
 {-# OPTIONS --safe #-}

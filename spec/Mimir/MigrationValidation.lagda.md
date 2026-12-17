@@ -3,19 +3,16 @@
 Retain the first failure in the specified validation order. Reporting only the
 last discrepancy can lead the operator to repair an effect before its cause.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** Two declarations claim the same migration identity. Stop before
+Two declarations claim the same migration identity. Stop before
 choosing a winner.
 
-**Tradeoffs.** Accepting the last declaration is predictable only for one file
+Accepting the last declaration is predictable only for one file
 order and conceals conflicting histories.
 
-## Formal specification
+For two duplicate names, reporting “invalid history” leaves the operator searching
+the entire list. `FirstDuplicate` identifies a conflict with a preceding prefix.
+`FirstMismatch` plays the corresponding role for checksums. The order matters for a
+reproducible diagnosis even if all mismatches would ultimately prevent startup.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -133,6 +130,13 @@ module Validate (Name Checksum : Set)
   ... | inj₁ failure = inj₁ (mismatchedName failure)
   ... | inj₂ valid = inj₂ tt
 
+```
+
+It would be safe but useless to reject every installation. The soundness direction
+explains the guarantee gained by admission. The completeness direction protects a
+compatible history against unnecessary refusal.
+
+```agda
   checksumsSound : ∀ stored entries → checkChecksums stored entries ≡ inj₂ tt →
     All (Compatible stored) entries
   checksumsSound stored entries with inspectChecksums stored entries

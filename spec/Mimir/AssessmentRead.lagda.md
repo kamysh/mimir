@@ -18,21 +18,18 @@ The [read protocol](LearningQueryProtocol.lagda.md) connects the current score
 and history to MCP. [The Rust queries](../../crates/core/src/store/learning.rs)
 read revision-owned rows and return the evidence references with history.
 
-## Design choice
-
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** Two first reviews share a timestamp. Use the experience ID to
+Two first reviews share a timestamp. Use the experience ID to
 settle their order.
 
-**Tradeoffs.** Without the final comparison an offset page can repeat one review
+Without the final comparison an offset page can repeat one review
 and omit the other.
 
-## Formal specification
-
 For two assessments with equal creation time and review revision, order by experience ID. Otherwise page two could show the last assessment on page one again.
+
+Looking at history and calculating current scores require different selections from
+the same world. A historical entry can explain a decision even after losing its
+authority to affect the score. `Entry` therefore includes the revision and activity
+information the reader needs.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -188,6 +185,13 @@ history q w offset limit with validSelection limit ∧ does (offset ≤? Bounds.
 payload : Entry → Schema.Assessment
 payload e = Writes.Row.payload (Entry.contribution e)
 
+```
+
+Hiding an inactive row from the display would not prevent an accumulator from using
+it. This law targets contribution eligibility directly. `readPreservesState`
+separately checks that asking for a score cannot reactivate the row.
+
+```agda
 inactiveCannotContribute : ∀ e es → Entry.active e ≡ false → activeRows (e ∷ es) ≡ activeRows es
 inactiveCannotContribute e es proof rewrite proof = refl
 

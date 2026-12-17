@@ -4,18 +4,17 @@ Tie negotiation to one live client. A replacement after disconnection must
 establish its own capabilities. Reusing the old result would assume the service
 has not changed.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A reconnect creates a new service connection. Establish its
+A reconnect creates a new service connection. Establish its
 capabilities independently.
 
-**Tradeoffs.** Reusing a receipt from the prior connection saves a round trip
+Reusing a receipt from the prior connection saves a round trip
 but can authorize an incompatible peer.
 
-## Formal specification
+A startup trace is only meaningful if its abstract requests reach the right methods.
+Compare `initializeArgs` with `capabilityArgs`. Both are values on the wire, but
+interchanging them changes the question asked of the server. `Receipt` distinguishes
+initialization, notification, tool discovery and learning support, and `Runs` checks
+their use in a conversation.
 
 ```agda
 {-# OPTIONS --safe #-}

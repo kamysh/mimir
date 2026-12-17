@@ -3,11 +3,14 @@
 Validate the shape of the judgment before checking live targets. A missing
 rationale needs a different correction from a belief that no longer exists.
 
-**Example.** An assessment refers to a candidate and an existing belief at once. Reject the ambiguous target before applying either interpretation.
+An assessment refers to a candidate and an existing belief at once. Reject the ambiguous target before applying either interpretation.
 
-**Tradeoffs.** Guessing which target was intended accepts more inputs but can change the wrong belief. Explicit target selection makes the correction actionable.
+Guessing which target was intended accepts more inputs but can change the wrong belief. Explicit target selection makes the correction actionable.
 
-## Formal specification
+A link can have a well-formed weight and still refer to a candidate that was never
+declared. The schema checks the collection as well as its parts. This lets the
+reviewer correct an unknown key before a writer attempts to reserve identities or
+acquire database locks.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -197,6 +200,15 @@ typedNeverLegacy r a (valid , target , absent) present = Targets.presentAbsentCo
 
 
 
+```
+
+Candidate keys form a local vocabulary. Uniqueness gives each reference a single
+interpretation and the feedback and link checks use the same declarations. The
+legacy path instead checks contributions that already carry identifiers. Allowing
+the two representations to bypass their respective checks would make a duplicate
+depend on how the request happened to be spelled.
+
+```agda
 CandidatesValid : Review → Set
 CandidatesValid r = All Valid (Review.candidates r) ×
   (TextKeys.Unique (map candidateKey (Review.candidates r)) ×

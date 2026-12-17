@@ -3,18 +3,17 @@
 Carry the offending field and its position across the interface. Two malformed
 entries can have the same error text but require edits in different places.
 
-State which input failed, where it failed and what the caller can change. Keep the
-error category and location through translation. A correctable request error
-permits a revised request. A storage failure requires recovery before relying on
-the outcome.
-
-**Example.** If the second item has a bad weight, the reported position directs
+If the second item has a bad weight, the reported position directs
 the caller to that item.
 
-**Tradeoffs.** Sending just the message reduces payload size but loses the
+Sending just the message reduces payload size but loses the
 location of repeated fields.
 
-## Formal specification
+A path through an object can have a field named “0” as well as the array position
+zero. A flat string would make those corrections indistinguishable. `encodeSegment`
+and `readSegment` preserve the kind of each step. `codeRoundTrip` covers the fault
+category, and `feedbackRoundTrip` checks that wrapping the fault for a caller
+preserves its meaning too.
 
 ```agda
 {-# OPTIONS --safe #-}

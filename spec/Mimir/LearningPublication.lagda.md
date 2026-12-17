@@ -3,18 +3,16 @@
 Make the changed source and the state that marks it pending visible together. A
 split update could hide an observation from the reviewer.
 
-Give an observation one stable identity. A correction names the record and the
-revision the author read. Validate the source, action, outcome and references
-before committing. Keep earlier revisions available for explanation while using
-the current observation for future decisions.
-
-**Example.** A corrected outcome invalidates the earlier review’s active
+A corrected outcome invalidates the earlier review’s active
 contribution.
 
-**Tradeoffs.** Leaving the old score active until another review is convenient
+Leaving the old score active until another review is convenient
 but misstates the evidence.
 
-## Formal specification
+The current review and the active contribution must describe the same decision.
+Updating them in separate publications would admit a state with a new assessment and
+the previous vote. `Consistent` relates the two views. `publicationConsistent`
+checks the replacement at the point of publication.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -113,6 +111,14 @@ module Over (Payload Contribution : Set) (equal : DecidableEquality Payload)
   correction : UUID → World → World
   correction identity before = install identity (R.correct (cells before identity)) before
 
+```
+
+A source correction changes eligibility before any new judgment exists. Leaving the
+previous contribution active would misrepresent the new source. Compare retraction
+with `exactRetryPreserves`, where the source has not changed and nothing is
+withdrawn.
+
+```agda
   correctionRetracts : ∀ identity before → contributions (correction identity before) identity ≡ nothing
   correctionRetracts identity before = trans
     (installedContribution identity (R.correct (cells before identity))

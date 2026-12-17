@@ -4,18 +4,17 @@ Route each alert to the obligation that caused it. Answering one question cancel
 its reminders while review confirmation and other questions retain separate
 identities.
 
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** An operator answers one question while another remains open. Only
+An operator answers one question while another remains open. Only
 the first reminder ends.
 
-**Tradeoffs.** One switch for all reminders would be easier to maintain but
+One switch for all reminders would be easier to maintain but
 would hide the second question.
 
-## Formal specification
+A shell exit code loses the difference between a missing review and a question the
+operator can answer. `Exit` describes what the caller can observe at process level.
+`Remedy` and the later continuation retain the information required to resume work.
+Read the conversion in that direction because the integer alone cannot recover the
+missing context.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -193,6 +192,14 @@ newActionIsDueNow format (question identifier problem) receipt inactive
 newActionIsDueNow format (prerequisite remedy) receipt inactive
   rewrite Reconciled.applied receipt = Mail.firstFailureAlertIsDueNow _ _ _ _ _ _ _ _ inactive
 
+```
+
+A corrected input can make immediate progress. A provider reset is a future
+condition. Combining both into “retry now” could run a tight loop during an outage.
+The alternatives in `Continuation` distinguish the wake conditions before
+`reportExit` reduces a batch to a process result.
+
+```agda
 data Continuation : Set where
   scan whenWorkArrives whenLockReleased whenDatabaseReturns whenProviderAvailable : Continuation
   scheduled : List Recovery.Entry → Continuation

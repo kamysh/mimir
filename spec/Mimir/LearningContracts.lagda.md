@@ -4,11 +4,15 @@ Separate what a caller must provide from what the storage operation guarantees.
 An assigned identity must come from a successful recording, never from the
 caller’s assumption.
 
-**Example.** Correcting the source leaves its identity intact while making the previous acknowledgement stale.
+Correcting the source leaves its identity intact while making the previous acknowledgement stale.
 
-**Tradeoffs.** Resetting all version counters simplifies replacement but allows an old request to match a new source. Monotone versions retain that distinction.
+Resetting all version counters simplifies replacement but allows an old request to match a new source. Monotone versions retain that distinction.
 
-## Formal specification
+Imagine changing yesterday’s judgment from support to disagreement. Adding a
+negative vote would leave yesterday’s positive vote in force. The ownership
+functions give the review a place to replace its own contribution without disturbing
+a neighboring experience. The retraction and foreign-write laws protect different
+sides of that boundary.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -168,6 +172,21 @@ module Revision (Payload : Set) (same : DecidableEquality Payload) where
   ... | yes _ = contribution s
   ... | no _ = nothing
 
+```
+
+Suppose the source is current and reviewed and the review counter is 6. A request
+carrying 5 may be the original request whose reply was lost. A request carrying 6
+may be an intentional repeat. Both may be recognized when their payload agrees. An
+older counter cannot establish the same continuity. `submit` checks project and
+source first, so matching text cannot revive a stale source.
+
+| Conditions after owner and source match | Decision |
+| --- | --- |
+| Same acknowledged payload with current or immediately preceding expectation | Return existing cell |
+| Different payload with current expectation and valid targets | Commit a successor |
+| No replay and stale expectation or invalid targets | Refuse |
+
+```agda
   replay : Cell → ℕ → Payload → Bool
   replay s expected payload with contribution s
   ... | nothing = false
@@ -285,6 +304,14 @@ module ManualFrame (Manual Evidence : Set) where
   manual-preserved : ∀ id value s → State.manual (change id value s) ≡ State.manual s
   manual-preserved id value s = refl
 
+```
+
+Even a well formed statement of success can be an assertion by the reporting agent.
+`counts` asks about its origin as well as its outcome. The two final laws protect
+against treating unknown as failure and treating an assertion as observed
+effectiveness.
+
+```agda
 module Outcomes where
   open import Data.Product using (_×_; _,_)
   data Outcome : Set where success failure unknown : Outcome

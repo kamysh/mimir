@@ -4,15 +4,10 @@ A tool needed by Mimir can be hidden from the evaluator. For example, review
 publication is required for the host even though the judge returns only its
 assessment.
 
-Establish a compatible session before allowing work. Check advertised
-capabilities, versions and required fields. Limit evidence to the selected subject
-and permitted scope. Keep preparation separate from publication authority. Close
-owned resources after a refusal, cancellation or failed handshake.
-
-**Example.** A server can read experiences but lacks the required review fields.
+A server can read experiences but lacks the required review fields.
 Report incompatibility before selecting work.
 
-**Tradeoffs.** Checking names alone is fast but accepts incomplete contracts.
+Checking names alone is fast but accepts incomplete contracts.
 
 ## Who may submit
 
@@ -22,7 +17,11 @@ list. A model seeing a save tool might wait for the host to invoke it. Giving
 the application sole responsibility costs a conversion step and leaves one
 unambiguous party responsible for saving and checking the result.
 
-## Formal specification
+A tool can retain its public name while changing a required property. A name-only
+startup check would fail much later when the first real review uses the old schema.
+`Demand` describes the consumer’s expectations. `Covered` separates tools the host
+needs from those visible to the evaluator and accounts for optional definitions even
+when absent.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -82,6 +81,14 @@ check (optionalModel requirement ∷ rest) tools with A.find (A.Requirement.name
 Published : List V.Value → V.Value → Set
 Published tools raw = Σ A.Requirement λ requirement → Σ (A.Selected requirement tools) λ selection → raw ≡ A.Selected.raw selection
 
+```
+
+Optional availability does not grant an advertised tool permission to have an
+arbitrary shape. This result lets a caller recover a check for each published
+definition. The subsequent property and requirement builders spell out what is
+actually demanded of review and assessment records.
+
+```agda
 everyPublishedDefinitionChecked : ∀ {tools demands after} → Covered tools demands after → All (Published tools) after
 everyPublishedDefinitionChecked empty = []
 everyPublishedDefinitionChecked (host selected rest) = everyPublishedDefinitionChecked rest

@@ -3,18 +3,16 @@
 Include all affected contributions when a review changes. Removing one judgment
 can alter a score even if the text of the lesson stays the same.
 
-Use the current evidence for affected beliefs, including still-active inputs
-outside the set being updated. Keep a hypothetical intervention separate from a
-change to stored beliefs. Recalculation must preserve independent support and
-avoid counting the same contribution twice.
-
-**Example.** A replacement review withdraws one positive observation. The other
+A replacement review withdraws one positive observation. The other
 contributions still count.
 
-**Tradeoffs.** Resetting the entire score is simpler but discards unrelated
+Resetting the entire score is simpler but discards unrelated
 evidence.
 
-## Formal specification
+Suppose a review changes support for A and A influences B. Updating only A leaves B
+stale. Recomputing the entire project is simpler but can involve unrelated work.
+`closureScoped` and `selected` describe the affected region. `activeReviews`
+restricts which contributions are still eligible.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -205,6 +203,14 @@ finishPreservesValidity nodes r after limit valid refl | true =
     (Posterior.validStateSound (Posterior.Result.writes r)
       (Posterior.andRight (not (Posterior.Result.numericFailure r)) (validWrites (Posterior.Result.writes r)) admitted)) valid
 
+```
+
+A partially recalculated graph can have exactly the same identifiers as a complete
+one. This exclusion is therefore separate from `runPreservesIdentities`. The first
+concerns completion of the calculation. The second protects the identities of the
+beliefs that calculation updates. The global route has its own preservation result.
+
+```agda
 failedCalculationCannotSucceed : ∀ nodes r → Posterior.Result.numericFailure r ≡ true →
   finish nodes r ≡ invalidNumericWrite
 failedCalculationCannotSucceed nodes r failed rewrite failed = refl

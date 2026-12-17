@@ -3,18 +3,16 @@
 Distinguish a declaration conflict from an outage. Waiting for connectivity
 cannot repair a key that already denotes a different lesson.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A previously used key now names a different claim. Request
+A previously used key now names a different claim. Request
 clarification of the declaration.
 
-**Tradeoffs.** Silent reuse avoids a retry but would attach evidence to the
+Silent reuse avoids a retry but would attach evidence to the
 wrong claim.
 
-## Formal specification
+Seeing an identity conflict is a reason to request correction. It does not by itself
+justify a durable hold. `Conflicts` records the history and `Seen` witnesses that at
+least one conflict occurred. A counter without the evidence would leave a later
+decision unable to explain the proposed hold.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -58,6 +56,14 @@ nextConflict history detail = correct
 data End : Set where
   backendFailure modelDone toolFailure traceFailure userStopped resolved : End
 
+```
+
+Compare a model that ends its turn with a tool that failed mid-operation. Only the
+model ending and backend failure qualify here. Even then `Request` also requires a
+conflict and `Persistable` demands a current observation. A correction that won the
+race therefore invalidates the old deferral.
+
+```agda
 canDefer : End → Bool
 canDefer backendFailure = true
 canDefer modelDone = true

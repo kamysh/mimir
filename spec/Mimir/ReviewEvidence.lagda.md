@@ -7,13 +7,13 @@ positions and item identifiers answer different questions. Keep empty entries
 in place so later references do not move. Share the same index with the
 initial assessment and any correction.
 
-**Example.** The first entry is the agent’s account of a deployment. The
+The first entry is the agent’s account of a deployment. The
 second is a user’s report that the deployment was unwanted. An agent may
 cite the first entry for what it attempted. The second can support a separate
 judgment about benefit. A success message alone cannot establish benefit.
 The provenance label is supplied by the caller. It never certifies accuracy.
 
-**Alternatives.** One source label for an entire observation is compact and
+One source label for an entire observation is compact and
 is all that older records supply. When individual sources exist, copying
 that label over them can turn an agent’s account into apparent independent
 support. Use only the corresponding individual label in that case. If an
@@ -21,6 +21,11 @@ entry is missing its source, show unknown provenance. Never borrow from
 the next entry. Validate correspondence before accepting a review through
 [the observation contract](ExperienceSchema.lagda.md). An index supplies
 no score, relevance decision or evidence weight.
+
+Consider two identical sentences, one copied from a tool result and one written by
+an agent. Matching by text would attach the same credibility to both. `enumerate`
+keeps a position even for repeated evidence. With individual sources it advances one
+source for each sentence. A shared label stays in force for the whole list.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -100,6 +105,14 @@ preservesEveryPosition (suc _) _ _ [] = refl
 preservesEveryPosition (suc n) start origin (_ ∷ rest) =
   preservesEveryPosition n (suc start) (next origin) rest
 
+```
+
+Running out of individual labels is observable. The remaining positions carry no
+label, so an agent cannot gain independent corroboration by exhausting the list.
+Only a user or tool origin passes `outsideAgent`. That classification describes the
+supplied provenance and makes no judgment about factual accuracy.
+
+```agda
 noFallback : ∀ offset → label (advanceSource offset (individual [])) ≡ nothing
 noFallback zero = refl
 noFallback (suc n) = noFallback n

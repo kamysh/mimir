@@ -4,18 +4,17 @@ Apply the same connection rules to each service entry point. A background job
 cannot silently substitute a different database after an interactive lookup
 failed.
 
-Resolve the destination, permitted credential source and transport policy before
-opening a session. Distinguish an absent credential from a failed connection or
-failed identity check. Respect the requested security mode through negotiation,
-startup and cleanup. Do not include credentials in a diagnostic.
-
-**Example.** The watcher and a command started with the same connection settings
+The watcher and a command started with the same connection settings
 must select the same database.
 
-**Tradeoffs.** Independent service defaults are flexible but can split writes
+Independent service defaults are flexible but can split writes
 between databases.
 
-## Formal specification
+Successful configuration decoding does not imply a usable service. The selected
+embedding mode and the started service must also fit one another. `Compatible`
+expresses the extra condition. Inside `Bound`, the configuration and startup
+failures preserve where preparation stopped. A ready receipt is the point from which
+callers can proceed.
 
 ```agda
 {-# OPTIONS --safe #-}

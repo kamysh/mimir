@@ -3,17 +3,15 @@
 Check whether a value contains meaningful text. A string of spaces occupies
 storage but supplies no rationale for a review.
 
-Interpret blank text, separators and control characters consistently. Preserve the
-original content for evidence. Use only the normalization permitted for the field
-being checked. A field that requires an explanation must contain more than
-spacing.
-
-**Example.** A rationale of three spaces has length three and still gives no
+A rationale of three spaces has length three and still gives no
 reason.
 
-**Tradeoffs.** Checking byte length is cheap but accepts whitespace alone.
+Checking byte length is cheap but accepts whitespace alone.
 
-## Formal specification
+An empty string, a string of spaces and a nonempty answer occupy different places in
+validation. `Nonempty` requires a character while `nonblank` looks for content
+outside the whitespace set. A storage bound asks a third question. `byteLength`
+accounts for the width of the characters, so counting characters cannot replace it.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -88,6 +86,13 @@ nonempty? : ∀ text → Dec (Nonempty text)
 nonempty? [] = no (λ ())
 nonempty? (c ∷ cs) = yes (cons c cs)
 
+```
+
+An initial run of spacing is discarded as a unit. `trimStartIdempotent` states that
+repeating that operation cannot reveal another removable prefix. It makes no
+statement about altering spaces inside a quotation.
+
+```agda
 trimStart : Text → Text
 trimStart [] = []
 trimStart (c ∷ cs) with isWhitespace c

@@ -3,18 +3,16 @@
 Establish prerequisites before work starts. An unusable configuration must yield
 a corrective action even when there is no pending observation.
 
-Identify the failing operation and retain enough information for diagnosis under
-the configured retention policy. Distinguish a missing limit from a zero limit.
-Keep local operational information separate from durable task data. Respect the
-rejection rule for invalid replies.
-
-**Example.** A configuration error still needs to reach the operator when the
+A configuration error still needs to reach the operator when the
 log directory cannot be opened.
 
-**Tradeoffs.** Using only the log simplifies reporting but loses the remedy when
+Using only the log simplifies reporting but loses the remedy when
 logging itself fails.
 
-## Formal specification
+Refusing to review whenever a log append fails makes the diagnostic channel a single
+point of failure. Silently ignoring the append loses the explanation. `LogAttempt`
+records the failure while `failedLogStillReviews` keeps useful work possible. The
+same discretion would be unsafe for incompatible settings.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -89,6 +87,14 @@ reviewRequiresCompatible : ∀ before event configurationValue → Step before e
   C.Settings.version (C.Admitted.value (Schema.Config.operations configurationValue)) ≡ C.formatVersion
 reviewRequiresCompatible before event configurationValue step = C.acceptedVersion (Schema.Config.operations configurationValue)
 
+```
+
+Retrying a blocked startup must revisit the condition that blocked it. A completed
+batch has already crossed that boundary and can continue. Compare the premises of
+this result with `completedBatchContinues` before treating both events as the same
+wake.
+
+```agda
 retryRevalidates : ∀ error after → Step (blocked error) retry after → after ≡ reading
 retryRevalidates error .reading (retryBlocked .error) = refl
 

@@ -3,18 +3,11 @@
 Treat an identifier as an opaque value. Matching just a visible prefix can
 conflate unrelated observations.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** Two first reviews share the same timestamp. Their canonical IDs
+Two first reviews share the same timestamp. Their canonical IDs
 give a repeatable order.
 
-**Tradeoffs.** Keeping the storage scan order avoids comparison but makes
+Keeping the storage scan order avoids comparison but makes
 pagination unstable.
-
-## Formal specification
 
 ## How are simultaneous records ordered?
 
@@ -24,6 +17,11 @@ PostgreSQL byte order. For example, two first reviews in one clock tick
 keep the same positions across adjacent pages. Physical row order costs
 less to specify but can repeat a row or miss it when query plans change.
 Pagination describes one fixed set. Restart the scan if that set changes.
+
+Stable pagination needs a tie breaker when the primary fields agree. `earlierID`
+supplies a string comparison on the represented identifiers and `member` tests
+equality in a list. These operations rely on the chosen representation. The order
+does not tell the reader which object was created earlier.
 
 ```agda
 {-# OPTIONS --safe #-}

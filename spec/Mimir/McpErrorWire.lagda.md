@@ -3,18 +3,17 @@
 Preserve the application failure carried by a remote error. A recognized
 validation refusal should reach the caller with its correction intact.
 
-State which input failed, where it failed and what the caller can change. Keep the
-error category and location through translation. A correctable request error
-permits a revised request. A storage failure requires recovery before relying on
-the outcome.
-
-**Example.** A remote refusal naming an invalid argument must retain that reason
+A remote refusal naming an invalid argument must retain that reason
 through decoding.
 
-**Tradeoffs.** One generic remote error is easy to handle but hides a correction
+One generic remote error is easy to handle but hides a correction
 the agent can make.
 
-## Formal specification
+A code that cannot survive the wire representation cannot reliably select a recovery
+branch. `BoundedCodes` exposes the range assumption before `roundTrip` uses it.
+Preserving the optional data is especially important when a refusal carries evidence
+that no write occurred. `legacyRemainsUnclassified` prevents old unstructured
+replies from acquiring that meaning on decode.
 
 ```agda
 {-# OPTIONS --safe #-}

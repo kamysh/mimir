@@ -4,18 +4,16 @@ Set the end time before publishing the incident and status. If a later status
 write fails, preserve the distinction between work already reviewed and progress
 that could not be reported.
 
-Record the affected source and what could resolve its obstruction. Keep repeated
-observations of the same episode together. A new question has its own identity.
-Reconcile recorded progress against the affected work before announcing recovery.
-Report local recording failures separately from the review outcome.
-
-**Example.** If publishing status fails after the review ends, the recorded end
+If publishing status fails after the review ends, the recorded end
 time still describes the review.
 
-**Tradeoffs.** Using the time of a successful retry is convenient but inflates
+Using the time of a successful retry is convenient but inflates
 the apparent running time.
 
-## Formal specification
+Saving a status report and delivering a notice can fail independently of the review.
+Replacing the review result with the last delivery result would let an email outage
+make a confirmed review look pending. `OutcomePreserved` isolates the part of the
+result that must survive each surrounding operation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -98,6 +96,14 @@ OutcomePreserved : R.Report → R.Report → Set
 OutcomePreserved before after = R.Report.status after ≡ R.Report.status before ×
   R.Report.blockReason after ≡ R.Report.blockReason before
 
+```
+
+Read the proof from the last status write back towards the incident update. Each
+lemma strips away one possible explanation for a changed result.
+`finalizationPreservesOutcome` combines those arguments. Preservation of the review
+outcome says nothing about whether the mail reached a recipient.
+
+```agda
 lastWritePreserves : ∀ report reply events result →
   Runs (afterLastWrite report reply) events result → OutcomePreserved report result
 lastWritePreserves report (inj₁ error) events result (replied _ _ warning (returned .report)) = refl , refl

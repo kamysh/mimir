@@ -4,18 +4,18 @@ Apply edits in order. Two assignments to the same port leave the last value,
 while a later model choice preserves the port. Rejecting all repeated keys would
 also reject deliberate corrections.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
-
-**Example.** Two edits change the host and port. Validate the resulting pair
+Two edits change the host and port. Validate the resulting pair
 before publishing either change.
 
-**Tradeoffs.** Saving each edit immediately can expose a mixture of old and new
+Saving each edit immediately can expose a mixture of old and new
 settings.
 
-## Formal specification
+Applying settings one at a time makes a repeated key deterministic. A map built
+before validation might silently discard an earlier bad value. Compare
+`finalHostWins` and `finalPortWins` with `backendPreservesModel`. Replacing one
+field and preserving a neighboring field are separate obligations.
+`modelCreatesEmbedding` addresses the case where there was no enclosing embedding
+configuration to update.
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -21,6 +21,12 @@ database operation. Returning vectors leaves publication to the calling
 workflow. JSON decoding, finite component classification and operating
 system outcomes are input observations.
 
+A running client can outlive several installations. The identity that matters for a
+local embedding call is the worker paired with its parent session. Choosing whatever
+executable currently occupies the installation path would make the same query depend
+on the instant at which an unrelated upgrade finished. The initial routing rules
+also exclude work that should never load a model.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.EmbeddingWorker where
@@ -129,6 +135,15 @@ module Upgrade (Image : Set) where
   launch session true = just (parent session)
   launch session false = nothing
 
+```
+
+Start with image A and install B and C without reconnecting. `install` changes the
+installed field but retains the parent. `sameWorker` strips away successive
+installations. A new connection uses C. An unavailable parent fails explicitly
+through `noFallback`. The last theorem compares the same observation function on
+both sides. It cannot establish provider health or a binary’s availability.
+
+```agda
   sameWorker : ∀ session upgrades available →
     launch (install session upgrades) available ≡ launch session available
   sameWorker session [] available = refl

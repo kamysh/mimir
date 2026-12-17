@@ -3,17 +3,15 @@
 Deliver one serialized reply with its delimiter. A complete object without a line
 ending can leave the reader waiting indefinitely.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** Only a prefix of the encoded response reaches the pipe. Send the
+Only a prefix of the encoded response reaches the pipe. Send the
 remaining bytes before completion.
 
-**Tradeoffs.** Repeating the whole response would corrupt the first frame.
+Repeating the whole response would corrupt the first frame.
 
-## Formal specification
+A serializer produces the intended bytes. The writer has to show which bytes crossed
+the boundary. `IOReport` distinguishes those observations from a send failure. The
+following evidence matters when a writer accepts data into a buffer and its final
+flush fails.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -80,6 +78,14 @@ module Send (body : List Byte) where
   start : E.Script Result
   start = E.ask (transmit (wire body)) afterIO
 
+```
+
+Exact content and successful flush are separate requirements. The first law would
+allow correct bytes to remain buffered if used alone. `deliveredWasFlushed` closes
+that gap for a reported delivery. Neither property is a receipt from the remote
+application.
+
+```agda
   deliveredExactly : ∀ (receipt : Sent (wire body)) → Sent.actual receipt ≡ wire body
   deliveredExactly receipt = Write.completedBytesExact (wire body) (Sent.events receipt) (Sent.actual receipt) (Sent.trace receipt)
 

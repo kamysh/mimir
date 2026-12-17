@@ -3,17 +3,16 @@
 Verify ownership and permissions before trusting state. A file with the expected
 name can still belong to someone else.
 
-Preserve the operating system’s path identity. Check path components and file
-metadata at the boundary required by the operation. A convenient display spelling
-cannot substitute for a checked path when deciding which directory to use.
-
-**Example.** A state file at the right location but owned by another account
+A state file at the right location but owned by another account
 fails the ownership check.
 
-**Tradeoffs.** Checking the filename alone is fast but gives no assurance about
+Checking the filename alone is fast but gives no assurance about
 who controls the file.
 
-## Formal specification
+A private file in a public directory and a public file in a private directory need
+different inspections. `Metadata` records kind, owner and mode separately.
+`IsRegular` excludes a symbolic link even if its reported permission bits appear
+restrictive.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -71,6 +70,14 @@ regular? other = Relation.Nullary.no (λ ())
 Private : Metadata → Set
 Private value = Mask.Clear (Metadata.mode value) privateMask
 
+```
+
+Parent policy deliberately has two routes. A directory that passes the write mask
+qualifies. The other route requires owner zero and evidence that the sticky bit is
+set. The leaf checks use `OwnedPrivate` instead. Treating the parent exception as
+permission for a public report would apply the rule to the wrong object.
+
+```agda
 Parent : Metadata → Set
 Parent value = IsDirectory (Metadata.kind value) ×
   (Mask.Clear (Metadata.mode value) writeMask ⊎

@@ -3,16 +3,10 @@
 Distinguish disabled delivery from enabled delivery with incomplete settings. An
 enabled sender with no usable recipient requires attention.
 
-Validate delivery settings and the destination before attempting delivery. A
-notice identifies the problem, who can act and how to proceed. Supervise each
-delivery with its own timeout, cleanup and configured retry allowance. Keep review
-work independent of delivery failure. Protect credentials throughout refresh and
-delivery.
-
-**Example.** Leaving out a recipient while delivery is disabled differs from
+Leaving out a recipient while delivery is disabled differs from
 enabling delivery with no destination.
 
-**Tradeoffs.** Always demanding an address simplifies validation but burdens
+Always demanding an address simplifies validation but burdens
 users who disable mail.
 
 Count UTF-8 bytes in configuration. Allow 1024 for the client ID, 8192
@@ -20,7 +14,11 @@ for each token or secret and 253 for the tenant. A 254-byte tenant fails
 before authentication. Counting letters would understate storage for
 multibyte credentials. Bounded input makes oversize settings a local error.
 
-## Formal specification
+Authentication settings are alternatives with different obligations. An anonymous
+route carrying a password is a configuration error even when the sender would ignore
+the password. Checking only what a selected backend consumes would leave that error
+latent until a later mode change. The opening types distinguish transport,
+authentication and provider choices.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -224,6 +222,15 @@ EnabledValid cfg = (Required Host (Config.host cfg) ×
 atCheck : ∀ {P : Set} → String → Dec P → Checked P
 atCheck name decision = at (key name) (check (fault [] malformedInput "invalid notification configuration field") decision)
 
+```
+
+Work from the selected mode to the required fields and recipients.
+`anonymousExcludesCredentials` and `oauthExcludesPassword` give negative guarantees
+about accepted combinations. `validConfigurationNeverRejected` supplies the other
+half of the contract for settings that already satisfy the stated requirements.
+Reachability of a mail server is outside these checks.
+
+```agda
 checkEnabled : ∀ cfg → Checked (EnabledValid cfg)
 checkEnabled cfg = combine
   (combine (atCheck "host" (required? host? (Config.host cfg)))

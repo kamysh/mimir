@@ -3,17 +3,16 @@
 Absence of a cap allows any size. A configured zero allows only an empty value.
 Conflating these would retain information the operator chose to exclude.
 
-Identify the failing operation and retain enough information for diagnosis under
-the configured retention policy. Distinguish a missing limit from a zero limit.
-Keep local operational information separate from durable task data. Respect the
-rejection rule for invalid replies.
+An omitted limit permits a one-byte entry. A zero limit does not.
 
-**Example.** An omitted limit permits a one-byte entry. A zero limit does not.
-
-**Tradeoffs.** Using zero for unlimited saves a setting but removes the ability
+Using zero for unlimited saves a setting but removes the ability
 to request empty retention.
 
-## Formal specification
+For a diagnostic of length zero a supplied maximum of zero is satisfied. A nonempty
+diagnostic fails that same check. An absent maximum imposes no such bound. `Within`
+encodes this difference and `check` decides the proposition. The caller chooses what
+is being measured. No permission to truncate a review request follows from this
+helper.
 
 ```agda
 {-# OPTIONS --safe #-}

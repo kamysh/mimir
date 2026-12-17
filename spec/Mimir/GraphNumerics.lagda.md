@@ -3,18 +3,16 @@
 Preserve the operation order used to produce a reported probability. Rearranging
 an ideal formula can change a rounded result at a selection threshold.
 
-Use the current evidence for affected beliefs, including still-active inputs
-outside the set being updated. Keep a hypothetical intervention separate from a
-change to stored beliefs. Recalculation must preserve independent support and
-avoid counting the same contribution twice.
-
-**Example.** Two ways to group three rounded factors may produce different last
+Two ways to group three rounded factors may produce different last
 digits in an edge probability.
 
-**Tradeoffs.** Reordering can save operations but makes a stored result harder
+Reordering can save operations but makes a stored result harder
 to reproduce.
 
-## Formal specification
+A contradiction can outlive one of the beliefs it names. `activeContradictions`
+looks up both endpoints and skips an incomplete pair. Assigning a missing endpoint
+probability zero would manufacture an observation about a belief the reader never
+saw.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -120,6 +118,14 @@ expired now grace threshold beliefs edges id with Ranking.lookup id beliefs | la
   does (grace Int.≤? (now Int.- time))
 ... | _ | _ = false
 
+```
+
+A sweep needs both a numerical test and a time reference. The latest defeat sets the
+clock for its target. Using the oldest defeat would let an old event consume the
+grace period for a new one. The memory exemptions below let readers check exactly
+which rows the decay policy leaves alone.
+
+```agda
 expiredTargets : ℤ → ℤ → Float → List Graph.BeliefValues → List Defeat → List UUID → List UUID
 expiredTargets now grace threshold beliefs edges enumeration =
   filterᵇ (expired now grace threshold beliefs edges) (Ranking.unique enumeration)

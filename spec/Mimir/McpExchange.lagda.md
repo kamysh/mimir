@@ -4,18 +4,17 @@ Distinguish completing the operation from delivering its reply. A lost reply to 
 publication needs reconciliation even if the connection closes normally
 afterward.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** A call is accepted and the operation fails. Return the error under
+A call is accepted and the operation fails. Return the error under
 the original ID.
 
-**Tradeoffs.** Dropping failures is simpler but leaves a caller waiting after
+Dropping failures is simpler but leaves a caller waiting after
 the command has ended.
 
-## Formal specification
+A notification and a tool call with a missing identifier both reach the server
+without a usable return address. Treating them identically would permit an
+unacknowledged mutation. `handleTool` and `deliver` expose the two effects to check
+separately. The refusal must prevent tool execution even if there is a protocol
+error to return.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -151,6 +150,14 @@ rejectedTool id name args bad with check id
 ... | refused _ = refl
 ... | allowed valid = ⊥-elim (subst T (trans (sym (Envelope.acceptsSupported valid)) bad) tt)
 
+```
+
+Compare this law with `notificationHasNoEffect`. One caller attempted a request and
+needs a correction. The other deliberately sent a notification. For supported calls
+`successKeepsID` and `failureKeepsID` require the client to be able to correlate
+either outcome.
+
+```agda
 missingToolIDRefused : ∀ placeholder params →
   exchange (Envelope.request (Envelope.identity false placeholder) (toList "tools/call") params true) ≡ refusedID
 missingToolIDRefused placeholder params = refl

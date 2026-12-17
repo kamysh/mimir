@@ -30,13 +30,14 @@ requires a commit for a fresh result. New beliefs also require
 [The Rust store](../../crates/core/src/store/learning.rs) rechecks both
 revisions inside the locked transaction before accepting a changed review.
 
-## Design choice
+After an experience correction, an old draft names the previous source revision even if its review counter is unchanged.
 
-**Example.** After an experience correction, an old draft names the previous source revision even if its review counter is unchanged.
+A review counter alone is easier to compare but cannot detect changed evidence. Check both revisions before planning the update.
 
-**Tradeoffs.** A review counter alone is easier to compare but cannot detect changed evidence. Check both revisions before planning the update.
-
-## Formal specification
+The expected review revision crosses a boundary between signed storage and natural
+numbers. Taking its magnitude too soon would let minus one claim to be revision one.
+The outer `plan` checks the sign and leaves room for a successor below or at the
+signed maximum before conversion.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -106,6 +107,15 @@ module For (calculation : Posterior.Calculation)
   plan : (Candidate → UUID) → Decision
   plan identities = convert (N.plan identities)
 
+```
+
+Existence of the experience is only the first check. A malformed snapshot, a
+snapshot inconsistent with the store and duplicate graph identities each prevent
+selecting a reliable starting point. Rejecting them costs an extra validation pass
+but prevents an arbitrary duplicate from becoming authoritative. At the end
+`proposed` changes the world only for a fresh decision.
+
+```agda
 checkState : (calculation : Posterior.Calculation) → Store.World → Observation.Snapshot → Review → ℕ → (Candidate → ℤ) → ℤ → (Candidate → UUID) → Decision
 checkState calculation before old requested expected clock now identities with Observation.checkSnapshot old
 ... | Validation.rejected failure refutation = rejected (invalid failure)

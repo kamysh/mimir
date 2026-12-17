@@ -6,20 +6,17 @@ section path, trimmed text, and the weight of **that link**. A zero-weight
 source still counts as a citation. The same passage can carry different weights
 for different beliefs.
 
-## Design choice
-
-A passage can be cited without increasing confidence. Keep the evidence weight on
-the relationship so the same passage can play different roles in different claims.
-A change to weighted evidence and its effect on the belief must become visible
-together.
-
-**Example.** After one of two links is removed, the remaining citation still
+After one of two links is removed, the remaining citation still
 identifies its own passage.
 
-**Tradeoffs.** Returning just a document title is concise but cannot distinguish
+Returning just a document title is concise but cannot distinguish
 passages in the same file.
 
-## Formal specification
+If two passages support the same belief, choosing the first row returned by storage
+can hide the stronger source. `LinkedPassage` carries the association and weight
+into the read. `ranked` states the order expected of that evidence before
+`toReference` projects it for a reader. Attaching references is a reporting
+operation and supplies no additional observation.
 
 ```agda
 {-# OPTIONS --safe #-}

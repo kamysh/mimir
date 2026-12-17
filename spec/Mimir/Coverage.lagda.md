@@ -19,6 +19,13 @@ Requiring a row for tests adds maintenance work yet keeps exclusions
 visible. A successful inventory establishes linkage only. Behavioral
 equivalence still needs separate review and execution evidence.
 
+The most dangerous inventory error is an omitted source near the end of a long list.
+Sampling the first few paths would give false confidence. `Inventory` folds two
+questions separately over sources and references. The induction in `omitted`
+consumes any prefix before reaching the missing entry. Its premise depends on an
+accurate `listedOnce` predicate and an input list that actually contains the path.
+Discovery of every file remains outside the lemma.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.Coverage where

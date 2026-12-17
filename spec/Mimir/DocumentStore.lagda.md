@@ -3,18 +3,16 @@
 Keep passage ownership through replacement. Two files may have the same section
 title. Clearing the first file must preserve the second file’s index.
 
-The source path identifies the document being replaced. Keep each passage
-associated with its section and search data. Prepare the replacement before
-switching readers to it. A failed replacement leaves the prior index usable.
-Search returns possible evidence and confers no authority to change a belief.
-
-**Example.** Replacing the Setup section in guide A leaves the identically
+Replacing the Setup section in guide A leaves the identically
 titled section in guide B intact.
 
-**Tradeoffs.** Matching by title simplifies deletion but can remove another
+Matching by title simplifies deletion but can remove another
 document’s data.
 
-## Formal specification
+Replacing one document should remove its old chunks without disturbing another
+document that happened to share a heading. `Chunk` records document identity
+separately from the human-readable section. `Storage` gives an account of the views
+that must agree after the operation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -174,6 +172,15 @@ module Storage (Scalar : Set) (dimension : ℕ) where
 
   data Outcome : Set where prepareFailed transactionAborted commitReceipt : Outcome
 
+```
+
+The old snapshot remains meaningful until the new one is confirmed. Compare
+`failedPreparationPreserves` and `failedTransactionPreserves`. They reach the same
+preservation goal from different points in the operation.
+`confirmedCountIsStoredCount` connects a successful response to the published rows,
+and `publicationKeepsProjectionsTogether` checks agreement across views.
+
+```agda
   record Publication : Set where
     constructor published
     field durable : Store; confirmed : Maybe ℕ

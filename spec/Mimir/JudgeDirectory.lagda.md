@@ -3,18 +3,17 @@
 Check the directory before using its children. A filename that looks private
 cannot establish the ownership of its parent.
 
-Resolve where a review session may read and write. Check the selected
-configuration, directory, ownership and file requirements before trusting local
-records. Keep a missing record distinct from an unreadable or invalid one. Local
-state explains progress and never authorizes publication by itself.
-
-**Example.** A state directory is shared with another user. Refuse to place
+A state directory is shared with another user. Refuse to place
 private transcripts there.
 
-**Tradeoffs.** Using any writable directory simplifies setup but exposes private
+Using any writable directory simplifies setup but exposes private
 material.
 
-## Formal specification
+A private leaf directory beneath a path controlled by someone else gives a
+misleading impression of safety. The directory check therefore has two subjects.
+`CheckedDirectory` describes the selected location, while `CheckedParent` accounts
+for the route to it. Checking the kind first avoids treating a different filesystem
+object as a directory merely because its owner matches.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -174,6 +173,14 @@ module With (Path Handle NativeError : Set) where
   parentSuccess path observed checked receipt | yes _ | yes valid with receipt
   ... | refl = refl , refl
 
+```
+
+One successful check of the nearest ancestor cannot stand for an entire chain. The
+list of receipts records a separate justification at each step. `verifyListSuccess`
+explains the evidence available on success. It assumes the metadata returned by the
+filesystem.
+
+```agda
   data ParentReceipts : List Path → List CheckedParent → List Event → Set where
     empty : ParentReceipts [] [] []
     next : ∀ {path paths checked parents events} → CheckedParent.path checked ≡ path →

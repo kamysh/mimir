@@ -3,17 +3,17 @@
 Freeze the inputs and calculated contribution together. A later change to the
 score cannot replace the judgment from which it was obtained.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** A new assessment cites evidence indices in one source revision.
+A new assessment cites evidence indices in one source revision.
 Save that revision with the assessment.
 
-**Tradeoffs.** Saving the numbers alone leaves their meaning vulnerable to later
+Saving the numbers alone leaves their meaning vulnerable to later
 edits.
 
-## Formal specification
+A stored assessment has two audiences. A later reader needs to know what the
+reviewer asserted and an accumulator needs the contribution computed from that
+assertion. `Term` represents the calculation as an expression, preserving order even
+where ideal arithmetic would permit regrouping. `Values` packages the expressions
+for the separate axes.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -105,6 +105,14 @@ write experience revision a resolved = row experience revision
 writeOwned : ∀ experience revision a resolved → Owned experience revision (write experience revision a resolved)
 writeOwned experience revision a resolved = refl , refl , targetExact (Assessment.target a) resolved , refl
 
+```
+
+Imagine swapping the payloads of two lessons in the same review. A count check would
+pass. `payloadsExact` and `keysExact` establish correspondence to the input, while
+`uniqueKeys` addresses repeated targets. Actual evaluation of these expressions
+belongs to [the evaluator](AssessmentEvaluation.lagda.md).
+
+```agda
 writes : UUID → ℕ → (assessments : List Assessment) → All (λ a → Applied.Existing (Assessment.target a)) assessments → List Row
 writes experience revision = Resolution.mapEvidence (write experience revision)
 

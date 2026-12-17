@@ -3,18 +3,17 @@
 Match the response identifier and distinguish result from error. A valid result
 for another request belongs to that request alone.
 
-Keep message boundaries intact across partial reads and writes. Associate each
-response with its request. A notification supplies no request result. Stop
-accepting work on closure and settle previously admitted work under the shutdown
-policy. Delivery failure alone cannot establish the outcome of a write.
-
-**Example.** The client expects numeric 7 and receives text “7”. Those identify
+The client expects numeric 7 and receives text “7”. Those identify
 different requests.
 
-**Tradeoffs.** Converting both to strings discards type information needed for
+Converting both to strings discards type information needed for
 correlation.
 
-## Formal specification
+A notice that arrives between a call and its answer is useful progress. A response
+with someone else’s identifier is a protocol fault. Skipping both would leave the
+client waiting for a result it may never receive. `receive` distinguishes these
+cases. `wrongIDRefused` and `notificationAdvances` specify their different effects
+on the outstanding request.
 
 ```agda
 {-# OPTIONS --safe #-}

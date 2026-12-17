@@ -4,17 +4,17 @@ Return identifiers and evidence in the fields promised by the operation.
 Displaying a label in place of an identifier prevents a caller from selecting the
 same record later.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** Two passages have identical headings. Return the ID with the text
+Two passages have identical headings. Return the ID with the text
 of each hit.
 
-**Tradeoffs.** Returning text alone makes the next citation ambiguous.
+Returning text alone makes the next citation ambiguous.
 
-## Formal specification
+A reader of stored evidence needs identifiers and numbers that survive transport. A
+single generic printer could erase whether an optional value was absent or
+explicitly represented. `Formatting` identifies the choices delegated to formatting
+operations. `optional` and `presentField` govern the shape of the resulting object.
+Inspect the later row encoders to see which representation each public reply
+promises.
 
 ```agda
 {-# OPTIONS --safe #-}

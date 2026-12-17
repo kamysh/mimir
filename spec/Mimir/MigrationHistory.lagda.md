@@ -3,19 +3,17 @@
 Verify the history inherited from the earlier migration system. A matching
 version number with different recorded content cannot justify skipping a change.
 
-Establish which changes have already been applied before running new ones. Check
-known identities, order and recorded contents under the migration protocol. Treat
-legacy records as evidence requiring validation. Keep the recorded history
-consistent with the schema change. A mismatch must identify the obstruction before
-normal operations begin.
-
-**Example.** The ledger names a change absent from the package. Stop before
+The ledger names a change absent from the package. Stop before
 assuming its effects.
 
-**Tradeoffs.** Trusting every historical number shortens startup but lets an
+Trusting every historical number shortens startup but lets an
 unknown change stand in for a required one.
 
-## Formal specification
+An installed version is meaningful only relative to the embedded history. Looking at
+the largest version alone would accept gaps or an unknown earlier script.
+`receiptIndex` gives the validator a way to relate each receipt to its entry. The
+error alternatives retain the difference between an unknown identity and a known
+identity with inconsistent evidence.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -111,6 +109,14 @@ module History (Version Checksum Name Payload : Set)
   ...   | rejected error invalid = rejected error (λ { (head ∷ tail) → invalid tail })
   ...   | accepted tail = accepted (head ∷ tail)
 
+```
+
+The difficult input has a plausible final entry but lacks a predecessor.
+`inspectPrior` asks about the required earlier entry and `inspectPrefix` carries
+that question across the history. Compare `sound` with `complete` to check both the
+acceptance and rejection boundaries.
+
+```agda
   inspectPrefix : ∀ versions entries present →
     Checked (All (λ version → All (PriorPresent versions version) entries) present)
   inspectPrefix versions entries [] = accepted []

@@ -3,18 +3,17 @@
 Preserve the identifiers of historical items. Regenerating them would simplify
 import but break references in later decisions.
 
-Keep each reported statement tied to its source, author and identity. Check
-citations against the original text. A correction must preserve the provenance of
-a retained item. Reject reuse of its identity for a different statement, including
-when importing older history.
-
-**Example.** An older revision already owns an item. Preserve that association
+An older revision already owns an item. Preserve that association
 when importing its history.
 
-**Tradeoffs.** Inferring ownership from only the current revision loses removed
+Inferring ownership from only the current revision loses removed
 items.
 
-## Formal specification
+A historical item can occur in several revisions. Overwriting ownership on each
+sighting would make the last occurrence silently decide who owns it. `importOne`
+distinguishes an absent association from an existing one.
+`firstHistoricalOwnerRetained` explains the resulting first-owner policy. The order
+of the supplied records therefore matters.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -96,6 +95,14 @@ recordedHistoryUnchanged [] before [] = refl
 recordedHistoryUnchanged (row ∷ rest) before ((owner , found) ∷ recorded)
   rewrite existingRowUnchanged row before owner found = recordedHistoryUnchanged rest before recorded
 
+```
+
+After an interrupted upgrade an administrator may see the same history again.
+Repeating the same backfill has to stabilize even when some owners existed before
+the first pass. Compare this whole-pass property with `unmentionedUnchanged`, which
+protects an item outside the input.
+
+```agda
 backfillIdempotent : ∀ rows before → backfill rows (backfill rows before) ≡ backfill rows before
 backfillIdempotent rows before = recordedHistoryUnchanged rows (backfill rows before)
   (everyHistoricalIdentityRecorded rows before)

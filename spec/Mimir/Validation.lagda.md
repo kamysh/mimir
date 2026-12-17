@@ -3,18 +3,15 @@
 Return a refusal with the information required to locate the offending value. A
 single false flag cannot tell the caller which entry needs correction.
 
-State which input failed, where it failed and what the caller can change. Keep the
-error category and location through translation. A correctable request error
-permits a revised request. A storage failure requires recovery before relying on
-the outcome.
-
-**Example.** A blank rationale should point the author to the rationale field
+A blank rationale should point the author to the rationale field
 even when the rest of the request is valid.
 
-**Tradeoffs.** A yes or no result is compact but makes every field a possible
+A yes or no result is compact but makes every field a possible
 suspect.
 
-## Formal specification
+Imagine an invalid second item in a valid array. A bare field name would not
+identify which copy to edit. `Segment` represents both field names and positions. A
+`Fault` keeps that path alongside a code and explanation.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -116,6 +113,14 @@ at segment (rejected failure refutation) = rejected (prependPath segment failure
 
 -- The same semantic fault reaches the judge and the durable diagnostic. A
 -- backend/transport error is not a validation fault and has its own protocol.
+```
+
+Diagnostic storage and evaluator feedback should describe the same refusal.
+Formatting a second error independently risks losing the path or changing its
+meaning. `modelGetsExactFault` and `diagnosticAgrees` connect the two views of the
+fault. Keeping the reason available here does not itself authorize a database write.
+
+```agda
 record Feedback : Set where
   constructor feedback
   field model diagnostic : Fault

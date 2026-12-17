@@ -3,18 +3,17 @@
 Restrict every branch of a sequence. A permitted read followed by a conditional
 delete still requires delete authority on the branch that performs it.
 
-Separate a decision from requests to the outside world. Each request determines
-which answers are meaningful and what may happen next. Replacing an abstract step
-with a more detailed procedure must preserve its result, ordering and allowed
-effects.
-
-**Example.** A procedure permitted to read a record cannot silently add a write
+A procedure permitted to read a record cannot silently add a write
 to mark it seen.
 
-**Tradeoffs.** Giving every procedure write access simplifies reuse but makes a
+Giving every procedure write access simplifies reuse but makes a
 read-only guarantee impossible.
 
-## Formal specification
+Approving an initial read is insufficient if one possible reply causes a write.
+`Uses` follows the continuation after a request. `bindUses` allows separately
+restricted scripts to be sequenced. `prefixUses` is important for interruptions
+because a forbidden effect remains forbidden even when execution never returns a
+value.
 
 ```agda
 {-# OPTIONS --safe #-}

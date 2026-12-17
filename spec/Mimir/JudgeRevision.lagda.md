@@ -6,10 +6,10 @@ entire response before acting. Give a precise correction once, then report a
 protocol error if correction fails. A stored handoff from an older version must be automatically
 retried from the evidence under [handoff recovery](HandoffRecovery.lagda.md).
 
-**Example.** A request for another evidence page keeps the attempt open. It
+A request for another evidence page keeps the attempt open. It
 supplies no review to persist.
 
-**Tradeoffs.** Ending at every reply simplifies the loop but prevents the judge
+Ending at every reply simplifies the loop but prevents the judge
 from using requested evidence.
 
 ## Refusing a whole turn
@@ -66,7 +66,11 @@ require a person. A request to confirm that Mimir saved a review requires
 readback. Forwarding both to the person would be quicker to implement but
 would reopen the handoff loop under a different recipient name.
 
-## Formal specification
+An evaluator turn crosses two boundaries. First the host decides whether the message
+makes sense for this pinned task. Only then can it invoke a service. This ordering
+matters when the model requests a valid read and also delegates the save. Executing
+a prefix would spend resources on a turn that cannot be accepted. Follow the work
+record to see which parts of the attempt survive correction.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -377,6 +381,14 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       ; lastRejection = just (rejection name (Error.detail problem) (Error.source problem))
       ; submissionRequested = false ; pendingMessages = [] }))
 
+```
+
+A correction consumes a scarce opportunity. Giving each adapter its own allowance
+would make the number of attempts depend on how many layers noticed the fault. The
+work record carries the state through feedback. `exhaustionEndsAttempt` states what
+happens when the evaluator fails again, even if the new explanation differs.
+
+```agda
   correctProtocol : Work → Error → V.Value → Script State
   correctProtocol w problem guidance with Work.correctingReply w
   ... | true = interrupted w (Policy.invalidReply (Error.detail problem)) "invalid_judge_reply" problem
@@ -416,6 +428,15 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   conflict : Work → Text → Text → Script State
   conflict w name detail = correct w name (error detail nothing) candidateFeedback
 
+```
+
+A transport failure and a scoped refusal may look identical in the dialogue. Only
+the latter can give the evaluator a way to change the input. Compare
+`transportFailureStopsFirst` with `graphScopeRefusalContinues`. A second distinction
+arises on submission. `correctedResponseRequiresReadback` keeps a plausible response
+from serving as the final database receipt.
+
+```agda
   afterTool : Work → Text → Scoped.Failure ⊎ V.Value → Script State
   afterTool w name (inj₁ (Scoped.candidateConflict detail)) with does (name ≟Text toList "review_experience")
   ... | true = conflict w name detail
@@ -528,6 +549,15 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     (feedback "invalid_judge_reply" reason
       "Return a review with rationale and changes_json, evidence reads, or a specific user question. Mimir saves the decision.")
 
+```
+
+Treat a request to have Mimir write the review as feedback for its author. Routing
+it through the human-question path would preserve the mistake as operator work.
+`hostHandoffUsesOnlyFeedback` identifies the permitted continuation. The following
+assembly and decoding functions explain which pieces Mimir supplies itself and which
+pieces must actually arrive in the finding.
+
+```agda
   hostHandoff : Work → Text → Text → Script State
   hostHandoff w reason action = invalidTurn w
     (toList "recipient must be user. Return the finding instead of asking Mimir to act.")
@@ -700,6 +730,15 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   next (executing (ask effect continuation)) = external effect (λ reply → executing (continuation reply))
   next (finished result) = stopped result
 
+```
+
+An isolated handler can say what to do next, but a conversation needs evidence that
+the next step starts where the previous one ended. `Transition` distinguishes
+internal movement from a step across the service boundary. `Trace` chains those
+steps. A finite trace describes an admitted execution and does not guarantee that a
+provider eventually answers.
+
+```agda
   data Transition : State → Maybe P.Event → State → Set where
     internalStep : ∀ {before after} → next before ≡ internal after → Transition before nothing after
     externalStep : ∀ {before effect continuation} → next before ≡ external effect continuation →

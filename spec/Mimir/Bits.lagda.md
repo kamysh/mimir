@@ -4,17 +4,16 @@ Preserve the declared width, including leading zeroes. The same number can occup
 one or several bytes. Its value alone cannot decide which representation belongs
 in a record.
 
-Keep exact size, sign and range where a stored value has a fixed representation.
-Distinguish a checked application update from the underlying machine operation. A
-revision that cannot be represented cannot authorize an update under a different
-number.
+A byte with leading zeros still occupies eight bits.
 
-**Example.** A byte with leading zeros still occupies eight bits.
-
-**Tradeoffs.** Dropping zeros shortens the display but loses fixed field
+Dropping zeros shortens the display but loses fixed field
 boundaries.
 
-## Formal specification
+A byte can be manipulated as eight separate choices or as one integer below 256.
+Converting through a plain natural would require the caller to recover both the
+bound and the leading zeroes. `Word` retains width and `Fin` retains the numerical
+bound. `unpackPack` recovers the bit sequence while `packUnpack` recovers the
+bounded number. Both directions matter for a reversible representation.
 
 ```agda
 {-# OPTIONS --safe #-}

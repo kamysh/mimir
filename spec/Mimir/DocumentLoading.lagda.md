@@ -9,22 +9,19 @@ The caller can search the new passages after commit. Similarity helps
 rank search results. Loading does not create evidence links or assign
 evidence weight based on similarity.
 
-[Rust loading entry point](../../crates/core/src/lib.rs#L975) · [Weighted evidence](GroundingPublication.lagda.md)
+[Rust loading entry point](../../crates/core/src/lib.rs#L951) · [Weighted evidence](GroundingPublication.lagda.md)
 
-## Design choice
-
-The source path identifies the document being replaced. Keep each passage
-associated with its section and search data. Prepare the replacement before
-switching readers to it. A failed replacement leaves the prior index usable.
-Search returns possible evidence and confers no authority to change a belief.
-
-**Example.** A replacement guide has two passages. If preparing the second
+A replacement guide has two passages. If preparing the second
 fails, readers still need the previous guide.
 
-**Tradeoffs.** Publishing passages as they arrive lowers peak storage but
+Publishing passages as they arrive lowers peak storage but
 exposes an incomplete guide.
 
-## Formal specification
+A replacement can fail at path discovery, file reading or vector preparation.
+Clearing the old index before those stages finish would turn any transient error
+into loss of search results. `Operations` first identifies the affected beliefs and
+prepares the intended plan. The effect sequence makes the eventual publication point
+explicit.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -173,6 +170,14 @@ that contribution.
   indexingFinishesAtPublication outcome .[] .(replaceOutcome outcome)
     (E.returned .(replaceOutcome outcome)) = refl , refl
 
+```
+
+A successful embedding call with the wrong association is still an unusable
+replacement. Follow the chunk construction and identity checks back to `afterFile`.
+Compare the separate `clear` path, where removal is the requested outcome rather
+than a side effect of failed loading.
+
+```agda
   afterEmbedding : Text → List Documents.Chunk → Text ⊎ List Store.Vector → Script Result
   afterEmbedding path chunks (inj₁ error) = done (failed error)
   afterEmbedding path chunks (inj₂ vectors) with P.align chunks vectors

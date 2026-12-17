@@ -3,17 +3,17 @@
 Preserve an absolute location when extending it by an allowed child name.
 Dropping the root would make the result depend on the current directory.
 
-Preserve the operating system’s path identity. Check path components and file
-metadata at the boundary required by the operation. A convenient display spelling
-cannot substitute for a checked path when deciding which directory to use.
-
-**Example.** Adding logs to /var leaves /var/logs independent of the current
+Adding logs to /var leaves /var/logs independent of the current
 directory.
 
-**Tradeoffs.** Relative names are shorter but can select different files when
+Relative names are shorter but can select different files when
 the process moves.
 
-## Formal specification
+Joining a relative name to an absolute directory ought to give the caller an
+absolute path. `relativeJoinAbsolute` handles that case. `absoluteReplaces`
+addresses the different case where the second operand already selects a root. These
+are lexical results. Neither rules out a symbolic link leading outside the
+directory.
 
 ```agda
 {-# OPTIONS --safe #-}

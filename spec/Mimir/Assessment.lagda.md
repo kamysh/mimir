@@ -4,16 +4,15 @@ Track support, disagreement, benefit and weight together. An assessment can judg
 an answer correct yet of little practical use. One positive count would conceal
 that distinction.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** A user reports that a suggested action caused extra work. Keep that
+A user reports that a suggested action caused extra work. Keep that
 assessment tied to the observation.
 
-**Tradeoffs.** A single global vote cannot explain the circumstances.
+A single global vote cannot explain the circumstances.
 
-## Formal specification
+Imagine a technically correct hint that cost more time than it saved. Correctness
+and benefit need separate coordinates. `Mass` keeps positive and negative support
+alongside benefit and weight. `Bounded` relates the admissible benefit to the weight
+so a single light observation cannot claim an arbitrarily large effect.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -113,6 +112,16 @@ unknown-inert xs rewrite +-identityˡ (positive (total xs))
   | +-identityˡ (negative (total xs)) | +-identityˡ (benefit (total xs))
   | +-identityˡ (weight (total xs)) = refl
 
+```
+
+Adding every historical contribution would count an old assessment alongside its
+correction. `assess` uses the ledger view. Compare `retry-inert` with
+`correction-forgets-old`. Repeating the same judgment leaves it intact, whereas
+replacing it changes which mass participates. These are properties of the ideal
+assessment model. The stored arithmetic is treated in
+[evaluation](AssessmentEvaluation.lagda.md).
+
+```agda
 module Ledger = Contributions Mass
 assess : Ledger.Ledger → Mass
 assess xs = total (map proj₂ xs)

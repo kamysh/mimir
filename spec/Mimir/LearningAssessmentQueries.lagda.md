@@ -3,17 +3,16 @@
 Read assessments through the stored review they describe. A lookup for an old
 revision must not acquire a newer judgment through a shared lesson key.
 
-An assessment belongs to an identified lesson, observation revision, scope and
-evaluation rule. Keep earlier judgments for audit. Compute the current view from
-eligible contributions and distinguish measured outcomes from unresolved reports.
-
-**Example.** Two rubrics score the same belief. Return the requested rubric and
+Two rubrics score the same belief. Return the requested rubric and
 scope.
 
-**Tradeoffs.** Combining them gives a larger sample at the cost of mixing
+Combining them gives a larger sample at the cost of mixing
 different questions.
 
-## Formal specification
+A score answers “what contributes now?” History answers “what did we know then?”
+Reusing the current filter for both would erase the explanation for an earlier
+decision. `view` locates their shared data. The definitions of `scores` and
+`history` show where the queries diverge. Neither route creates an assessment.
 
 ```agda
 {-# OPTIONS --safe #-}

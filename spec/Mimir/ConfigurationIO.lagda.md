@@ -3,18 +3,17 @@
 Publish a replacement only after preparing it fully. An interrupted write to the
 active file could leave the service with half a configuration.
 
-Resolve one configuration source. Distinguish a missing value from an invalid one.
-Check the format version and the whole proposed configuration before replacing
-working settings. An inspection leaves the file alone. A failed edit must not be
-advertised as a successful upgrade.
-
-**Example.** A proposed file fails validation before replacement. Preserve the
+A proposed file fails validation before replacement. Preserve the
 installed settings.
 
-**Tradeoffs.** Direct overwrite needs less temporary space but can leave the
+Direct overwrite needs less temporary space but can leave the
 application unable to restart.
 
-## Formal specification
+Two processes may both see a missing file. Checking existence and then opening for
+ordinary writing gives the slower process a chance to overwrite the faster one.
+`createEffect` chooses exclusive creation and distinguishes the Unix permission
+requirement. A platform that reports success must supply evidence for the complete
+file.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -119,6 +118,15 @@ diagnosticIndependentOfSecrets first second failure = refl
 -- Updating an existing configuration has the same transaction boundary as
 -- creation. The complete replacement is prepared first. Failure retains the
 -- original file and releases private resources; retry starts with a fresh read.
+```
+
+Upgrading an existing target has a different precondition from creation. Applying
+exclusive creation to an upgrade would reject the very file being upgraded.
+`Receipt` distinguishes replacement from refusal and `recovery` connects that
+distinction to what a subsequent read can see. Filesystem atomicity must be supplied
+by the adapter.
+
+```agda
 module Replacement (Content : Set) (content : Content) where
   data Receipt : Maybe Content → Result → Maybe Content → Set where
     replaced : ∀ original → Receipt (just original) success (just content)

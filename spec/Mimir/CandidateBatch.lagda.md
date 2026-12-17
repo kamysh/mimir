@@ -3,18 +3,16 @@
 Reserve all proposed identities together. If the last declaration conflicts,
 publishing the first one would leave a new identity without an accepted review.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** A batch reserves A and B, but B collides with an existing identity.
+A batch reserves A and B, but B collides with an existing identity.
 Do not publish A alone.
 
-**Tradeoffs.** Sequential publication uses less temporary state but exposes only
+Sequential publication uses less temporary state but exposes only
 part of the proposal.
 
-## Formal specification
+A proposal may introduce a claim and a procedure referring to it in the same review.
+Allocating each as its own public operation risks exposing half the review. `Batch`
+sequences the reservations privately. `Prepared` carries the resulting bindings
+together so later resolution can see the whole set.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -113,6 +111,13 @@ bindingsSupported (next planned remainder) = let row , present , same , live = s
   in (row , batchPreserves remainder _ row present , same , live) ∷
      bindingsSupported remainder
 
+```
+
+A successful lookup for one key would still allow an unrelated declaration to
+disappear. Compare exact keys and count with `declarationsPreserved`. The latter
+demands that the declarations behind the surviving keys retain their meaning.
+
+```agda
 keysExact : ∀ {occupied experience before candidates after bindings} →
   Batch occupied experience before candidates after bindings →
   map proj₁ bindings ≡ map candidateKey candidates

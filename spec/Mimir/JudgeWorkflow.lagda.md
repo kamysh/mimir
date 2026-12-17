@@ -3,18 +3,17 @@
 Carry the original selection through retries and final readback. When one turn is
 rejected, the remaining observations must still have their own outcomes.
 
-Subscribe before scanning so work arriving during startup is visible. Reconcile
-holds against current observations. Select only eligible work within capacity and
-project scope. After progress, check again. Wait when nothing can advance. A
-restored connection must subscribe and scan afresh.
-
-**Example.** If one selected review fails, the batch must still account for the
+If one selected review fails, the batch must still account for the
 other selected reviews.
 
-**Tradeoffs.** Stopping at the first failure gives a quick error but leaves the
+Stopping at the first failure gives a quick error but leaves the
 rest unaccounted for.
 
-## Formal specification
+Keep a distinction between the order in which a batch accounts for its results and
+the order in which workers run. `One` and `RevisionReceipt` give the batch a way to
+account for one attempt. The scheduling rules for independent workers live in [the
+coordinator](JudgeCoordinator.lagda.md). Reading a sequential script alone cannot
+establish concurrent progress.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -248,6 +247,14 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     -- An obsolete turn produces no batch failure and no fabricated review.
     report = record before { status = toList "idle" }
     turn = Recovery.Entry.turn item
+```
+
+A selection is a promise to account for those observations. Substituting a new
+pending query at the end would make completed items disappear from the very report
+meant to acknowledge them. Trace `finishTurn` and `runPending` into the readback
+stage with the original selection in view.
+
+```agda
     finishTurn : Disposition → Script Host.Batch
     finishTurn heldForRepair = finalizeWith Host.scan (record report
       { deferredReviews = R.deferred chosenID (Observation.Pin.sourceRevision chosen) ∷ []

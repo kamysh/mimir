@@ -4,19 +4,16 @@ Decode the requested action before applying business rules. A command that needs
 a connection may still fail there before its arguments reach application
 admission. Keep those failures distinct.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A person types a search with an explicit zero count. Reject the
+A person types a search with an explicit zero count. Reject the
 invalid count before searching.
 
-**Tradeoffs.** Using zero for every omitted count internally cannot justify
+Using zero for every omitted count internally cannot justify
 accepting zero from a caller.
 
-## Formal specification
+Showing the same screen for inspection and submission saves a menu but makes it easy
+to give a read command write authority. `RepairAction` distinguishes those
+intentions before `JudgeCommand` embeds them in a command. Follow the command
+through dispatch before considering the printed result.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -277,6 +274,14 @@ only if the exact identifier remains available.
 
 ```agda
 import Mimir.DocumentQuery as Passage
+```
+
+A search hit is useful as evidence only if the reader can identify the passage
+again. Two paragraphs can have identical text. `canGroundHit` connects the row to
+the identifier needed for grounding and explains why copying a displayed excerpt is
+insufficient.
+
+```agda
 passageRow : Passage.Hit → UUID × Passage.Hit
 passageRow h = Passage.Hit.identity h , h
 

@@ -33,17 +33,10 @@ predicate and [the application](ApplicationProtocol.lagda.md) attaches the
 transaction and recovery proof. [The store](../../crates/core/src/store.rs)
 implements the write boundary.
 
-## Design choice
-
-Use the current evidence for affected beliefs, including still-active inputs
-outside the set being updated. Keep a hypothetical intervention separate from a
-change to stored beliefs. Recalculation must preserve independent support and
-avoid counting the same contribution twice.
-
-**Example.** Retiring a premise can change a conclusion that it previously
+Retiring a premise can change a conclusion that it previously
 supported.
 
-**Tradeoffs.** Removing only the premise is cheap but leaves the conclusion with
+Removing only the premise is cheap but leaves the conclusion with
 obsolete support.
 
 ## How long is a configured hour?
@@ -54,7 +47,11 @@ could delete a freshly defeated belief immediately. The conservative rule
 delays deletion by less than one millisecond. If the value cannot fit, stop
 before deleting anything. With no defeated beliefs no conversion is needed.
 
-## Formal specification
+A reader can ask for propagation over many nodes and still expect one publication.
+Writing each result on arrival makes the first answer visible sooner, but a failure
+halfway through can leave a mixture of old and new values. The protocol separates
+the replies needed to compute an answer from the point at which the result can be
+published.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -429,6 +426,14 @@ readOne effect {A} same witness next proofs = observing witness
   receiveProof (inj₁ detail) = finished (failed detail)
   receiveProof (inj₂ value) = proofs value
 
+```
+
+Read the proofs backwards from the last effect. Each earlier continuation has to
+lead to the same publication discipline, including the branches that obtain a seed
+or a duration. Counting publications says nothing about how long a provider takes to
+answer or how accurate the calculation is.
+
+```agda
 finishHasOnePublication : ∀ causal outcome → OnePublication (finishPropagation causal outcome)
 finishHasOnePublication causal outcome with P.Result.numericFailure outcome
 ... | true = finished invalidNumericWrite

@@ -3,18 +3,17 @@
 Resolve local references to the actual candidates in this submission. A reference
 to a missing local name cannot be satisfied by an unrelated global match.
 
-A review can introduce related claims and procedures together. Bind each local key
-to its declared kind and contents before resolving references. Preserve the
-binding across an exact replay. A revised declaration needs a different key.
-Publish the bindings and their objects together.
-
-**Example.** Two links reference the same proposed belief. Resolve both through
+Two links reference the same proposed belief. Resolve both through
 the same binding.
 
-**Tradeoffs.** Resolving each link independently risks creating two identities
+Resolving each link independently risks creating two identities
 for one declaration.
 
-## Formal specification
+Suppose a candidate receives feedback and also occurs at the end of a link.
+Resolving one occurrence without the other would leave a partly translated review.
+`Ready` requires enough information for the whole translation. Checking the
+resulting review again matters because names that looked distinct before resolution
+can refer to the same stored object.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -160,6 +159,14 @@ module Apply (cs : List Candidate) (registry : Registry) where
     Review.coverage (apply r proof) ≡ Review.coverage r
   originalsPreserved r (assessments , feedbacks , links) = refl , refl
 
+```
+
+Once contributions have been translated they must leave the candidate lists.
+Otherwise a later pass could count them twice. The length results account for the
+transferred entries and the preservation result protects contributions that already
+used stored identities.
+
+```agda
   candidateContributionsCleared : ∀ r proof →
     Review.candidateFeedbacks (apply r proof) ≡ [] × Review.candidateLinks (apply r proof) ≡ []
   candidateContributionsCleared r (assessments , feedbacks , links) = refl , refl

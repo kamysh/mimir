@@ -5,11 +5,11 @@ chooses whether to return information, seek correction, prepare a decision,
 publish it or wait for evidence. Every interaction must be justified by the same
 specification regardless of the entry point.
 
-**Example.** A person asks to reconsider a held review. Reading evidence and
+A person asks to reconsider a held review. Reading evidence and
 preparing a draft are permitted. Publishing it requires a separate decision and
 current authority. A button label or a model reply cannot grant that authority.
 
-**Tradeoffs.** Allowing each interface to decide independently would make local
+Allowing each interface to decide independently would make local
 changes easier. Users would face different rules for the same operation. A single
 application contract costs coordination and gives every interface the same
 obligations.
@@ -22,7 +22,18 @@ and [operator recovery](Mimir/OperatorRecovery.lagda.md). Interface obligations
 follow from those decisions. A discrepancy is a conformance issue. Neither a
 working command nor a previously deployed workaround can extend the contract.
 
-## Formal specification
+Begin with a concrete request to change a stored lesson. Read `ApplicationBehavior`
+to classify the change, `ReviewDecision` to learn who may propose it and
+`ApplicationProtocol` to see which effects that decision permits. Then follow
+`ReviewRecord` and `CommitProtocol` to distinguish a corrected proposal from a
+repeated delivery. Starting at a command handler would leave the same question
+unanswered for every other caller.
+
+The remainder is an import graph expressed as Agda. Checking this file brings all
+its dependencies into the same build. An import can catch a broken type in a
+dependency. It cannot establish that a running client called it or that every
+possible operation appears in the graph. Those are separate correspondence and
+inventory questions.
 
 ```agda
 {-# OPTIONS --safe #-}

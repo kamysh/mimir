@@ -18,22 +18,19 @@ returns all matching reviews after the requested offset.
 contract. [The Rust store](../../crates/core/src/store/learning.rs) holds one
 read-only snapshot while reading the belief, links, reviews, and origins.
 
-## Design choice
-
-Distinguish a direct instruction or document from a conclusion drawn by reviewing
-an incident. Keep the source and the supporting passage with the claim. Prepare
-required search data before publishing. A caller must be able to follow a claim
-back to the evidence that justified it.
-
-**Example.** Two active reviews can mention the same belief. A page of one must
+Two active reviews can mention the same belief. A page of one must
 let the caller reach the other.
 
-**Tradeoffs.** Returning every review avoids pagination but makes heavily cited
+Returning every review avoids pagination but makes heavily cited
 beliefs expensive to explain.
 
-## Formal specification
-
 If two reviews have equal creation time and revision, break the tie by experience ID. A clock alone cannot keep an explanation on a stable page.
+
+The same claim may have incoming relationships, review history and an independent
+origin. Picking the most recent mention as its origin would erase those
+distinctions. `parents` describes incoming links. `feedbackMentions` and
+`linkMentions` explain why a review belongs in the account. A mention alone cannot
+establish authorship.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -141,6 +138,14 @@ data Result : Set where
   beliefMissing invalidLimit invalidStoredProvenance : Result
   explained : Explanation → Result
 
+```
+
+Follow the independent and candidate provenance paths separately. The answer must
+explain where the claim came from even when a later review discusses it. Keeping
+origin separate from the page of mentions also prevents pagination from changing the
+claim’s apparent source.
+
+```agda
 origin : UUID → Store.World → Independent.Read
 origin id w with Numeric.lookup id (Store.World.independentOrigins w)
 ... | nothing = Independent.noProvenance

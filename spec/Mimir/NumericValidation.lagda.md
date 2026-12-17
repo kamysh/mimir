@@ -3,18 +3,16 @@
 Decide whether the supplied value lies in the allowed interval before using it. A
 small negative weight can reverse the meaning of evidence.
 
-Separate admissible observations and probability ranges from the numerical
-operations supplied by dependencies. An estimate describes uncertainty. Keep the
-distinction between a calculation on ideal values and a reported machine value. No
-numerical identity alone authorizes a change to an observation.
-
-**Example.** A weight of minus one hundredth fails before it can reverse a
+A weight of minus one hundredth fails before it can reverse a
 contribution.
 
-**Tradeoffs.** Clamping to zero keeps processing moving but silently changes
+Clamping to zero keeps processing moving but silently changes
 what the author requested.
 
-## Formal specification
+Consider an assessment with no usefulness estimate but a positive weight. It would
+influence an aggregate without recording a judgment. The checks first exclude
+nonfinite numbers and values outside the permitted interval. `IsZero` gives a
+separate test for an axis that must carry no influence.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -58,6 +56,14 @@ checkZero (nonfinite _ _) = rejected
 checkZero (finite n) = check
   (fault [] invalidNumber "unresolved axis cannot contribute evidence") (value n ≟ 0ℚ)
 
+```
+
+Read the optional estimate and the weight together. `UnresolvedInert` constrains
+what may accompany absence. `unresolvedZero` recovers that condition from an
+admitted axis. This protects downstream consumers from having to guess whether an
+omitted estimate means neutral, unknown or a hidden contribution.
+
+```agda
 record Axis : Set where
   constructor axis
   field estimate : Maybe Number; weight : Number

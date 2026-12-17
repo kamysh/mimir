@@ -3,18 +3,16 @@
 Parse a supplied identifier before looking up the record. A malformed identifier
 needs correction. A valid identifier with no record is a different outcome.
 
-Interpret a value using the declared type and position of its field. Distinguish
-absence, an explicit empty value and malformed input when the contract
-distinguishes them. Preserve the identity of every accepted reference. Reject an
-unsupported shape before acting.
-
-**Example.** An invalid hexadecimal digit prevents an ID from naming a stored
+An invalid hexadecimal digit prevents an ID from naming a stored
 object.
 
-**Tradeoffs.** Silently correcting one character could select an unrelated
+Silently correcting one character could select an unrelated
 record.
 
-## Formal specification
+The value 17 and the string “17” are different mistakes for a field requiring a
+UUID. `decode` rejects the first on shape alone and passes the second to the library
+parser. Keeping these failures separate makes the correction actionable. Which
+textual spellings the library recognizes remains a parameter of this module.
 
 ```agda
 {-# OPTIONS --safe #-}

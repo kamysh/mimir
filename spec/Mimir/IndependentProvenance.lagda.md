@@ -4,18 +4,17 @@ Direct insertion requires an independent source. A report that a procedure worke
 belongs to experience review. Turning that report straight into a belief skips
 assessment.
 
-Distinguish a direct instruction or document from a conclusion drawn by reviewing
-an incident. Keep the source and the supporting passage with the claim. Prepare
-required search data before publishing. A caller must be able to follow a claim
-back to the evidence that justified it.
-
-**Example.** A manual can support a direct claim. A successful retry in one
+A manual can support a direct claim. A successful retry in one
 incident belongs in experience review.
 
-**Tradeoffs.** Treating an incident as an independent source is faster but can
+Treating an incident as an independent source is faster but can
 count one observation twice.
 
-## Formal specification
+Two explanations can contain identical prose even though one comes from a document
+and the other from a review. `Basis` and `Provenance` retain the distinction
+independently of wording. Compare `validate` on input with `decode` on stored
+values. An absent provenance record provides no license to invent a supporting
+source.
 
 ```agda
 {-# OPTIONS --safe #-}

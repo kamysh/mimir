@@ -23,6 +23,12 @@ or a wrong source or code without changing the selection. Partial success
 would leave an operator unable to tell which alerts can still fire.
 A repeat with the same selection is safe.
 
+Temporarily silencing a reminder should survive another look at the same batch
+without hiding a new problem. `apply` works on the incident identified by the
+selection. `staleBatch` and `unselected` explain why broad updates based only on the
+visible list would be unsafe. `heldIsSilent` constrains mail while the hold is
+active.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.ReminderHold where
@@ -192,6 +198,14 @@ data Result : Set where
   refused : Result
   saved : Bool → ℕ → Result
 
+```
+
+A successful exit from an empty selection would make a script believe it had
+silenced something. `successHasSelection` connects the exit to a concrete request.
+The business question of whether the review has been resolved belongs to
+confirmation.
+
+```agda
 command : Input → Bool → Outbox → Bool → Result
 command invalidFile _ _ _ = refused
 command unavailableOutbox _ _ _ = refused

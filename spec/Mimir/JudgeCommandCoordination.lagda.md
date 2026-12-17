@@ -95,11 +95,11 @@ show the next available selection or explain that no cases remain. If the
 refresh fails, identify the stale view and refuse writes from it. A repair
 that cannot start must state which prerequisite needs attention.
 
-**Example.** A person selects a still visible legacy case before reconciliation, inspects it and chooses retry. The
+A person selects a still visible legacy case before reconciliation, inspects it and chooses retry. The
 owner reports that another reviewer already finished. Close that stale
 selection after readback. Never apply the retry to the next row.
 
-**Tradeoffs.** Requiring a copied identifier and revision would disambiguate
+Requiring a copied identifier and revision would disambiguate
 the selection but introduces transcription errors. Binding the selected row
 to its identity and revisions provides the same guard and requires refresh
 when the list changes. A direct invocation remains useful in automation.
@@ -126,20 +126,16 @@ binding must implement atomic mailbox registration, peer validation, receipt
 delivery, and fair scheduling. [JudgeCoordination](JudgeCoordination.lagda.md)
 defines ownership within the pool and the checks against stale responses.
 
-## Design choice
-
-One owner admits work for a given observation revision. Every worker has a bounded
-slot and an identity that changes on reuse. An owner must handle corrections and
-shutdown while workers are busy. Retire the old authority before a replacement can
-act. Settle any write already sent.
-
-**Example.** A command issued while the watcher owns the endpoint reaches that
+A command issued while the watcher owns the endpoint reaches that
 owner for admission.
 
-**Tradeoffs.** Starting a second owner avoids routing but lets two schedulers
+Starting a second owner avoids routing but lets two schedulers
 accept conflicting work.
 
-## Formal specification
+Opening a saved case and sending a decision are separated by arbitrary human delay.
+A report may have changed during that interval. The terminal therefore models a view
+and an intent separately. Treat the displayed choice as evidence of what the user
+saw, never as a guarantee that the record is still current.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -332,6 +328,14 @@ module Historical {Target Evidence Item Source : Set}
     ¬ Lost before after source
   retainedReference keep (lastReference item had missing) = missing (keep item refl had)
 
+```
+
+Consider two successive drafts. A generic yes could refer to either proposal.
+`Submit` ties approval to a preview and `approvedExactly` recovers that connection
+from the submission. This protects the identity of the displayed choice. The storage
+layer must still check its revisions.
+
+```agda
   data Preview (original : List Entry) : List Entry → Set where
     first : ∀ {edited} → Edit original edited → Preview original edited
     more : ∀ {edited next} → Preview original edited → Edit edited next → Preview original next

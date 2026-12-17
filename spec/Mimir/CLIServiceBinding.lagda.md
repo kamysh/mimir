@@ -4,19 +4,16 @@ A local call and a hook that ask for the same list must use the same application
 read. Embedding a second query in a hook risks returning records excluded by the
 main path.
 
-Decide what the caller is trying to do before choosing a transport. Every entry
-point must route that request through the same application rules. Results must
-distinguish a successful change, a successful read, a correctable refusal and a
-failure to complete. Returning a result in a different format cannot change the
-authority of the operation.
-
-**Example.** A hook and an interactive search request the same scoped beliefs.
+A hook and an interactive search request the same scoped beliefs.
 Use the same service decision.
 
-**Tradeoffs.** Separate queries would make the visible set depend on the entry
+Separate queries would make the visible set depend on the entry
 point.
 
-## Formal specification
+Before a command can use storage it may have to read settings and establish a
+service. `Connected` separates those failures. A hook also depends on what the
+caller supplies through its environment and streams. `HookRuns` records their order
+so a returned message can be traced to the actual hook request.
 
 ```agda
 {-# OPTIONS --safe #-}
