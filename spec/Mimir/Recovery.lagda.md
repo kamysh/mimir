@@ -182,7 +182,7 @@ finiteAttempts Finite.none = noAttempts
 finiteAttempts (Finite.interrupted first rest) = afterInterruption (finiteInterruption first) (finiteAttempts rest)
 finiteAttempts (Finite.failed first rest) = afterFailure (finiteFailure first) (finiteAttempts rest)
 
-record ScriptRecovery (Input : Set) : Set₁ where
+record ScriptRecovery (Input : Set) : Set where
   field
     -- A pure expected observation also describes generative operations: the
     -- business result is specified without choosing PostgreSQL's future UUID.
@@ -363,7 +363,7 @@ result becomes visible. Compare `Transactional` with `FinalPublication` before
 choosing the weaker set of assumptions for a new operation.
 
 ```agda
-record AllOrNothing (Input : Set) : Set₁ where
+record AllOrNothing (Input : Set) : Set where
   field
     expected : (input : Input) → (initial : World) → (index : ObservationIndex initial) → Observation initial index
     script : Input → Script Result
@@ -401,7 +401,7 @@ module Transactional {Input : Set} (one : AllOrNothing Input) where
 -- One final publication call. Failure leaves no durable change; success is
 -- immediately returned. Its goal may describe a database-assigned identity
 -- through the returned record rather than prescribing the identity's value.
-record FinalCall (Input : Set) : Set₁ where
+record FinalCall (Input : Set) : Set where
   field
     effect : Input → Effect
     answer : (input : Input) → Reply (effect input) → Result
@@ -443,7 +443,7 @@ module FinalPublication {Input : Set} (call : FinalCall Input) where
 -- Losing an optional feature must still deliver the essential observation.
 -- This cannot be used for a prerequisite of the operation's core goal.
 record Degradable {Input : Set} (operation : Recoverable Input)
-  (Feature Core : Set) : Set₁ where
+  (Feature Core : Set) : Set where
   open Recoverable operation
   field
     core : ∀ initial index → Observation initial index → Core
