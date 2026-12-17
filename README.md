@@ -198,7 +198,7 @@ chmod 600 ~/.pgpass
 Run the setup script (creates the role, database, extensions, and grants):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v3.4.0/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v3.5.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container postgres-ai --host localhost --port 5432 --user mimir --db mimir
 ```
 
@@ -223,9 +223,14 @@ psql -h localhost -U mimir -d mimir -c '\conninfo' >/dev/null && echo OK
 
 This step installs the two mimir binaries to `~/.local/bin`. It is one of three pieces — see Step 5 for the MCP server registration.
 
-Install the **3.4.0** release. This block selects one archive for your platform:
+Install **3.5.0**. For an upgrade, stop the existing judge watcher first.
+The commands check the archive checksum and both versions before replacing
+the executables. Verify that both installed commands report 3.5.0.
 
 ```bash
+export PATH="$HOME/.local/bin:$PATH"
+(
+set -eu
 mkdir -p "$HOME/.local/bin"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)  TARBALL=mimir-linux-amd64.tar.gz ;;
@@ -233,17 +238,34 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
   *) echo "Use Building from source for this platform" >&2; exit 1 ;;
 esac
-curl -fL "https://github.com/kamysh/mimir/releases/download/v3.4.0/${TARBALL}" \
-  | tar -xz -C "$HOME/.local/bin"
-chmod +x "$HOME/.local/bin/mimir" "$HOME/.local/bin/mimir-mcp"
-export PATH="$HOME/.local/bin:$PATH"
-mimir --version  # must report 3.4.0
+work=$(mktemp -d "$HOME/.local/bin/.mimir-3.5.0.XXXXXXXX")
+cd "$work"
+base="https://github.com/kamysh/mimir/releases/download/v3.5.0"
+curl -fsSL "$base/$TARBALL" -o "$TARBALL"
+curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
+case "$(uname -s)" in
+  Darwin) shasum -a 256 -c "$TARBALL.sha256" ;;
+  Linux)  sha256sum -c "$TARBALL.sha256" ;;
+esac
+tar -xzf "$TARBALL" mimir mimir-mcp
+chmod +x mimir mimir-mcp
+for name in mimir mimir-mcp; do
+  test "$("./$name" --version)" = "$name 3.5.0"
+done
+mv -f mimir "$HOME/.local/bin/mimir"
+mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
+rm "$TARBALL" "$TARBALL.sha256"
+cd "$HOME/.local/bin"
+rmdir "$work"
+./mimir --version
+./mimir-mcp --version
+)
 ```
 
 The release workflow builds Linux x86_64, Linux ARM64 and Apple Silicon.
 For Intel macOS, use [Building from source](#building-from-source).
 
-After installing both Mimir 3.4.0 binaries, update the installed Mimir skill
+After installing both Mimir 3.5.0 binaries, update the installed Mimir skill
 and reconnect your MCP client to load the new tool schema. For a new experience,
 omit `experience.id` and keep the UUID returned by `record_experience` for later
 lookups and corrections.
@@ -256,21 +278,11 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 
 `curl` downloads do **not** set this attribute, so the command above is unnecessary if you used the `curl` snippet. (It will print "Permission denied" or "no such xattr" — that's expected, not a problem.)
 
-**Verify the download** — each release publishes a `${TARBALL}.sha256` file:
-
-```bash
-curl -fL "https://github.com/kamysh/mimir/releases/download/v3.4.0/${TARBALL}" -o "${TARBALL}"
-curl -fL "https://github.com/kamysh/mimir/releases/download/v3.4.0/${TARBALL}.sha256" -o "${TARBALL}.sha256"
-sha256sum -c "${TARBALL}.sha256"   # macOS: shasum -a 256 -c "${TARBALL}.sha256"
-```
-
-**Verify:**
-
-```bash
-mimir --help >/dev/null && echo OK
-```
-
 ### Updating an existing installation
+
+See the [3.5.0 release notes](docs/releases/3.5.0.md) for changes since 3.3.4.
+Replace any scheduled `mimir judge run` invocation with a single persistent
+`mimir judge watch` process. Use `mimir judge status --json` in scripts.
 
 **Upgrading to 2.2.0 requires configuration format 1 and an explicit log directory.**
 After replacing binaries, run `mimir config check`. Missing required settings
