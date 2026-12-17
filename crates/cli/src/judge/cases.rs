@@ -104,9 +104,10 @@ impl SavedAnswer {
 
 pub(super) async fn answer(
     client: &Client,
-    held: &DeferredReview,
+    selection: &super::mailbox::Selection,
     answer: String,
 ) -> Result<SavedAnswer> {
+    let held = &selection.held;
     let original = held
         .repair
         .as_ref()
@@ -116,7 +117,9 @@ pub(super) async fn answer(
         .as_ref()
         .context("This question has already been answered")?;
     anyhow::ensure!(
-        original.user_question() && original.question_id.is_some() && !answer.trim().is_empty(),
+        super::lifecycle::admit(original.phase(), super::lifecycle::Request::Answer)
+            == super::lifecycle::Effect::RecordAnswer
+            && !answer.trim().is_empty(),
         "Reopen the current question and supply a nonempty answer."
     );
     let mut updated = original.clone();
@@ -124,8 +127,8 @@ pub(super) async fn answer(
         serde_json::json!({"question_id":original.question_id,"question":question,"answer":answer}),
     );
     updated.dialogue = None;
-    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'question_id'=$4::jsonb->'question_id' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND revision=$2)",
-        &[&held.id, &held.revision, &serde_json::to_value(&updated)?, &serde_json::to_value(original)?]).await?;
+    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'question_id'=$4::jsonb->'question_id' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND revision=$2 AND project=$5 AND review_revision=$6 FOR SHARE)",
+        &[&held.id, &held.revision, &serde_json::to_value(&updated)?, &serde_json::to_value(original)?, &selection.project, &selection.prior_review]).await?;
     anyhow::ensure!(changed == 1, "The question changed while you were answering. Reopen the repair to read the current question.");
     Ok(SavedAnswer {
         review: held.clone(),
@@ -163,8 +166,8 @@ pub(super) async fn list(
         .collect()
 }
 
-/// Release only the observed handoff. Preserve earlier user answers in the
-/// same state used after answering the last genuine question.
+/// Release only the observed handoff. Preserve earlier answers as evidence
+/// without the question ID that would reserve a draft for the operator.
 pub(super) async fn release_obsolete_request(client: &Client, held: &DeferredReview) -> Result<()> {
     let Some(case) = held.repair.as_ref().filter(|c| c.obsolete_request()) else {
         return Ok(());
@@ -293,17 +296,19 @@ pub(super) enum Disposition {
     Obsolete,
 }
 
+fn delivery(phase: super::lifecycle::Phase) -> Disposition {
+    use super::lifecycle::{mail, Mail};
+    match mail(phase) {
+        Mail::Remind => Disposition::Actionable,
+        Mail::Quiet => Disposition::Quiet,
+        Mail::Withdraw => Disposition::Obsolete,
+    }
+}
+
+#[cfg(test)]
 fn classify(case: &RepairCase, current: bool, reviewed: bool) -> Disposition {
-    if !current || case.obsolete_request() {
-        return Disposition::Obsolete;
-    }
-    if case.user_question() {
-        return Disposition::Actionable;
-    }
-    if reviewed || case.remedy == super::state::Remedy::AnswerQuestion {
-        return Disposition::Quiet;
-    }
-    Disposition::Actionable
+    use super::lifecycle::{restore, source};
+    delivery(restore(source(current, reviewed), case.reason(), false))
 }
 
 pub(super) async fn disposition(
@@ -312,14 +317,9 @@ pub(super) async fn disposition(
     revision: i64,
     reviewed: i64,
 ) -> Result<Disposition> {
-    let Some(case) = &held.repair else {
-        return Ok(Disposition::Obsolete);
-    };
-    let decision = classify(case, held.revision == revision, reviewed >= revision);
-    if decision == Disposition::Actionable && handler_restored(client, held).await? {
-        return Ok(Disposition::Quiet);
-    }
-    Ok(decision)
+    Ok(delivery(
+        super::lifecycle::observe(client, held, revision, reviewed).await?,
+    ))
 }
 
 pub(super) async fn actionable(client: &Client) -> Result<Vec<DeferredReview>> {

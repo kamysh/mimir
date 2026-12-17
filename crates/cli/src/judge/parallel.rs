@@ -5,9 +5,10 @@ use super::{
     attempt_control::{Control, Event, Superseded},
     cases,
     config::RuntimeConfig,
+    lifecycle::{self, Effect, Phase, Request},
     mailbox::{Command, Reply, RequestHandle, Selection},
     mcp::Client,
-    recovery::{Entry, Next, Session, Task},
+    recovery::{Entry, Next, Preparation, Session, Task},
     runner::{self, WorkerReport},
     state::{Report, State},
 };
@@ -92,7 +93,12 @@ impl Job {
 
 enum ReadyRepair {
     Complete(Reply),
+    Answered {
+        saved: Box<cases::SavedAnswer>,
+        reviewed: bool,
+    },
     Attempt {
+        preparation: Preparation,
         guard: RepairGuard,
         snapshot: Box<ExperienceState>,
         review: Option<Box<Review>>,
@@ -142,57 +148,57 @@ async fn prepare_repair(
     state: &State,
     command: Command,
 ) -> Result<ReadyRepair> {
-    let (id, revision) = match &command {
-        Command::InspectRepair { id, revision } => (*id, *revision),
-        Command::Prepare { selection, .. } | Command::Replace { selection, .. } => {
-            (selection.held.id, selection.held.revision)
+    let (selection, request) = match &command {
+        Command::InspectRepair { id, revision } => {
+            return inspect_repair(settings, state, *id, *revision)
+                .await
+                .map(ReadyRepair::Complete);
         }
-        Command::Answer { held, .. } => (held.id, held.revision),
-    };
-    if matches!(command, Command::InspectRepair { .. }) {
-        return inspect_repair(settings, state, id, revision)
-            .await
-            .map(ReadyRepair::Complete);
-    }
-    let mut reader = connect_mcp(settings).await?;
-    let snapshot = row(&mut reader, id).await;
-    reader.stop().await;
-    let snapshot = snapshot?;
-    let snapshot = snapshot.context("the selected experience is unavailable")?;
-    ensure!(
-        in_scope(settings, &snapshot) && snapshot.revision == revision,
-        "the selected source revision is outside the active judge scope or has changed"
-    );
-    let (selection, discussion, disconnect, review) = match command {
         Command::Prepare {
             selection,
             discussion,
-            disconnect,
-        } => {
-            let case = selection
-                .held
-                .repair
-                .as_ref()
-                .context("Missing case. Reopen the list.")?;
-            if discussion.is_none() {
-                use super::state::Remedy;
-                ensure!(case.fresh_retry() ||
-                    (case.remedy == Remedy::AnswerQuestion && case.dialogue.is_none() && !case.answers.is_empty()) ||
-                    matches!(case.remedy, Remedy::ChooseBackend | Remedy::RestoreRead | Remedy::RestoreClient),
-                    "Inspect this case and resolve its outstanding question before preparing a draft. No review was saved.");
-            }
-            (selection, discussion, disconnect, None)
-        }
-        Command::Replace { selection, review } => {
-            ensure!(
-                review.experience_id == id && review.experience_revision == revision,
-                "The proposed review belongs to a different observation."
-            );
-            (selection, None, None, Some(review))
-        }
-        Command::Answer { held, answer } => {
-            let database = cases::connect(&settings.core.database).await?;
-            let saved = cases::answer(&database, &held, answer).await?;
+            ..
+        } => (
+            selection,
+            if discussion.is_some() {
+                Request::Discuss
+            } else {
+                Request::Prepare
+            },
+        ),
+        Command::Replace { selection, .. } => (selection, Request::Submit),
+        Command::Answer { selection, .. } => (selection, Request::Answer),
+    };
+    let id = selection.held.id;
+    let revision = selection.held.revision;
+    let mut reader = connect_mcp(settings).await?;
+    let snapshot = row(&mut reader, id).await;
+    reader.stop().await;
+    let snapshot = snapshot?.context("The selected experience is unavailable.")?;
+    ensure!(
+        in_scope(settings, &snapshot)
+            && snapshot.experience.id == id
+            && snapshot.revision == revision
+            && snapshot.experience.project == selection.project
+            && snapshot.review_revision == selection.prior_review,
+        "The source or review changed after the repair was prepared. Reopen the case."
+    );
+    let database = cases::connect(&settings.core.database).await?;
+    let phase = lifecycle::observe(
+        &database,
+        &selection.held,
+        snapshot.revision,
+        snapshot.reviewed_revision,
+    )
+    .await?;
+    let effect = lifecycle::admit(phase, request);
+    ensure!(
+        effect != Effect::Refuse,
+        "This action is no longer available. Reopen the case to check the current action."
+    );
+    let (selection, discussion, disconnect, review, preparation) = match (effect, command) {
+        (Effect::RecordAnswer, Command::Answer { selection, answer }) => {
+            let saved = cases::answer(&database, &selection, answer).await?;
             if let Err(error) =
                 super::notification::question_answered(settings, state.path(), &saved)
             {
@@ -200,20 +206,38 @@ async fn prepare_repair(
                     "The answer was saved, but its notification could not be updated: {error:#}"
                 );
             }
-            return Ok(ReadyRepair::Complete(Reply::Answered(Box::new(
-                saved.updated,
-            ))));
+            return Ok(ReadyRepair::Answered {
+                saved: Box::new(saved),
+                reviewed: phase == Phase::Followup,
+            });
         }
-        _ => bail!("invalid repair operation"),
+        (Effect::Publish, Command::Replace { selection, review }) => {
+            ensure!(
+                review.experience_id == id && review.experience_revision == revision,
+                "The proposed review belongs to a different observation."
+            );
+            (selection, None, None, Some(review), Preparation::Ordinary)
+        }
+        (
+            mode,
+            Command::Prepare {
+                selection,
+                discussion,
+                disconnect,
+            },
+        ) => {
+            let preparation = match mode {
+                Effect::Provisional => Preparation::Provisional,
+                Effect::PrepareAnswered => Preparation::AfterAnswer,
+                Effect::VerifyService => Preparation::Ordinary,
+                _ => bail!("The requested operation cannot prepare a draft."),
+            };
+            (selection, discussion, disconnect, None, preparation)
+        }
+        _ => bail!("Invalid repair operation."),
     };
-    ensure!(
-        snapshot.experience.id == id
-            && snapshot.experience.project == selection.project
-            && snapshot.reviewed_revision < revision
-            && snapshot.review_revision == selection.prior_review,
-        "The source or review changed after the repair was prepared. Reopen the case."
-    );
     Ok(ReadyRepair::Attempt {
+        preparation,
         guard: RepairGuard {
             selection,
             disconnect,
@@ -374,8 +398,10 @@ fn apply(coordinator: &mut Coordinator, event: Event) {
 
 fn merge(report: &mut Report, item: Report) {
     if item.confirmed == 1 && item.selected_ids.len() == 1 {
-        report.confirmed_ids.push(item.selected_ids[0]);
+        let id = item.selected_ids[0];
+        report.confirmed_ids.push(id);
     }
+    lifecycle::worker_result(report, &item);
     report.confirmed += item.confirmed;
     report.corrected += item.corrected;
     report.pending += item.pending;
@@ -384,12 +410,39 @@ fn merge(report: &mut Report, item: Report) {
     report.failure_detail = report.failure_detail.take().or(item.failure_detail);
     report.failure_source = report.failure_source.take().or(item.failure_source);
     report.diagnostic = report.diagnostic.take().or(item.diagnostic);
-    for hold in item.deferred_reviews {
-        report
-            .deferred_reviews
-            .retain(|old| old.id != hold.id || old.revision != hold.revision);
-        report.deferred_reviews.push(hold);
-    }
+}
+
+#[test]
+fn confirmation_removes_only_its_previous_action_before_adding_followups() {
+    use super::state::{DeferredReview, Remedy, RepairCase};
+    let id = Uuid::new_v4();
+    let hold = |revision| DeferredReview {
+        id,
+        revision,
+        repair: None,
+    };
+    let mut batch = Report::new("blocked", 0, 0, 0, 0, 0);
+    batch.deferred_reviews.extend([hold(1), hold(2)]);
+    let confirmation = || {
+        let mut item = Report::new("complete", 1, 1, 0, 0, 0);
+        item.selected_ids.push(id);
+        item.selected_revisions.insert(id, 1);
+        item
+    };
+    merge(&mut batch, confirmation());
+    assert!(batch.deferred_reviews == [hold(2)]);
+
+    let mut item = confirmation();
+    let mut followup = hold(1);
+    followup.repair = Some(RepairCase::new(
+        Remedy::AnswerQuestion,
+        "Question",
+        String::new(),
+    ));
+    item.deferred_reviews.push(followup.clone());
+    batch.deferred_reviews.push(hold(1));
+    merge(&mut batch, item);
+    assert!(batch.deferred_reviews == [hold(2), followup]);
 }
 
 pub(super) fn exit_code(report: &Report) -> i32 {
@@ -647,6 +700,13 @@ pub(super) async fn run(
             {
                 retire(&mut coordinator, &running, &mut retired, &old, true);
             }
+            if respond.is_none() {
+                // A queued scan can outlive the state it observed. Revalidate
+                // the durable case before allowing background publication.
+                if !lifecycle::automatic_allowed(&database, &snapshot).await? {
+                    continue;
+                }
+            }
             let no_holds = HashSet::new();
             let exclusions = if respond.is_some() {
                 &no_holds
@@ -867,10 +927,14 @@ pub(super) async fn run(
                 let (respond, result) = ready.expect("repair exists").context("judge repair preparation stopped")?;
                 match result {
                     Ok(ReadyRepair::Complete(reply)) => { let _ = respond.send(reply); }
-                    Ok(ReadyRepair::Attempt { guard, snapshot, review, discussion }) => {
+                    Ok(ReadyRepair::Answered { saved, reviewed }) => {
+                        lifecycle::answer_received(&mut report, &saved, reviewed);
+                        let _ = respond.send(Reply::Answered(Box::new(saved.updated)));
+                    }
+                    Ok(ReadyRepair::Attempt { guard, snapshot, review, discussion, preparation }) => {
                         let mut entry = Entry::first(&snapshot);
                         entry.fresh = true;
-                        entry.draft_only = discussion.is_some() || guard.selection.held.repair.as_ref().is_some_and(super::state::RepairCase::fresh_retry);
+                        entry.preparation = preparation;
                         entry.discussion = discussion;
                         if respond.is_closed() && review.is_none() { continue; }
                         pending.push_front(Job { guard: Some(guard), snapshot: *snapshot, entry, review: review.map(|review| *review), respond: Some(respond) });

@@ -2282,3 +2282,173 @@ async fn cancel_waiting_draft(term: &mut JudgeTerminal, mode: &Path, retry: bool
     .expect("cancelled model process still running");
     fs::remove_file(mode.with_file_name("held-pid")).unwrap();
 }
+
+#[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+#[tokio::test]
+async fn answered_case_excludes_background_review_until_operator_approval() {
+    let fixture = isolation::fixture();
+    let core = Config::load_from_path(&fixture.root.join("config.toml")).unwrap();
+    fixture.assert_database(&core.database);
+    let service = MimirService::connect(&core).await.unwrap();
+    let project = format!("answer-hold-{}", Uuid::new_v4());
+    let dir = fixture.root.join(&project);
+    fs::create_dir(&dir).unwrap();
+    let model = dir.join("model.sh");
+    fs::write(&model, r#"#!/usr/bin/env bash
+set -eu
+if [[ -f "$(dirname "$0")/fail-draft" ]]; then
+  echo "fixture draft failure" >&2
+  exit 1
+fi
+jq -c '
+  .experience as $e |
+  if any(.tools[]; .name=="prepare_review") then
+    if .history[0].tool_results[0].result.answers[0].answer != "Use the observation" then
+      error("saved evidence missing")
+    else
+      {message:{kind:"call",name:"prepare_review",arguments_json:({
+        expected_review_revision:$e.review_revision,
+        review:{experience_id:$e.experience.id,experience_revision:$e.revision,
+        reviewer:"fixture",rationale:"Prepared using the saved answer."}}|tojson)},following_messages:[]}
+    end
+  else
+    {message:{kind:"review",rationale:"Background review.",changes_json:"{}"},following_messages:[]}
+  end'
+"#).unwrap();
+    fs::set_permissions(&model, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = dir.join("config.toml");
+    let mut settings: toml::Table =
+        toml::from_str(&fs::read_to_string(fixture.root.join("config.toml")).unwrap()).unwrap();
+    settings["judge"]
+        .as_table_mut()
+        .unwrap()
+        .insert("project".into(), project.clone().into());
+    settings["llm"]["command"] = model.to_str().unwrap().into();
+    settings["email"] = toml::Value::try_from(serde_json::json!({"enabled":false})).unwrap();
+    fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let source = Experience {
+        id: (),
+        project,
+        context: "Observed application behavior".into(),
+        action: "Checked a stored result".into(),
+        outcome: Outcome::Success,
+        source: ObservationSource::ToolResult,
+        evidence: vec!["The check completed".into()],
+        belief_ids: vec![],
+        pattern_id: None,
+        learning_items: vec![],
+        source_records: vec![],
+    };
+    let source = service.create_experience(&source).await.unwrap();
+    let state = dir.join("state");
+    // Force a scan after the answer transaction and before the next CLI
+    // request, without relying on scheduler timing or a live model.
+    let id = source.experience.id;
+    let question = Uuid::new_v4();
+    let saved = serde_json::json!({
+        "remedy":"answer_question", "explanation":"Question", "detail":"",
+        "question_id":question,
+        "answers":[{"question_id":question,"answer":"Use the observation",
+            "question":{"kind":"question","recipient":"user","need":"decision",
+                        "question":"Which evidence?", "context":"Review pending"}}]
+    });
+    let db = mimir_core::db::connect(&core.database).await.unwrap();
+    db.execute("INSERT INTO mimir_review_repair_cases(experience_id,source_revision,remedy) VALUES($1,1,$2)", &[&id,&saved]).await.unwrap();
+    let mut other = source.experience.clone().with_identity(());
+    other.context = "Unrelated pending work".into();
+    let other = service.create_experience(&other).await.unwrap();
+    let mut server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
+    assert_reviewed(&service, other.experience.id).await;
+    assert_eq!(
+        service
+            .get_experience(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reviewed_revision,
+        0,
+        "the watcher published between answer and preparation"
+    );
+    let fail = dir.join("fail-draft");
+    fs::write(&fail, "").unwrap();
+    let refused = answer_repair(&fixture.mimir, &config, &state, id, "\n").await;
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    fs::remove_file(fail).unwrap();
+    let after_failure: Value = db.query_one("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&id]).await.unwrap().get(0);
+    assert_eq!(
+        after_failure, saved,
+        "failed draft replaced the saved answer"
+    );
+    let deferred = answer_repair(&fixture.mimir, &config, &state, id, "\n").await;
+    assert_eq!(deferred.status.code(), Some(3), "{deferred:?}");
+    assert!(String::from_utf8_lossy(&deferred.stdout).contains("Prepared using the saved answer."));
+    server.kill().await.unwrap();
+    fs::remove_file(state.join("judge-runtime.json")).unwrap();
+    let mut server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
+    assert_eq!(
+        service
+            .get_experience(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reviewed_revision,
+        0
+    );
+    let retained: Value = db.query_one("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&id]).await.unwrap().get(0);
+    assert_eq!(retained, saved);
+    let approved = answer_repair(&fixture.mimir, &config, &state, id, "a\n").await;
+    assert!(approved.status.success(), "{approved:?}");
+    assert_reviewed(&service, id).await;
+    server.kill().await.unwrap();
+
+    // The terminal path saves an answer and immediately shows a proposal.
+    // Leaving it pending must expose a draft in diagnosis after a restart.
+    fs::remove_file(state.join("judge-runtime.json")).unwrap();
+    let mut interactive = source.experience.with_identity(());
+    interactive.context = "Operator terminal answer".into();
+    let interactive = service
+        .create_experience(&interactive)
+        .await
+        .unwrap()
+        .experience
+        .id;
+    let open = serde_json::json!({
+        "remedy":"answer_question","explanation":"Question","detail":"",
+        "question_id":Uuid::new_v4(),"dialogue":saved["answers"][0]["question"]
+    });
+    db.execute("INSERT INTO mimir_review_repair_cases(experience_id,source_revision,remedy) VALUES($1,1,$2)", &[&interactive,&open]).await.unwrap();
+    let mut server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
+    let mut term = JudgeTerminal::open(&fixture.mimir, &config, &state, interactive);
+    term.see("^B save answer").await;
+    term.send("Use the observation\x02");
+    term.see("Save exactly these changes?").await;
+    term.send("r");
+    assert_eq!(term.child.wait().await.unwrap().code(), Some(3));
+    server.kill().await.unwrap();
+    fs::remove_file(state.join("judge-runtime.json")).unwrap();
+    let mut server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
+    assert_eq!(
+        service
+            .get_experience(interactive)
+            .await
+            .unwrap()
+            .unwrap()
+            .reviewed_revision,
+        0
+    );
+    let mut browser = JudgeTerminal::launch(&fixture.mimir, &config, &state, &["diagnose"]);
+    browser.see("Draft").await;
+    browser.send("\r");
+    browser.see("Your answer is saved").await;
+    browser.send("\r");
+    browser.see("Save exactly these changes?").await;
+    browser.send("\x13");
+    browser.see("Saved the selected proposal").await;
+    assert_reviewed(&service, interactive).await;
+    server.kill().await.unwrap();
+}

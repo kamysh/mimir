@@ -4,10 +4,11 @@ use super::{
     attempt_control::{Control, Superseded},
     cases,
     config::RuntimeConfig,
+    lifecycle::{self, Mail, Phase, Scan},
     mailbox::{PreparedReview, Reply},
     mcp::{CandidateConflict, Client, McpApplicationError, UndeclaredBeliefCandidate},
     notification,
-    recovery::{Entry, Next, Obstacle, Resolution, Task},
+    recovery::{Entry, Next, Obstacle, Preparation, Resolution, Task},
     repair,
     state::{
         self, DeferredReview, FailureDiagnostic, Remedy, RepairCase, Report, SourceFailure, State,
@@ -658,57 +659,47 @@ pub(super) async fn load_deferrals(
             .await
             .context(cases::Access)?
         {
-            if held
-                .repair
-                .as_ref()
-                .is_some_and(RepairCase::obsolete_request)
-            {
-                let notifier = mimir_notifications::Notifier::new(&settings.email, state.path())?;
-                notification::withdraw_obsolete_request(&notifier, &held)?;
-                cases::release_obsolete_request(db, &held)
-                    .await
-                    .context(cases::Access)?;
-                continue;
-            }
-            if still_deferred(&held, revision, reviewed)
-                || (revision == held.revision
-                    && held
-                        .repair
-                        .as_ref()
-                        .is_some_and(|case| case.dialogue.is_some()))
-            {
-                if held.repair.as_ref().is_some_and(|case| {
-                    case.remedy == Remedy::AnswerQuestion
-                        && case.dialogue.is_none()
-                        && !case.answers.is_empty()
-                }) {
-                    notification::answer_recovered(settings, state.path(), &held)?;
-                    continue;
+            let phase = lifecycle::observe(db, &held, revision, reviewed)
+                .await
+                .context(cases::Access)?;
+            match lifecycle::scan(phase) {
+                Scan::Forget => {
+                    notification::withdraw_obsolete(settings, state.path(), &held)?;
+                    cases::close(db, &held).await.context(cases::Access)?;
                 }
-                if cases::handler_restored(db, &held).await.unwrap_or(false) {
-                    continue;
-                }
-                let mut notice = held.clone();
-                if let Some(case) = notice
-                    .repair
-                    .as_mut()
-                    .filter(|case| case.dialogue.is_none())
-                {
-                    case.diagnostic_id = db.query_opt("SELECT id FROM mimir_failed_review_transcripts WHERE experience_id=$1 AND source_revision=$2 ORDER BY created_at DESC,id DESC LIMIT 1",&[&held.id,&held.revision]).await?.map(|r|r.get(0));
-                }
-                notification::queue_repair(settings, state, &notice);
-                report.deferred_reviews.push(notice);
-            } else {
-                if reviewed == held.revision {
+                Scan::Settle => {
                     if let Err(error) = close_confirmed(settings, state, db, &held).await {
                         eprintln!(
                             "Review saved. Will retry closing case {}: {error:#}",
                             held.id
                         );
                     }
-                } else {
-                    notification::withdraw_obsolete(settings, state.path(), &held)?;
-                    cases::close(db, &held).await.context(cases::Access)?;
+                }
+                Scan::WithdrawThenRun => {
+                    let notifier =
+                        mimir_notifications::Notifier::new(&settings.email, state.path())?;
+                    notification::withdraw_obsolete_request(&notifier, &held)?;
+                    cases::release_obsolete_request(db, &held)
+                        .await
+                        .context(cases::Access)?;
+                }
+                Scan::Eligible => {}
+                Scan::Hold => {
+                    if phase == Phase::Draft {
+                        notification::answer_recovered(settings, state.path(), &held)?;
+                    }
+                    if lifecycle::mail(phase) == Mail::Remind {
+                        let mut notice = held.clone();
+                        if let Some(case) = notice
+                            .repair
+                            .as_mut()
+                            .filter(|case| case.dialogue.is_none())
+                        {
+                            case.diagnostic_id = db.query_opt("SELECT id FROM mimir_failed_review_transcripts WHERE experience_id=$1 AND source_revision=$2 ORDER BY created_at DESC,id DESC LIMIT 1",&[&held.id,&held.revision]).await?.map(|r|r.get(0));
+                        }
+                        notification::queue_repair(settings, state, &notice);
+                    }
+                    report.deferred_reviews.push(held);
                 }
             }
         }
@@ -753,7 +744,7 @@ pub(super) async fn run_controlled(
     let mut report = Report::new("blocked", 0, 0, 0, 0, 0);
     let mut ready = std::collections::VecDeque::new();
     let mut transcripts = std::collections::HashMap::new();
-    let draft_only = turn.draft_only;
+    let draft_only = turn.preparation == Preparation::Provisional;
     let mut prepared = None;
     let backend: Result<Box<dyn Backend + Send>> = match settings.llm.backend {
         super::config::Backend::Api => super::api::ApiBackend::new(&settings.llm).map(|backend| {
@@ -1348,7 +1339,7 @@ async fn run_inner<B: Backend + ?Sized>(
                     attempt.event("question", None, serde_json::to_value(&message)?);
                     let mut case = RepairCase::new(Remedy::AnswerQuestion,
                         "The judge needs an answer before it can finish this review.",
-                        "Answer the question using the repair command. Mimir will restart from the stored source with your answer.".into());
+                        "Answer the question in repair. If the review is pending, Mimir will prepare a draft using your answer for you to approve.".into());
                     case.dialogue = Some(message);
                     case.answers = previous_answers.clone();
                     obstacle = Some(Obstacle::Decision(case));
@@ -1735,7 +1726,12 @@ async fn run_inner<B: Backend + ?Sized>(
             ));
             return Ok(Next::Scan);
         }
-        if turn.draft_only {
+        // AfterAnswer.afterPreparation permits a new genuine question.
+        // Any other failure must leave the answered case intact for reopening.
+        if turn.preparation == Preparation::Provisional
+            || (turn.preparation == Preparation::AfterAnswer
+                && !matches!(&obstacle, Some(Obstacle::Decision(case)) if case.user_question()))
+        {
             client.stop().await;
             let detail = match obstacle {
                 Some(Obstacle::Decision(case)) => {

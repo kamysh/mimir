@@ -498,6 +498,10 @@ stopped. Type a question or correction and press Enter. Press Enter on an
 empty line to ask what is worth remembering. The watcher uses the configured
 model, the recorded evidence, and the conversation so far.
 
+- Press Ctrl-B to save an answer to the original question. If the review is
+  pending, Mimir prepares a draft. Inspect it before pressing Ctrl-S. If you
+  leave, reopen the Draft row in `mimir judge diagnose`. The watcher keeps
+  the answer across restarts and waits for your approval.
 - Tab switches between dialogue, evidence, and the current and previous proposals.
   Use the arrow keys or Page Up and Page Down to scroll.
 - Escape cancels a pending model call. After a failure, Enter retries with the

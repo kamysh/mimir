@@ -61,4 +61,5 @@ diff -u <(
 printf 'Certified dispatcher registry and public request coverage passed.\n'
 
 cd "$repo"
+bash scripts/formal/judge-lifecycle.sh --check
 exec cargo run --quiet --locked --offline --manifest-path "$repo/tools/qa/Cargo.toml" -- formal

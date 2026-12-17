@@ -90,9 +90,7 @@ fn review_failure(
     review: &DeferredReview,
 ) -> Option<Event> {
     let repair = review.repair.as_ref()?;
-    if repair.obsolete_request()
-        || (repair.remedy == state::Remedy::AnswerQuestion && repair.dialogue.is_none())
-    {
+    if super::lifecycle::mail(repair.phase()) != super::lifecycle::Mail::Remind {
         return None;
     }
     let command = repair_command_for(config, state_dir, review.id, review.revision);
@@ -225,7 +223,7 @@ pub(super) fn answer_recovered(
 ) -> Result<()> {
     Notifier::new(&settings.email, state_dir)?.enqueue(&Event {
         source: REVIEW_SOURCE.into(), incident_key: review_key(held), status: EventStatus::Recovery,
-        details: Some("Your answer to this question is saved. Mimir checks the stored review and starts a fresh attempt when review work remains.".into()),
+        details: Some("Your answer is saved. If the review is still pending, open it in mimir judge diagnose to inspect and approve a draft.".into()),
     })?;
     AVAILABLE.notify_one();
     Ok(())

@@ -10,6 +10,8 @@ mod digest;
 mod evidence;
 mod harness;
 mod interaction;
+mod lifecycle;
+mod lifecycle_table;
 mod mailbox;
 mod mcp;
 mod notification;
