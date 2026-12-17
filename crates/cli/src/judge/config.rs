@@ -294,7 +294,7 @@ impl LlmConfig {
 
 // A valid [email] can notify the operator about a broken [judge], [llm],
 // database or logging section. Keep private-file checks on this path too.
-pub(super) fn load_email(explicit: Option<&Path>) -> Result<EmailConfig> {
+pub(crate) fn load_email(explicit: Option<&Path>) -> Result<EmailConfig> {
     let path = resolved_path(explicit)?;
     validate_file_security(&path)?;
     let text = std::fs::read_to_string(&path)?;

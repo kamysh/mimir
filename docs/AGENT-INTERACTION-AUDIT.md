@@ -37,7 +37,7 @@ An unanswered attempt is cleaned up. Other eligible reviews continue.
 | --- | --- |
 | MCP admission and dispatch | `crates/mcp/src/main.rs`, `learning.rs`; closed operation catalogue, repeated fields, required and unknown fields, typed correction replies, database recovery replies. |
 | Shared request decoding | `crates/core/src/json_input.rs`; nested repeated fields are rejected before map construction. |
-| Judge instructions and transports | `judge/interaction.rs`, `review-guidance.txt`, `harness.rs`, `api.rs`; questions, explanations, obstacles, completion claims, complete message order, provider metadata and tool-result pairing. |
+| Judge instructions and transports | `judge/interaction.rs`, `contract.rs`, `review-guidance.txt`, `harness.rs`, `api.rs`. Review content, whole-reply validation, questions, obstacles, provider metadata and tool-result pairing. The older AgentInteraction model does not cover the new review message or its validation. |
 | Judge orchestration | `judge/runner.rs`, `recovery.rs`, `watcher.rs`, `config_events.rs`, `mcp.rs`; source pinning, correction feedback, final readback, fresh attempts, owned children and work notifications. |
 | Operator interaction | `judge/repair.rs`, `cases.rs`, `notification.rs`, `diagnose.rs`, `state.rs`, `transcript.rs`; immediate actionable questions, durable answers, changed source or question, restart, delivery ownership and failed-review transcripts. |
 | Business publication | `core/src/lib.rs`, `learning.rs`, `store.rs`, `store/learning.rs`; supported belief and review publication, document replacement, deletion and transaction boundaries. |

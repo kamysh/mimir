@@ -203,7 +203,7 @@ pub fn check() -> Result<()> {
     let inventory: Value = serde_json::from_str(&read(&root, "docs/FORMAL-INVENTORY.json")?)?;
     let formal = captures(
         r#"(?m)^wireName\s+\w+\s*=\s*"([a-z_]+)""#,
-        &read(&root, "spec/Mimir/ToolCatalog.agda")?,
+        &read(&root, "spec/Mimir/ToolCatalog.lagda.md")?,
     )?;
     let mut advertised = Vec::new();
     for path in ["crates/mcp/src/main.rs", "crates/mcp/src/learning.rs"] {
@@ -359,8 +359,8 @@ pub fn check() -> Result<()> {
         let name = module_name(Path::new(path))?;
         ensure!(reached.contains(&name), "unreachable module {path}");
     }
-    let binding = read(&root, "spec/Mimir/MigrationScriptBinding.agda")?;
-    let manifest = read(&root, "spec/Mimir/Migrations.agda")?;
+    let binding = read(&root, "spec/Mimir/MigrationScriptBinding.lagda.md")?;
+    let manifest = read(&root, "spec/Mimir/Migrations.lagda.md")?;
     let mut paths = Vec::new();
     files(
         &root.join("crates/core/migrations"),
@@ -391,7 +391,7 @@ fn check_agent_interaction(spec: &str, implementation: &str) -> Result<()> {
     let slots = Regex::new(r#"slot "([^"]+)" (\w+)"#)?;
     let declaration =
         Regex::new(r#"(?s)(\w+)\s*=>\s*"([^"]+)",\s*("(?:\\.|[^"\\])*")\s*\{([^}]+)\};"#)?;
-    let field = Regex::new(r"(\w+)\s*:\s*(String|Audience)")?;
+    let field = Regex::new(r"(\w+)\s*:\s*(String|Audience|Option<Need>)")?;
     let mut expected = BTreeMap::new();
     for entry in wire.captures_iter(spec) {
         let kind = &entry[1];
@@ -409,6 +409,7 @@ fn check_agent_interaction(spec: &str, implementation: &str) -> Result<()> {
                 let ty = match &slot[2] {
                     "text" => "String",
                     "audience" => "Audience",
+                    "needField" => "Option<Need>",
                     other => other,
                 };
                 (slot[1].to_owned(), ty.to_owned())

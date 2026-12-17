@@ -136,7 +136,7 @@ pub struct Belief {
     pub memory_type: MemoryType,
     /// Optional project scope. Beliefs tagged with a project can be bulk-deleted
     /// via `delete_project` when that project's work is complete.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Explicit null identifies a global belief. A missing scope cannot establish visibility.
     pub project: Option<String>,
 }
 
@@ -490,6 +490,15 @@ mod tests {
     // ------------------------------------------------------------------
     // Belief — unit tests
     // ------------------------------------------------------------------
+
+    #[test]
+    fn belief_scope_is_explicit_even_when_global() {
+        let mut belief = Belief::new("scope".into(), 0.5, 0.5).unwrap();
+        let global = serde_json::to_value(&belief).unwrap();
+        assert_eq!(global.get("project"), Some(&serde_json::Value::Null));
+        belief.project = Some("local".into());
+        assert_eq!(serde_json::to_value(&belief).unwrap()["project"], "local");
+    }
 
     #[test]
     fn belief_construction() {

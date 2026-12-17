@@ -282,7 +282,7 @@ The tests demonstrate storage, review, correction, and retrieval mechanisms.
 They do not yet demonstrate sustained improvement in future agent decisions.
 
 Sources: [[file:claude-code-setup/skill/SKILL.md][agent skill]],
-[[file:claude-code-setup/mimir-judge-experiential/run.sh][old runner wrapper]], and
+the old experiential runner wrapper, and
 [[file:../tests/learning_runner.py][end-to-end runner test]].
 
 * Active installation and local side effects

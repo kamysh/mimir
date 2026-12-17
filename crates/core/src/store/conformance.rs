@@ -268,6 +268,60 @@ mod tests {
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
     #[tokio::test]
+    async fn backfill_rechecks_selection_and_rolls_back_a_late_failure() -> Result<()> {
+        let config = isolation::fixture().database_config();
+        let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
+        let project = format!("backfill-fixture-{}", Uuid::new_v4());
+        let mut ids = Vec::new();
+        for label in ["one", "two"] {
+            ids.push(
+                store
+                    .insert_belief(&Belief::new_in_project(
+                        label.into(),
+                        0.8,
+                        0.7,
+                        project.clone(),
+                    )?)
+                    .await?
+                    .id,
+            );
+        }
+        let before = store.missing_vectors().await?;
+        let mut batch: Vec<_> = before
+            .clone()
+            .into_iter()
+            .map(|(id, text)| (id, text, vec![1.0, 0.0]))
+            .collect();
+        ensure!(
+            ids.iter().all(|id| before.contains_key(id)),
+            "missing selection lost its sources"
+        );
+        batch.last_mut().unwrap().2.clear();
+        ensure!(
+            store.publish_missing_vectors(&batch).await.is_err(),
+            "empty vector accepted"
+        );
+        ensure!(
+            store.missing_vectors().await? == before,
+            "part of a failed backfill became visible"
+        );
+        batch.last_mut().unwrap().2 = vec![1.0, 0.0];
+        store.delete_belief(ids[0]).await?;
+        ensure!(
+            store.publish_missing_vectors(&batch).await.is_err(),
+            "deleted source accepted"
+        );
+        let stored = store.list_embedded_belief_ids().await?;
+        ensure!(
+            ids.iter().all(|id| !stored.contains(id)),
+            "revoked batch published vectors"
+        );
+        store.delete_belief(ids[1]).await?;
+        Ok(())
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
     async fn retirement_grace_and_batch_rollback() -> Result<()> {
         let config = isolation::fixture().database_config();
         let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
@@ -296,9 +350,7 @@ mod tests {
             targets.push(target.id);
         }
         let threshold = Probability::new(0.3)?;
-        let recent = store
-            .sweep_defeated(Some(&project), threshold, chrono::Duration::hours(1))
-            .await?;
+        let recent = store.sweep_defeated(Some(&project), threshold, 1.0).await?;
         ensure!(recent == 0, "new defeats must receive the configured grace");
         if let Ok(mut client) = store.client.try_lock() {
             let fixture = client.transaction().await?;
@@ -318,9 +370,7 @@ mod tests {
         } else {
             anyhow::bail!("retirement fixture client unexpectedly in use");
         }
-        let result = store
-            .sweep_defeated(Some(&project), threshold, chrono::Duration::zero())
-            .await;
+        let result = store.sweep_defeated(Some(&project), threshold, 0.0).await;
         let error = store
             .client
             .lock()
@@ -341,12 +391,7 @@ mod tests {
                 "retirement rollback must restore every target"
             );
         }
-        ensure!(
-            store
-                .sweep_defeated(Some(&project), threshold, chrono::Duration::zero())
-                .await?
-                == 2
-        );
+        ensure!(store.sweep_defeated(Some(&project), threshold, 0.0).await? == 2);
         Ok(())
     }
 
@@ -785,6 +830,8 @@ mod tests {
             .unwrap();
         assert_eq!(child.parent_id, Some(published[0].id));
         assert_eq!(service.clear_document(path).await.unwrap(), 2);
+        // The fixture also owns the legacy belief and its two-dimensional vector.
+        assert!(service.delete_belief(belief.id).await.unwrap());
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]

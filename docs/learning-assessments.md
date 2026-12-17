@@ -175,7 +175,7 @@ legacy-feedback overlap, history paging and unchanged generic probability.
 MCP tests exercise capability discovery, typed review dispatch, numeric reads
 and history alongside the existing learning cycle. Core property checks cover
 score bounds and finite-value validation. The aggregate formal entrypoint is
-`agda Mimir.agda` from `spec/` in the repository's Nix environment.
+`agda Mimir.lagda.md` from `spec/` in the repository's Nix environment.
 
 Automatic extraction, later-outcome discovery, reviewer self-trigger prevention,
 the harness UI and live model calibration remain subsequent harness work.

@@ -13,6 +13,23 @@ produce two links. Removing that pair removes both links.
 
 [Why a published belief starts with a zero-weight link](BeliefEmbedding.lagda.md#why-the-source-link-has-zero-evidence-weight)
 
+## Design choice
+
+A passage can be cited without increasing confidence. Keep the evidence weight on
+the relationship so the same passage can play different roles in different claims.
+A change to weighted evidence and its effect on the belief must become visible
+together.
+
+**Example.** A paragraph defines a term but supplies no independent confirmation.
+A zero weight makes the definition available to a reader without counting it as a
+second observation.
+
+**Tradeoffs.** Assigning one weight to the entire paragraph would simplify updates
+but would treat every citation as equally strong. A separate link costs storage
+and supports independent judgments.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 -- GROUNDS writes and their numerical consequences share the learning lock and

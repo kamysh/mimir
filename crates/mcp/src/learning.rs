@@ -19,7 +19,7 @@ pub fn tools() -> Vec<Value> {
         {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"belief"},"key":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"memory_type":{"enum":["Fact","Experiential"]},"supporting_passage_id":{"type":"string","format":"uuid","description":"Existing UUID of an indexed passage supporting this new belief. Find it with query_document and read the passage; similarity alone is not support. Required before creating a belief; no partial belief is saved on preparation failure."}},"required":["kind","key","content","supporting_passage_id"]},
         {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"pattern"},"key":{"type":"string","minLength":1},"situation":{"type":"string","minLength":1},"approach":{"type":"string","minLength":1}},"required":["kind","key","situation","approach"]}
     ]});
-    let axis = |minimum| json!({"type":"object","additionalProperties":false,"properties":{"value":{"type":["number","null"],"minimum":minimum,"maximum":1},"weight":{"type":"number","minimum":0,"maximum":1}},"required":["value","weight"]});
+    let axis = |minimum| json!({"type":"object","additionalProperties":false,"properties":{"value":{"type":["number","null"],"minimum":minimum,"maximum":1},"weight":{"type":"number","minimum":0,"maximum":1}},"required":["weight"]});
     let assessment = json!({"type":"object","additionalProperties":false,"properties":{
         "target":target,"scope":{"type":"string","minLength":1},"rubric":{"type":"string","minLength":1},
         "correctness":axis(0),"usefulness":axis(-1),"rationale":{"type":"string","minLength":1},
@@ -69,7 +69,7 @@ pub fn tools() -> Vec<Value> {
                 "candidate_links":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"from":target,"to":target,"relation":{"enum":["Supports","Defeats","Causes","Contradicts"]},"weight":{"type":"number","minimum":0,"maximum":1}},"required":["from","to","relation","weight"]}}},"required":["experience_id","experience_revision","reviewer","rationale"]}},"required":["review","expected_review_revision"]}}),
         json!({"name":"get_experience","description":"Inspect current experience and revision tokens for safe correction or review.","inputSchema":{"type":"object","properties":{"id":uuid},"required":["id"]}}),
         json!({"name":"experience_history","description":"Inspect immutable experience and review versions, including superseded judgments and their rationale.","inputSchema":{"type":"object","properties":{"id":uuid},"required":["id"]}}),
-        json!({"name":"query_learning_context","description":"Retrieve relevant beliefs and situation-matched procedures with outcome counts and Beta(1,1) success estimates. Agent reports and unknown outcomes do not count as measured success. Counts include current experience versions in this project only; retrieval is not successful use. Pattern matching is lexical; beliefs use existing hybrid retrieval. The reply carries semantic_search availability: lexical/graph results obtained without semantic retrieval are degraded, not complete.","inputSchema":{"type":"object","properties":{"context":{"type":"string"},"project":{"type":"string"},"limit":{"type":"integer","minimum":1,"description":"Optional positive result count. Omit for all matching beliefs and patterns; zero is invalid."}},"required":["context","project"]}}),
+        json!({"name":"query_learning_context","description":"Retrieve relevant beliefs and situation-matched procedures with outcome counts and Beta(1,1) success estimates. Agent reports and unknown outcomes do not count as measured success. Counts include current experience versions in this project only; retrieval is not successful use. Pattern matching is lexical; beliefs use existing hybrid retrieval. The reply carries semantic_search availability: lexical/graph results obtained without semantic retrieval are degraded, not complete.","inputSchema":{"type":"object","properties":{"context":{"type":"string"},"project":{"type":"string"},"limit":{"type":"integer","minimum":1,"description":"Optional positive result count. Omit for all matching beliefs and patterns; zero is invalid. Results larger than 1 MiB are refused with guidance to narrow the search."}},"required":["context","project"]}}),
     ]
 }
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a Value> {
@@ -95,11 +95,13 @@ fn limit(args: &Value) -> Result<Option<usize>> {
         })
         .transpose()
 }
+pub fn capabilities() -> Value {
+    json!({"contract_version":3,"source_coverage":true,"assessment_model_version":1,"typed_learning_items":true,"revision_owned_assessments":true,"legacy_graph_probability_unchanged":true})
+}
+
 pub async fn call(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     Ok(match name {
-        "learning_capabilities" => {
-            json!({"contract_version":3,"source_coverage":true,"assessment_model_version":1,"typed_learning_items":true,"revision_owned_assessments":true,"legacy_graph_probability_unchanged":true})
-        }
+        "learning_capabilities" => capabilities(),
         "get_lesson_assessment" => {
             svc.lesson_assessment(
                 text(args, "project")?,

@@ -14,9 +14,26 @@ excludes superseded review versions and orders active versions by creation
 time and revision. Equal keys retain observation order. Omitting the count
 returns all matching reviews after the requested offset.
 
-[The application's read operation](GraphReadProtocol.agda) projects this
+[The application's read operation](GraphReadProtocol.lagda.md) projects this
 contract. [The Rust store](../../crates/core/src/store/learning.rs) holds one
 read-only snapshot while reading the belief, links, reviews, and origins.
+
+## Design choice
+
+Distinguish a direct instruction or document from a conclusion drawn by reviewing
+an incident. Keep the source and the supporting passage with the claim. Prepare
+required search data before publishing. A caller must be able to follow a claim
+back to the evidence that justified it.
+
+**Example.** A deployment guide requires a backup. Store the guide reference and
+the paragraph that says so. A single successful deployment cannot by itself
+establish that the guide requires a backup.
+
+**Tradeoffs.** Saving free text immediately is fast and can work without a
+document index. It leaves the reader unable to check authority. Requiring support
+can delay publication but permits later explanation and correction.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}

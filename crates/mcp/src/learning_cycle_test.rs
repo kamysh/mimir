@@ -78,6 +78,32 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
             == "unresolved",
         "coverage receipt missing"
     );
+    // Two wire names can denote the same assigned item. A failed correction
+    // must preserve the active review as well as the source revision.
+    let named = receipt["extracted_items"][0].clone();
+    let mut identified = named.clone();
+    identified.as_object_mut().unwrap().remove("key");
+    identified["id"] = item_id;
+    let mut correction = saved["experience"].clone();
+    correction["learning_items"] = json!([named, identified]);
+    let error = handle_tool_call(
+        &service,
+        "record_experience",
+        &json!({"experience":correction,"expected_revision":1}),
+    )
+    .await
+    .unwrap_err();
+    ensure!(
+        error.is::<mimir_core::validation::Refusal>(),
+        "canonical duplicate must be correctable"
+    );
+    let unchanged = handle_tool_call(&service, "get_experience", &json!({"id":source_id})).await?;
+    ensure!(
+        unchanged["revision"] == 1
+            && unchanged["reviewed_revision"] == 1
+            && unchanged["review_revision"] == 1,
+        "refused correction displaced a review"
+    );
     let tools = tools_list();
     for required in [
         "record_experience",
@@ -192,13 +218,16 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
             "correctness":{"value":1.0,"weight":1.0}, "usefulness":{"value":1.0,"weight":1.0},
             "evidence_indices":[0], "rationale":"scope refusal fixture"
         }]);
+        // A project read includes global beliefs seeded by other fixture tests.
+        let before = handle_tool_call(&service,"list_beliefs",&json!({"project":project})).await?;
+        ensure!(before.is_array(), "expected a full list before refusal");
         let refused = handle_tool_call(&service, "review_experience", &json!({"review":wrong_project,"expected_review_revision":0}))
             .await.expect_err("a review changed another project's belief");
         let refusal = refused.downcast_ref::<mimir_core::validation::Refusal>().expect("wrong-project reference did not remain correctable input");
         ensure!(matches!(refusal.fault.code, mimir_core::validation::Code::WrongIdentity), "wrong-project reference lost its identity diagnostic");
         ensure!(refusal.fault.message.contains(&foreign.id.to_string()) && refusal.fault.message.contains(&project), "correction omitted the offending belief or expected project");
         ensure!(handle_tool_call(&service,"get_experience",&json!({"id":id})).await?["review_revision"] == 0, "rejected review was committed");
-        ensure!(handle_tool_call(&service,"list_beliefs",&json!({"project":project})).await?.as_array().is_some_and(Vec::is_empty), "refused review left a belief candidate behind");
+        ensure!(handle_tool_call(&service,"list_beliefs",&json!({"project":project})).await? == before, "refused review left a belief candidate behind");
         ensure!(handle_tool_call(&service,"list_patterns",&json!({"project":project})).await?.as_array().is_some_and(Vec::is_empty), "refused review left a pattern candidate behind");
         let applied = handle_tool_call(
             &service,

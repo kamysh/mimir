@@ -1,6 +1,6 @@
 # The agent interaction contract
 
-An agent may investigate an open-ended problem, ask for information, explain
+The transport can represent a finding, ask for information, explain
 its reasoning, describe an obstacle, or claim that its work is complete. Each
 of these acts needs a distinct message and an application-owned continuation.
 An empty list of tool calls supplies none of those meanings.
@@ -9,6 +9,26 @@ This module defines the conversation envelope. Tool arguments remain JSON
 text for the ordinary application decoder. Questions, context, explanations
 and proposed remedies are unrestricted text. The contract makes no prediction
 about which conclusion an investigation will reach.
+
+## Design choice
+
+Mimir owns persistence. A judge supplies its assessment, asks for permitted
+evidence or identifies a specific decision that requires a person. Check the
+entire response before acting. Give a precise correction once, then report a
+protocol error if correction fails. A stored handoff from an older version can be
+retried from the evidence.
+
+**Example.** The judge writes “please submit this for me” after a useful
+explanation. The application has no complete finding to save. Ask the judge for
+the missing structured decision. The person has no fact to supply. In contrast,
+only the operator may know which of two conflicting reports was withdrawn.
+
+**Tradeoffs.** Inferring a review from prose could save another model call but
+invents a decision. Sending every failure to a person preserves control but asks
+people to repair transport errors. Bounded correction costs another turn and
+reserves human attention for actual decisions.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -33,7 +53,7 @@ import Mimir.JsonObjects as Objects
 import Mimir.Validation as Validation
 
 data Kind : Set where
-  invoke question explanation obstruction completion : Kind
+  invoke question explanation obstruction completion assessment : Kind
 
 -- Every declared capability must appear in the response schema. Extending
 -- Kind without extending the schema inventory leaves everyKind incomplete.
@@ -42,7 +62,7 @@ data Member (wanted : Kind) : List Kind → Set where
   there : ∀ other {rest} → Member wanted rest → Member wanted (other ∷ rest)
 
 kinds : List Kind
-kinds = invoke ∷ question ∷ explanation ∷ obstruction ∷ completion ∷ []
+kinds = invoke ∷ question ∷ explanation ∷ obstruction ∷ completion ∷ assessment ∷ []
 
 everyKind : ∀ kind → Member kind kinds
 everyKind invoke = here _
@@ -50,6 +70,7 @@ everyKind question = there _ (here _)
 everyKind explanation = there _ (there _ (here _))
 everyKind obstruction = there _ (there _ (there _ (here _)))
 everyKind completion = there _ (there _ (there _ (there _ (here _))))
+everyKind assessment = there _ (there _ (there _ (there _ (there _ (here _)))))
 
 data Audience : Set where host user : Audience
 
@@ -66,21 +87,40 @@ readAudience raw = V.asString raw >>= λ name → choose name
   ... | no _ with name ≟Text toList "user"
   ...   | yes _ = inj₂ user
   ...   | no _ = inj₁ (Validation.fault [] Validation.malformedInput
-    "Choose host for information the application can obtain, or user for a decision that belongs to the user.")
+    "Only user is a valid recipient for a new question.")
+
+data NeedKind : Set where fact decision : NeedKind
+
+needName : NeedKind → Text
+needName fact = toList "missing_fact"
+needName decision = toList "decision"
+
+readNeed : V.Value → Validation.Fault ⊎ NeedKind
+readNeed raw = V.asString raw >>= choose
+  where
+  choose : Text → Validation.Fault ⊎ NeedKind
+  choose name with name ≟Text needName fact
+  ... | yes _ = inj₂ fact
+  ... | no _ with name ≟Text needName decision
+  ...   | yes _ = inj₂ decision
+  ...   | no _ = inj₁ (Validation.fault (Validation.key "need" ∷ []) Validation.malformedInput
+    "Identify a missing_fact or decision.")
 
 data Message : Set where
   call : (name argumentsJSON : Text) → Message
-  ask : Audience → (questionText context : Text) → Message
+  ask : Audience → NeedKind → (questionText context : Text) → Message
   explain : (reasoning : Text) → Message
   blocked : Audience → (reason requestedRemedy : Text) → Message
   claim : (explanation : Text) → Message
+  review : (rationale changesJSON : Text) → Message
 
 kindOf : Message → Kind
 kindOf (call _ _) = invoke
-kindOf (ask _ _ _) = question
+kindOf (ask _ _ _ _) = question
 kindOf (explain _) = explanation
 kindOf (blocked _ _ _) = obstruction
 kindOf (claim _) = completion
+kindOf (review _ _) = assessment
 
 wireName : Kind → Text
 wireName invoke = toList "call"
@@ -88,30 +128,33 @@ wireName question = toList "question"
 wireName explanation = toList "explanation"
 wireName obstruction = toList "obstacle"
 wireName completion = toList "completion_claim"
+wireName assessment = toList "review"
 
-data FieldType : Set where text audience : FieldType
+data FieldType : Set where text audience needField : FieldType
 record Field : Set where
   constructor slot
   field name : String; type : FieldType
 
 layout : Kind → List Field
 layout invoke = slot "name" text ∷ slot "arguments_json" text ∷ []
-layout question = slot "recipient" audience ∷ slot "question" text ∷ slot "context" text ∷ []
+layout question = slot "recipient" audience ∷ slot "need" needField ∷ slot "question" text ∷ slot "context" text ∷ []
 layout explanation = slot "reasoning" text ∷ []
 layout obstruction = slot "recipient" audience ∷ slot "reason" text ∷ slot "requested_remedy" text ∷ []
 layout completion = slot "explanation" text ∷ []
+layout assessment = slot "rationale" text ∷ slot "changes_json" text ∷ []
 
 pair : String → Text → Text × V.Value
 pair key value = toList key , V.string value
 
 body : Message → List (Text × V.Value)
 body (call name arguments) = pair "name" name ∷ pair "arguments_json" arguments ∷ []
-body (ask recipient questionText context) = pair "recipient" (audienceName recipient) ∷
-  pair "question" questionText ∷ pair "context" context ∷ []
+body (ask recipient need questionText context) = pair "recipient" (audienceName recipient) ∷
+  pair "need" (needName need) ∷ pair "question" questionText ∷ pair "context" context ∷ []
 body (explain reasoning) = pair "reasoning" reasoning ∷ []
 body (blocked recipient reason remedy) = pair "recipient" (audienceName recipient) ∷
   pair "reason" reason ∷ pair "requested_remedy" remedy ∷ []
 body (claim conclusion) = pair "explanation" conclusion ∷ []
+body (review why changes) = pair "rationale" why ∷ pair "changes_json" changes ∷ []
 
 encode : Message → V.Value
 encode message = V.object (pair "kind" (wireName (kindOf message)) ∷ body message)
@@ -130,20 +173,26 @@ readKind name with name ≟Text wireName invoke
 ...       | yes _ = inj₂ obstruction
 ...       | no _ with name ≟Text wireName completion
 ...         | yes _ = inj₂ completion
-...         | no _ = inj₁ (Validation.fault (Validation.key "kind" ∷ []) Validation.malformedInput
-  "Use call, question, explanation, obstacle, or completion_claim. State the message explicitly.")
+...         | no _ with name ≟Text wireName assessment
+...           | yes _ = inj₂ assessment
+...           | no _ = inj₁ (Validation.fault (Validation.key "kind" ∷ []) Validation.malformedInput
+  "Return a review, an evidence request or a typed question for a person.")
 
 decodeBody : Kind → V.Object.View → Validation.Fault ⊎ Message
 decodeBody invoke fields = requiredText "name" fields >>= λ name →
   requiredText "arguments_json" fields >>= λ args → inj₂ (call name args)
 decodeBody question fields = V.required (toList "recipient") readAudience fields >>= λ recipient →
+  V.required (toList "need") readNeed fields >>= λ need →
   requiredText "question" fields >>= λ questionText →
-  requiredText "context" fields >>= λ context → inj₂ (ask recipient questionText context)
+  requiredText "context" fields >>= λ context → inj₂ (ask recipient need questionText context)
 decodeBody explanation fields = requiredText "reasoning" fields >>= λ reasoning → inj₂ (explain reasoning)
 decodeBody obstruction fields = V.required (toList "recipient") readAudience fields >>= λ recipient →
   requiredText "reason" fields >>= λ reason →
   requiredText "requested_remedy" fields >>= λ remedy → inj₂ (blocked recipient reason remedy)
 decodeBody completion fields = requiredText "explanation" fields >>= λ conclusion → inj₂ (claim conclusion)
+
+decodeBody assessment fields = requiredText "rationale" fields >>= λ why →
+  requiredText "changes_json" fields >>= λ changes → inj₂ (review why changes)
 
 allowed : Kind → List Text
 allowed kind = toList "kind" ∷ map (λ f → toList (Field.name f)) (layout kind)
@@ -164,17 +213,22 @@ object fields = V.object (map (λ { (key , value) → toList key , value }) fiel
 
 fieldSchema : FieldType → V.Value
 fieldSchema text = object (("type" , V.string (toList "string")) ∷ [])
+fieldSchema needField = object (("type" , V.string (toList "string")) ∷
+  ("enum" , V.array (V.string (needName fact) ∷ V.string (needName decision) ∷ [])) ∷ [])
 fieldSchema audience = object (("type" , V.string (toList "string")) ∷
   ("enum" , V.array (V.string (audienceName host) ∷ V.string (audienceName user) ∷ [])) ∷ [])
 
-branchSchema : Kind → V.Value
-branchSchema kind = object
+branchWith : (FieldType → V.Value) → Kind → V.Value
+branchWith describe kind = object
   (("type" , V.string (toList "object")) ∷
    ("additionalProperties" , V.boolean false) ∷
    ("properties" , object (("kind" , object (("type" , V.string (toList "string")) ∷
        ("enum" , V.array (V.string (wireName kind) ∷ [])) ∷ [])) ∷
-       map (λ f → Field.name f , fieldSchema (Field.type f)) (layout kind))) ∷
+       map (λ f → Field.name f , describe (Field.type f)) (layout kind))) ∷
    ("required" , V.array (map V.string (allowed kind))) ∷ [])
+
+branchSchema : Kind → V.Value
+branchSchema = branchWith fieldSchema
 
 messageSchema : V.Value
 messageSchema = object (("type" , V.string (toList "object")) ∷
@@ -189,15 +243,18 @@ record Response : Set where
 contents : Response → List Message
 contents (messages first rest) = first ∷ rest
 
-responseSchema : V.Value
-responseSchema = object
+envelope : V.Value → V.Value → V.Value
+envelope first following = object
   (("type" , V.string (toList "object")) ∷
    ("additionalProperties" , V.boolean false) ∷
    ("required" , V.array (V.string (toList "message") ∷
      V.string (toList "following_messages") ∷ [])) ∷
-   ("properties" , object (("message" , messageSchema) ∷
+   ("properties" , object (("message" , first) ∷
      ("following_messages" , object
-       (("type" , V.string (toList "array")) ∷ ("items" , messageSchema) ∷ [])) ∷ [])) ∷ [])
+       (("type" , V.string (toList "array")) ∷ ("items" , following) ∷ [])) ∷ [])) ∷ [])
+
+responseSchema : V.Value
+responseSchema = envelope messageSchema messageSchema
 
 encodeResponse : Response → V.Value
 encodeResponse response = object
@@ -218,6 +275,8 @@ data Fits : List Field → List (Text × V.Value) → Set where
   empty : Fits [] []
   textual : ∀ name value {rest actual} → Fits rest actual →
     Fits (slot name text ∷ rest) (pair name value ∷ actual)
+  identified : ∀ name need {rest actual} → Fits rest actual →
+    Fits (slot name needField ∷ rest) (pair name (needName need) ∷ actual)
   addressed : ∀ name recipient {rest actual} → Fits rest actual →
     Fits (slot name audience ∷ rest) (pair name (audienceName recipient) ∷ actual)
 
@@ -227,33 +286,36 @@ data Conforms (kind : Kind) : V.Value → Set where
 
 encodingFitsSchema : ∀ message → Conforms (kindOf message) (encode message)
 encodingFitsSchema (call name args) = shaped _ (textual _ _ (textual _ _ empty))
-encodingFitsSchema (ask recipient questionText context) =
-  shaped _ (addressed _ recipient (textual _ _ (textual _ _ empty)))
+encodingFitsSchema (ask recipient need questionText context) =
+  shaped _ (addressed _ recipient (identified _ need (textual _ _ (textual _ _ empty))))
 encodingFitsSchema (explain reasoning) = shaped _ (textual _ _ empty)
 encodingFitsSchema (blocked recipient reason remedy) =
   shaped _ (addressed _ recipient (textual _ _ (textual _ _ empty)))
 encodingFitsSchema (claim conclusion) = shaped _ (textual _ _ empty)
+encodingFitsSchema (review why changes) = shaped _ (textual _ _ (textual _ _ empty))
 
 -- An instruction cannot require an unnamed, unrepresentable response.
 instruction : Kind → Text
-instruction invoke = toList "Request tools using call with name and arguments_json. The application executes the call and returns its result."
-instruction question = toList "When information or a decision is needed, send question with its context and recipient. The application obtains an answer and returns it."
-instruction explanation = toList "Use explanation to communicate reasoning. An explanation keeps the investigation open."
-instruction obstruction = toList "Use obstacle to explain what prevents progress, who can address it, and the requested remedy. The application owns the continuation."
-instruction completion = toList "Use completion_claim to explain why the task is finished. The application checks its completion condition."
+instruction invoke = toList "Use call for evidence reads only. Give name and arguments_json. Do not request a save."
+instruction question = toList "Set need to missing_fact or decision. Use Which, What, When, Where, Who, Why or Did for a missing fact. Use Which, What, Should or Would you like for a decision. Ask one direct question ending in ? and explain why the answer matters in context."
+instruction explanation = toList "Put the explanation in rationale. A progress message is invalid."
+instruction obstruction = toList "Obstacles are historical records only. Return a finding or identify the missing input in a question."
+instruction completion = toList "A completion claim cannot replace the finding."
+instruction assessment = toList "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Use {} for no changes. Mimir supplies identity and revisions and saves the finding. Send reads separately. Only one optional user question may follow a review."
 
-instructions : List Text
-instructions = map instruction kinds
 
 -- Both laws range over all messages and unrestricted content.
 roundTrip : ∀ message → decode (encode message) ≡ inj₂ message
 roundTrip (call name args) = refl
-roundTrip (ask host questionText context) = refl
-roundTrip (ask user questionText context) = refl
+roundTrip (ask host fact questionText context) = refl
+roundTrip (ask host decision questionText context) = refl
+roundTrip (ask user fact questionText context) = refl
+roundTrip (ask user decision questionText context) = refl
 roundTrip (explain reasoning) = refl
 roundTrip (blocked host reason remedy) = refl
 roundTrip (blocked user reason remedy) = refl
 roundTrip (claim conclusion) = refl
+roundTrip (review why changes) = refl
 
 arrayRoundTrip : ∀ offset messages →
   Record.readElementsFrom offset decode (map encode messages) ≡ inj₂ messages
@@ -303,19 +365,92 @@ instructionRepresentable : ∀ (adapter : Adapter) response →
   Adapter.incoming adapter (Adapter.outgoing adapter response) ≡ inj₂ response
 instructionRepresentable = Adapter.preservesMeaning
 
+```
+
+## Give the evaluator only the choices it can use
+
+Mimir needs to recognize a historical request for the host to act so it can
+explain why a review stalled. Advertising that same request for a new turn
+would invite the evaluator to repeat it. Keep the full reader vocabulary.
+Generate a smaller request schema and matching instructions for the task.
+Both use the same field names. Only a person can receive a new question.
+Obstacles, progress and completion claims are unavailable in both modes.
+For example, a passed check with no further action warrants a review with
+empty changes. An obstacle can express the same conclusion while forcing
+someone to respond. Removing this redundant option keeps one path for
+requesting human input. Require a need on new questions. The stored dialogue
+keeps its original question and context. Reading an old case never treats it
+as a newly admitted reply. A historical question without a need remains
+readable in the case store but cannot be submitted as a new model message.
+
+**Example.** In automatic review, the evaluator can send a finding and a
+question. In preparation it returns a single draft through the preparation
+operation. Supplying the automatic instructions to both tasks could invite
+an unintended save. Separate instructions cost an extra distinction at
+prompt construction. Even a reply matching the field schema must pass
+[whole-turn admission](ReviewDecision.lagda.md) for order, tool identity,
+authority, nonblank text and validated changes.
+
+```agda
+data Purpose : Set where assess prepareDraft : Purpose
+
+offered : Purpose → List Kind
+offered assess = assessment ∷ invoke ∷ question ∷ []
+offered prepareDraft = invoke ∷ question ∷ []
+
+continuations : Purpose → List Kind
+continuations assess = invoke ∷ question ∷ []
+continuations prepareDraft = invoke ∷ []
+
+liveField : FieldType → V.Value
+liveField needField = fieldSchema needField
+liveField text = fieldSchema text
+liveField audience = object (("type" , V.string (toList "string")) ∷
+  ("enum" , V.array (V.string (audienceName user) ∷ [])) ∷ [])
+
+choices : List Kind → V.Value
+choices options = object (("type" , V.string (toList "object")) ∷
+  ("anyOf" , V.array (map (branchWith liveField) options)) ∷ [])
+
+requestSchema : Purpose → V.Value
+requestSchema purpose = envelope (choices (offered purpose)) (choices (continuations purpose))
+
+guidance : Purpose → Kind → Text
+guidance prepareDraft invoke = toList "Use call with name and arguments_json. Read evidence separately. To propose a draft call prepare_review alone. Explain evidence and uncertainty. A draft is never saved automatically."
+guidance _ kind = instruction kind
+
+directions : Purpose → List Text
+directions purpose = toList "Return one object containing message and following_messages. Use an empty array when there are no following messages. Keep calls to read evidence separate from a finding. Never ask anyone to save or confirm a tool call." ∷
+  map (guidance purpose) (offered purpose)
+
 record Prompt : Set where
-  constructor prepared
-  field adapter : Adapter; taskContext : Text
+  constructor forTask
+  field purpose : Purpose
+        adapter : Adapter
+        taskContext : Text
+
+prepared : Adapter → Text → Prompt
+prepared = forTask assess
 
 promptValue : Prompt → V.Value
 promptValue prompt = object
-  (("instructions" , V.array (map V.string instructions)) ∷
+  (("instructions" , V.array (map V.string (directions (Prompt.purpose prompt)))) ∷
    ("task_context" , V.string (Prompt.taskContext prompt)) ∷
-   ("response_schema" , Adapter.declaredShape (Prompt.adapter prompt)) ∷ [])
+   ("response_schema" , requestSchema (Prompt.purpose prompt)) ∷ [])
 
-promptUsesCheckedSchema : ∀ adapter context →
-  Adapter.declaredShape (Prompt.adapter (prepared adapter context)) ≡ responseSchema
-promptUsesCheckedSchema adapter context = Adapter.shapeAgrees adapter
+offeredCanBeRead : ∀ purpose kind → Member kind (offered purpose) → Member kind kinds
+offeredCanBeRead _ kind _ = everyKind kind
+
+noObstacle : ∀ purpose → Member obstruction (offered purpose) → ⊥
+noObstacle assess (there _ (there _ (there _ ())))
+noObstacle prepareDraft (there _ (there _ ()))
+
+onlyAutomaticFinding : ∀ purpose → Member assessment (offered purpose) → purpose ≡ assess
+onlyAutomaticFinding assess _ = refl
+onlyAutomaticFinding prepareDraft (there _ (there _ ()))
+
+promptUsesCheckedSchema : ∀ prompt → Adapter.declaredShape (Prompt.adapter prompt) ≡ responseSchema
+promptUsesCheckedSchema prompt = Adapter.shapeAgrees (Prompt.adapter prompt)
 
 promptResponsePreservesMeaning : ∀ prompt response →
   Adapter.incoming (Prompt.adapter prompt)
@@ -323,7 +458,7 @@ promptResponsePreservesMeaning : ∀ prompt response →
 promptResponsePreservesMeaning prompt = Adapter.preservesMeaning (Prompt.adapter prompt)
 ```
 
-The provider boundary must use an adapter satisfying this contract. The
-dispatcher must handle every decoded message. Questions and obstacles keep
-their explanation and recipient. A completion claim still requires the
-application's independent completion evidence.
+The provider must use the task-specific instructions and request schema.
+The adapter can also identify broader historical messages for error reporting.
+A completion claim is refused. Mimir establishes the status of a possibly
+saved review by reading it back independently.

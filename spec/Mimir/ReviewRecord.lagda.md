@@ -21,21 +21,38 @@ and links. Extracted identities and quotations remain tied to the original
 observations. The corrected review, updated assessments, and affected
 belief values become visible together on commit.
 
-[ReviewPlanning](ReviewPlanning.agda) checks the source, freshness, and
-replay conditions. [ReviewPreparationPublication](ReviewPreparationPublication.agda)
+[ReviewPlanning](ReviewPlanning.lagda.md) checks the source, freshness, and
+replay conditions. [ReviewPreparationPublication](ReviewPreparationPublication.lagda.md)
 connects the new review to the approved contributions and links.
-[LearningOperations](LearningOperations.agda) supplies the transaction and
+[LearningOperations](LearningOperations.lagda.md) supplies the transaction and
 requires a commit for a fresh result. New beliefs also require
 [prepared grounding and embedding](ReviewBeliefPreparation.lagda.md).
 [The Rust store](../../crates/core/src/store/learning.rs) rechecks both
 revisions inside the locked transaction before accepting a changed review.
+
+## Design choice
+
+A decision applies to one version of an observation. Validate scope, targets and
+previous decision before changing shared knowledge. Replace the old contribution
+as a unit. Keep history for explanation. An exact replay returns the existing
+result without adding a second contribution.
+
+**Example.** Two reviewers start with the same revision. One saves a correction.
+The second must see that change before replacing it. Resending the first identical
+request after a lost response must not multiply its influence.
+
+**Tradeoffs.** Appending every decision is easy to audit but leaves superseded
+conclusions active. Tracking which revision contributes requires more bookkeeping
+and permits corrections to undo earlier effects.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.ReviewRecord where
 
 open import Data.Bool using (Bool; true; false; _∧_)
-open import Data.List using (List; []; _∷_; map)
+open import Data.List using (List; []; _∷_; map; _++_)
 open import Data.Maybe using (just; nothing)
 open import Data.Nat using (ℕ; suc)
 open import Mimir.UUIDGroups using (UUID)
@@ -76,19 +93,22 @@ module For (calculation : Posterior.Calculation)
   module N = Numerical.For calculation (Store.World.publication before) (Observation.Snapshot.experience old)
     requested clock unique expected (Store.identities before) (Store.World.grounding before)
 
+  receiptItems = Observation.Snapshot.itemIDs old ++ Observation.itemBindings (Review.extracted requested)
+
   convert : N.Decision → Decision
   convert (N.refused failure) = rejected (invalid failure)
   convert (N.numericFailure failure) = rejected (numeric failure)
-  convert (N.replay receipt) = replay (record old { candidateIDs = N.P.replayBindings receipt })
+  convert (N.replay receipt) = replay (record old { candidateIDs = N.P.replayBindings receipt ; itemIDs = receiptItems })
   convert d@(N.fresh selected nodes same limit) = fresh
     (record before
       { publication = N.proposed d
-      ; current = Store.reviewed (record result { candidateIDs = [] }) (Store.World.current before)
+      ; current = Store.reviewed (record result { candidateIDs = [] ; itemIDs = Observation.Snapshot.itemIDs old }) (Store.World.current before)
       ; reviewTimes = Store.reviewTime (Review.experienceID requested) (suc expected) now ∷ Store.World.reviewTimes before }) result limit
     where
     result = record old
       { reviewRevision = + suc expected
       ; reviewedRevision = Observation.Snapshot.revision old
+      ; itemIDs = receiptItems
       ; candidateIDs = Candidates.Prepared.bindings
           (N.F.P.Prepared.reservation (N.F.Fresh.preparation selected)) }
 

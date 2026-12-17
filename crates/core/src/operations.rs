@@ -66,6 +66,14 @@ impl Operations {
 /// Preserve comments and all unrelated tables. Reject malformed/future input
 /// before writing; prepare a private owned temporary file and atomically replace.
 pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
+    upgrade_checked(path, directory, |_| Ok(()))
+}
+
+pub fn upgrade_checked(
+    path: &Path,
+    directory: Option<&Path>,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let original = fs::read_to_string(path).context("unable to read configuration")?;
     let mut document: toml_edit::DocumentMut = original
         .parse()
@@ -123,11 +131,12 @@ pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
     let parsed: toml::Value =
         toml::from_str(&content).map_err(|_| anyhow::anyhow!("invalid upgraded config TOML"))?;
     Operations::decode(&parsed)?;
-    let _: crate::config::Config = parsed
+    let config: crate::config::Config = parsed
         .try_into()
         .map_err(|_| anyhow::anyhow!("invalid application configuration; no changes made"))?;
+    config.validate()?;
     if content == original {
-        return Ok(());
+        return validate(path);
     }
     let parent = path
         .parent()
@@ -145,6 +154,7 @@ pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
     let result = (|| -> Result<()> {
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
+        validate(&temporary)?;
         ensure!(
             fs::read_to_string(path)? == original,
             "configuration changed during upgrade; retry after completing the other edit"
@@ -251,6 +261,24 @@ impl Drop for LogWriter {
 mod tests {
     use super::*;
     const DB: &str = "# preserve this comment\n[database]\nhost='localhost'\nport=5432\ndbname='mimir'\nuser='mimir'\npassword='test-only-secret' # preserve this too\n";
+    #[test]
+    fn semantic_upgrade_failure_preserves_original_bytes() {
+        let dir = directory();
+        let path = dir.join("config.toml");
+        let invalid = format!("{DB}[retirement]\ngrace_hours=-1.0\n");
+        fs::write(&path, &invalid).unwrap();
+        assert!(upgrade(&path, Some(&dir.join("logs"))).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        fs::write(&path, DB).unwrap();
+        assert!(
+            upgrade_checked(&path, Some(&dir.join("logs")), |_| anyhow::bail!(
+                "invalid judge"
+            ))
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), DB);
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn directory() -> PathBuf {
         let p = std::env::temp_dir().join(format!("mimir-operations-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&p).unwrap();

@@ -21,6 +21,7 @@ enum Wire {
     Chat,
 }
 
+#[derive(Clone)]
 struct Call {
     id: String,
     name: String,
@@ -130,7 +131,7 @@ impl<'a> ApiBackend<'a> {
         }))
     }
 
-    fn reset(&mut self, selected: &ExperienceState) -> Result<()> {
+    fn reset(&mut self, selected: &ExperienceState, tools: &[Value]) -> Result<()> {
         if self.selected_id == Some(selected.experience.id) {
             return Ok(());
         }
@@ -146,30 +147,26 @@ impl<'a> ApiBackend<'a> {
                 vec![json!({"role":"user","content":[{"type":"text","text":content}]})]
             }
             Wire::Chat => vec![
-                json!({"role":"system","content":Self::instructions(selected)}),
+                json!({"role":"system","content":Self::instructions(selected, tools)}),
                 json!({"role":"user","content":content}),
             ],
         };
         Ok(())
     }
 
-    fn instructions(selected: &ExperienceState) -> String {
-        format!(
-            "Review only this pinned experience. Use the supplied functions for evidence and review. Use mimir_interaction for questions, explanations, obstacles and completion claims, using its message schema. A text response must contain one JSON message matching that same schema. {} {} The host enforces project {}, experience {}, source revision {}, and review revision {}.",
-            interaction::instructions().join(" "),
-            super::review_guidance(selected),
-            selected.experience.project,
-            selected.experience.id,
-            selected.revision,
-            selected.review_revision
-        )
+    fn instructions(selected: &ExperienceState, tools: &[Value]) -> String {
+        format!("Review only this pinned experience. Use read functions for evidence. Return a review or question via mimir_interaction. Text replies must be one JSON message matching its schema. {}", super::review_guidance(selected, tools))
     }
 
     fn definitions(&self, tools: &[Value]) -> Result<Vec<Value>> {
-        let mut tools = tools.to_vec();
+        let schema = interaction::response_schema(tools);
+        let mut tools: Vec<_> = super::contract::visible(tools)
+            .into_iter()
+            .cloned()
+            .collect();
         tools.push(json!({"name":interaction::FUNCTION,
-            "description":"Communicate a question, explanation, obstacle or completion claim to Mimir. The host handles the continuation; this does not itself confirm a review.",
-            "inputSchema":interaction::message_schema()}));
+            "description":"Return the review or ask the user for a missing fact.",
+            "inputSchema":schema["properties"]["message"]}));
         tools
             .iter()
             .map(|tool| {
@@ -212,7 +209,7 @@ impl<'a> ApiBackend<'a> {
         let request = match self.wire {
             Wire::OpenAi => json!({
                 "model":self.config.model,
-                "instructions":Self::instructions(selected),
+                "instructions":Self::instructions(selected, tools),
                 "input":self.history,
                 "tools":definitions,
                 "parallel_tool_calls":true,
@@ -221,7 +218,7 @@ impl<'a> ApiBackend<'a> {
             }),
             Wire::Anthropic => json!({
                 "model":self.config.model,
-                "system":Self::instructions(selected),
+                "system":Self::instructions(selected, tools),
                 "messages":self.history,
                 "tools":definitions,
                 "max_tokens":self.native_output_maximum.ok_or_else(|| anyhow!("missing provider model output capacity"))?
@@ -305,6 +302,9 @@ impl<'a> ApiBackend<'a> {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            if status.as_u16() == 413 || super::window::refused(&String::from_utf8_lossy(&bytes)) {
+                return Err(super::window::TooLarge.into());
+            }
             bail!("{}", classify_error(status, &bytes));
         }
         mimir_core::json_input::value(&bytes)
@@ -547,7 +547,7 @@ impl<'a> ApiBackend<'a> {
         last: Option<&Value>,
         tools: &[Value],
     ) -> Result<Action> {
-        self.reset(selected)?;
+        self.reset(selected, tools)?;
         match (self.awaiting.take(), last) {
             (Some(id), Some(result)) => {
                 let content = serde_json::to_string(result)?;
@@ -563,8 +563,7 @@ impl<'a> ApiBackend<'a> {
             }
             (None, None) => {}
             (None, Some(feedback)) => {
-                // Completing without a saved review has no provider tool call
-                // to attach a result to. The host asks for a submission.
+                // A rejected turn has no retained call ID. Deliver the error as user feedback.
                 self.feedback.push(json!({
                     "role":"user",
                     "content":serde_json::to_string(feedback)?
@@ -580,17 +579,42 @@ impl<'a> ApiBackend<'a> {
         self.model_capacity().await?;
         let request = self.request(selected, tools)?;
         let reply = self.send(request).await?;
-        match self.wire {
-            Wire::OpenAi => self.parse_openai(&reply)?,
-            Wire::Anthropic => self.parse_anthropic(&reply)?,
-            Wire::Chat => self.parse_chat(&reply)?,
+        let prior = self.history.len();
+        let parsed = match self.wire {
+            Wire::OpenAi => self.parse_openai(&reply),
+            Wire::Anthropic => self.parse_anthropic(&reply),
+            Wire::Chat => self.parse_chat(&reply),
+        };
+        let checked = parsed
+            .map_err(|err| {
+                anyhow::Error::new(SourceFailure::input(
+                    "invalid provider reply",
+                    &[],
+                    &err.to_string(),
+                ))
+            })
+            .and_then(|()| {
+                let actions: Vec<_> = self
+                    .pending
+                    .iter()
+                    .cloned()
+                    .map(Call::into_action)
+                    .collect();
+                super::contract::validate(actions.iter(), selected, tools)?;
+                Ok(())
+            });
+        if let Err(error) = checked {
+            // Remove unpaired native call IDs along with the invalid turn.
+            self.pending.clear();
+            self.history.truncate(prior);
+            return Err(error);
         }
         if let Some(call) = self.pending.pop_front() {
             Ok(self.dispatch(call))
         } else {
             Ok(Action::RejectedMessage { source: SourceFailure::input(
                 "invalid agent message", &[],
-                "The provider returned no message. Use mimir_interaction to ask a question, explain an obstacle, or explicitly claim completion.") })
+                "The provider returned no message. Use mimir_interaction to return a finding or a specific question.") })
         }
     }
 }
@@ -604,7 +628,18 @@ impl ApiBackend<'_> {
 
 impl Backend for ApiBackend<'_> {
     fn restart(&mut self) {
+        // The next turn needs full admission even if a refused batch had
+        // queued reads or a follow-up question.
+        self.pending.clear();
         self.selected_id = None;
+    }
+    fn ownership_checks(&self, first: &Action) -> Vec<super::runner::Ownership> {
+        super::runner::ownership(0, first)
+            .into_iter()
+            .chain(self.pending.iter().enumerate().filter_map(|(index, item)| {
+                super::runner::ownership(index + 1, &item.clone().into_action())
+            }))
+            .collect()
     }
     fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -771,7 +806,7 @@ mod tests {
 
     #[test]
     fn every_native_transport_preserves_questions_and_rejects_malformed_messages() {
-        let question = json!({"kind":"question","recipient":"user", "question":"Which source supports this?", "context":"No indexed passage matched."});
+        let question = json!({"kind":"question","recipient":"user","need":"missing_fact", "question":"Which source supports this?", "context":"No indexed passage matched."});
         for provider in [Provider::Openai, Provider::Anthropic, Provider::Openrouter] {
             let config = config(provider, "http://127.0.0.1:1".into());
             let mut backend = ApiBackend::new(&config).unwrap().unwrap();
@@ -833,9 +868,7 @@ mod tests {
         assert!(matches!(
             backend
                 .next(&selected, Some(&json!({"two":2})), &tools)
-                .await
-                .unwrap(),
-            Action::RejectedMessage { .. }
+                .await, Err(e) if e.is::<SourceFailure>()
         ));
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 2);
@@ -868,6 +901,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_native_batch_is_discarded_before_the_review_is_released() {
+        let review = json!({"kind":"review","rationale":"Verified outcome","changes_json":"{}"});
+        let good = json!({"type":"function_call","call_id":"one","name":interaction::FUNCTION,"arguments":review.to_string()});
+        let malformed =
+            json!({"type":"function_call","call_id":"two","name":"get_experience","arguments":"{"});
+        let (url, server) = fixture(vec![
+            (200, json!({"status":"completed","output":[good,malformed]})),
+            (200, json!({"status":"completed","output":[good]})),
+        ])
+        .await;
+        let config = config(Provider::Openai, url);
+        let mut backend = ApiBackend::new(&config).unwrap().unwrap();
+        let selected = selected();
+        let mut tools = tools();
+        tools.push(json!({"name":"review_experience","inputSchema":{"type":"object"}}));
+        let err = backend.next(&selected, None, &tools).await.err().unwrap();
+        assert!(err.to_string().contains("following_messages[0]"));
+        assert!(backend.pending.is_empty() && backend.awaiting.is_none());
+        let feedback = json!({"error":"invalid_judge_reply","message":err.to_string()});
+        assert!(matches!(
+            backend
+                .next(&selected, Some(&feedback), &tools)
+                .await
+                .unwrap(),
+            Action::Review { .. }
+        ));
+        let requests = server.await.unwrap();
+        assert!(requests[0].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["name"] != "review_experience"));
+        assert_eq!(requests[1].body["input"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn premature_completion_feedback_starts_a_new_provider_turn() {
         let selected = selected();
         let done = json!({"status":"completed","output":[
@@ -878,20 +947,16 @@ mod tests {
         let mut backend = ApiBackend::new(&config).unwrap().unwrap();
         let tools = tools();
         assert!(matches!(
-            backend.next(&selected, None, &tools).await.unwrap(),
-            Action::RejectedMessage { .. }
+            backend.next(&selected, None, &tools).await, Err(e) if e.is::<SourceFailure>()
         ));
         let feedback = json!({
-            "error":"review_not_saved",
-            "experience_id":selected.experience.id,
-            "guidance":"Submit review_experience for the selected revision."
+            "error":"invalid_judge_reply",
+            "guidance":"Return a review with rationale and changes_json."
         });
         assert!(matches!(
             backend
                 .next(&selected, Some(&feedback), &tools)
-                .await
-                .unwrap(),
-            Action::RejectedMessage { .. }
+                .await, Err(e) if e.is::<SourceFailure>()
         ));
         let requests = server.await.unwrap();
         let message = requests[1].body["input"]
@@ -946,9 +1011,7 @@ mod tests {
         assert!(matches!(
             backend
                 .next(&selected, Some(&json!({"two":2})), &tools)
-                .await
-                .unwrap(),
-            Action::RejectedMessage { .. }
+                .await, Err(e) if e.is::<SourceFailure>()
         ));
         let captured = server.await.unwrap();
         assert_eq!(captured.len(), 3);
@@ -1023,9 +1086,7 @@ mod tests {
             assert!(matches!(
                 backend
                     .next(&selected, Some(&json!({"two":2})), &tools)
-                    .await
-                    .unwrap(),
-                Action::RejectedMessage { .. }
+                    .await, Err(e) if e.is::<SourceFailure>()
             ));
             let requests = server.await.unwrap();
             assert_eq!(requests.len(), 2);
@@ -1267,12 +1328,15 @@ mod tests {
         let config = config(Provider::Openai, url);
         let mut backend = ApiBackend::new(&config).unwrap().unwrap();
         assert!(matches!(
-            backend.next(&selected, None, &tools()).await.unwrap(),
-            Action::RejectedMessage { .. }
+            backend.next(&selected, None, &tools()).await, Err(e) if e.is::<SourceFailure>()
         ));
         let requests = server.await.unwrap();
         assert!(serde_json::to_vec(&requests[0].body).unwrap().len() > 2 * 1024 * 1024);
-        assert_eq!(backend.history.last().unwrap()["content"][0]["text"], large);
+        assert_eq!(
+            backend.history.len(),
+            1,
+            "invalid turn must not be replayed"
+        );
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
@@ -1316,7 +1380,7 @@ mod tests {
         assert_eq!(report.confirmed, 0);
         assert_eq!(
             report.block_reason.as_deref(),
-            Some("no_submission"),
+            Some("invalid_judge_reply"),
             "a model completion claim cannot replace the database receipt"
         );
         assert_eq!(report.pending, 1);
@@ -1352,23 +1416,19 @@ mod tests {
             "the correction must bump the revision before the deferral drops"
         );
 
-        let review = json!({"expected_review_revision":0,"review":{
-            "experience_id":selected.experience.id,"experience_revision":2,
-            "reviewer":"untrusted-provider","rationale":"local API fixture review"
-        }});
-        let (url, server) = fixture(vec![(
-            200,
-            json!({"status":"completed","output":[
+        let review =
+            json!({"kind":"review","rationale":"local API fixture review","changes_json":"{}"});
+        let (url, server) = fixture(vec![
+            (200,json!({"status":"completed","output":[
                 {"type":"function_call","call_id":"call_read","name":"get_experience",
-                    "arguments":json!({"id":selected.experience.id}).to_string()},
-                {"type":"function_call","call_id":"call_review","name":"review_experience",
-                    "arguments":review.to_string()}
-            ]}),
-        )])
-        .await;
+                    "arguments":json!({"id":selected.experience.id}).to_string()}
+            ]})),
+            (200,json!({"status":"completed","output":[
+                {"type":"function_call","call_id":"call_review","name":interaction::FUNCTION,"arguments":review.to_string()}
+            ]})),
+        ]).await;
         settings.llm = config(Provider::Openai, url);
-        // One provider response supplies both tools. The database receipt ends
-        // the review without another model request or completion message.
+        // The model provides content only. The host owns publication and readback.
         let mut backend = ApiBackend::new(&settings.llm).unwrap().unwrap();
         let report = super::super::runner::run(&settings, &state, &mut backend).await;
         assert_eq!(
@@ -1391,7 +1451,7 @@ mod tests {
                 .reviewed_revision,
             2
         );
-        assert_eq!(server.await.unwrap().len(), 1);
+        assert_eq!(server.await.unwrap().len(), 2);
         service.delete_project(&project).await.unwrap();
         drop(state);
         std::fs::remove_dir_all(state_path).unwrap();

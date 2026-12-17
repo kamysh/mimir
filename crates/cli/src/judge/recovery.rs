@@ -1,6 +1,6 @@
 use super::state::{Remedy, RepairCase};
 use mimir_core::learning::ExperienceState;
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{collections::VecDeque, time::Duration};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -30,8 +30,8 @@ impl std::error::Error for ProviderReset {}
 #[derive(Clone, Debug)]
 pub(super) enum Next {
     Scan,
+    Reload,
     WorkEvent,
-    Lock(PathBuf),
     Reconnect,
     Provider(Duration),
     Correct { code: &'static str, action: String },
@@ -72,8 +72,12 @@ impl Obstacle {
                 "The judge stopped on a fresh attempt. Choose a working backend or restore its account.", detail),
             Self::Tool(detail) => RepairCase::new(Remedy::RestoreClient,
                 "The review tool failed on a fresh attempt. Restore it or select a compatible MCP server.", detail),
-            Self::NoSubmission(detail) => RepairCase::new(Remedy::EditReview,
-                "The judge finished a fresh attempt without submitting a review. Supply or correct the review.", detail),
+            Self::NoSubmission(detail) => {
+                let mut case = RepairCase::new(Remedy::EditReview,
+                    "The judge returned no review. Retry from the original evidence to prepare a draft.", detail);
+                case.missing_finding = true;
+                case
+            },
         };
         Resolution::Repair(case)
     }
@@ -85,6 +89,8 @@ pub(super) struct Entry {
     pub revision: i64,
     pub prior_review: i64,
     pub project: String,
+    pub discussion: Option<Box<super::mailbox::Discussion>>,
+    pub draft_only: bool,
     pub fresh: bool,
     pub task: Task,
 }
@@ -96,6 +102,8 @@ impl Entry {
             revision: state.revision,
             prior_review: state.review_revision,
             project: state.experience.project.clone(),
+            discussion: None,
+            draft_only: false,
             fresh: false,
             task: Task::Prepare,
         }
@@ -114,6 +122,8 @@ impl Entry {
 pub(super) struct Session {
     pub transcripts: super::transcript::Pending,
     pub ready: VecDeque<Entry>,
+    pub retry_yielded: bool,
+    pub invalid_replies: std::collections::HashMap<Uuid, (i64, String)>,
     scope: Option<(String, u16, String, String, Option<String>)>,
 }
 
@@ -129,6 +139,8 @@ impl Session {
         );
         if self.scope.as_ref() != Some(&scope) {
             self.ready.clear();
+            self.invalid_replies.clear();
+            self.retry_yielded = false;
             self.scope = Some(scope);
         }
     }

@@ -235,7 +235,7 @@ impl Candidate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum BeliefTarget {
     Existing { belief_id: Uuid },
     Candidate { candidate_key: String },
@@ -286,6 +286,22 @@ pub struct Review {
     pub source_coverage: Vec<crate::learning_sources::Coverage>,
 }
 impl Review {
+    /// Use the same gate before dispatch and on the canonical, locked source.
+    pub fn validate_recorded_evidence(&self, source: &Experience) -> Result<()> {
+        use crate::validation::{Code, Refusal, Segment};
+        let changes = !self.feedback.is_empty()
+            || !self.links.is_empty()
+            || !self.superseded_beliefs.is_empty()
+            || !self.candidates.is_empty()
+            || !self.candidate_feedback.is_empty()
+            || !self.candidate_links.is_empty();
+        if changes && !source.evidence.iter().any(|e| !e.trim().is_empty()) {
+            return Err(Refusal::invalid(Code::MissingEvidence,vec![Segment::Key("review".into())],
+              "Learning changes require recorded evidence. Omit unsupported changes and explain the available observations in rationale.").into());
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         crate::assessment::validate_items(&self.extracted_items)?;
         ensure!(

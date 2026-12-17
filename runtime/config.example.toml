@@ -13,7 +13,7 @@ directory = "/ABSOLUTE/HOME/.local/state/mimir/logs"
 # project = "my-project" # omit to process pending experiences across projects
 mcp_command = "mimir-mcp"
 mcp_args = []
-# Run once with `mimir judge run`; `mimir judge watch` repeats batches.
+# Start `mimir judge watch` to process pending work.
 # No service or timer is installed by this configuration.
 
 [llm]

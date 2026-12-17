@@ -11,6 +11,23 @@ evidence weight based on similarity.
 
 [Rust loading entry point](../../crates/core/src/lib.rs#L975) · [Weighted evidence](GroundingPublication.lagda.md)
 
+## Design choice
+
+The source path identifies the document being replaced. Keep each passage
+associated with its section and search data. Prepare the replacement before
+switching readers to it. A failed replacement leaves the prior index usable.
+Search returns possible evidence and confers no authority to change a belief.
+
+**Example.** A handbook gains a new section. If preparation stops halfway, a
+search must not combine the old opening with the new ending. A later successful
+replacement exposes the new version together.
+
+**Tradeoffs.** Updating a passage at a time would reduce temporary storage but
+could mix versions and leave references pointing at removed material. An atomic
+switch needs enough space to prepare the replacement.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 -- Loading prepares and validates the replacement before its atomic publication.
@@ -61,7 +78,7 @@ links just because their embeddings match a belief. A zero-weight
 citation is removed with its old passage and contributes no change to
 belief values.
 
-[Paired index storage](DocumentPublication.agda) · [Rust replacement transaction](../../crates/core/src/store/conformance.rs#L145)
+[Paired index storage](DocumentPublication.lagda.md) · [Rust replacement transaction](../../crates/core/src/store/conformance.rs#L145)
 
 ```agda
 data Failure : Set where

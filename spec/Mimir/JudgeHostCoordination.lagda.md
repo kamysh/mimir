@@ -1,0 +1,238 @@
+# Who can admit a command during a running review?
+
+The server incarnation distinguishes a new owner from the old one at the same
+address. After a restart, a delayed command addressed to the former owner must be
+refused.
+
+One owner admits work for a given observation revision. Every worker has a bounded
+slot and an identity that changes on reuse. An owner must handle corrections and
+shutdown while workers are busy. Retire the old authority before a replacement can
+act. Settle any write already sent.
+
+**Example.** A worker is still waiting for a response when someone corrects its
+source. The late response belongs to the old revision even if a replacement worker
+occupies the same slot. Discard it and process the correction.
+
+**Tradeoffs.** Running everything in one long blocking loop simplifies ownership
+but makes a slow provider block incoming corrections. Independent workers improve
+responsiveness at the cost of explicit retirement and cleanup.
+
+## Formal specification
+
+```agda
+{-# OPTIONS --safe #-}
+-- One instance models the single judge endpoint for a machine.
+module Mimir.JudgeHostCoordination where
+
+open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Fin.Properties using (_≟_)
+open import Data.Integer using (ℤ)
+open import Data.Nat using (ℕ; suc)
+open import Mimir.UUIDGroups using (UUID)
+open import Data.Product using (Σ; _×_; _,_)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
+open import Relation.Nullary using (Dec; yes; no)
+open import Mimir.Validation using (Fault)
+import Mimir.JudgeCoordinator as Coordinator
+import Mimir.PendingSelection as Selection
+import Mimir.ReviewObservation as O
+
+data Work : Set where
+  inspectRepair : UUID → ℤ → Work
+  retry answer releaseHold replaceReview : O.Pin → Work
+
+data RepairFor : Work → O.Pin → Set where
+  retryFor : ∀ {pin} → RepairFor (retry pin) pin
+  answerFor : ∀ {pin} → RepairFor (answer pin) pin
+  releaseFor : ∀ {pin} → RepairFor (releaseHold pin) pin
+  replacementFor : ∀ {pin} → RepairFor (replaceReview pin) pin
+
+data Command : Set where
+  watch : Command
+  execute : Work → Command
+
+data Route : Set where
+  unavailable alreadyWatching stopping wrongScope : Route
+  start forward : ℕ → Route
+
+data LifecycleEvent : Set where
+  invoked : Command → LifecycleEvent
+  beginShutdown drained exited : LifecycleEvent
+
+-- The machine endpoint is independent of scope. The chosen server's scope
+-- includes its state directory, database identity and project. Requests carry
+-- scope evidence without including database credentials.
+module For (Scope : Set) (equal : (x y : Scope) → Dec (x ≡ y)) where
+  data Endpoint : Set where
+    vacant : ℕ → Endpoint
+    live draining : ℕ → Scope → Endpoint
+
+  route : Endpoint → Scope → Command → Route
+  route (vacant next) requested watch = start next
+  route (vacant next) requested (execute work) = unavailable
+  route (live owner scope) requested watch = alreadyWatching
+  route (live owner scope) requested (execute work) with equal scope requested
+  ... | yes _ = forward owner
+  ... | no _ = wrongScope
+  route (draining owner scope) requested watch = alreadyWatching
+  route (draining owner scope) requested (execute work) = stopping
+
+  noServerRefusesAllWork : ∀ next requested work →
+    route (vacant next) requested (execute work) ≡ unavailable
+  noServerRefusesAllWork next requested work = refl
+
+  duplicateWatchRefusedForEveryScope : ∀ owner scope requested →
+    route (live owner scope) requested watch ≡ alreadyWatching ×
+    route (draining owner scope) requested watch ≡ alreadyWatching
+  duplicateWatchRefusedForEveryScope owner scope requested = refl , refl
+
+  drainingRefusesAllNewWork : ∀ owner scope requested work →
+    route (draining owner scope) requested (execute work) ≡ stopping
+  drainingRefusesAllNewWork owner scope requested work = refl
+
+  data Accepted : Endpoint → ℕ → Scope → Work → Set where
+    accepted : ∀ {owner scope work} → Accepted (live owner scope) owner scope work
+
+  activeWorkReachesOwner : ∀ owner scope work →
+    route (live owner scope) scope (execute work) ≡ forward owner
+  activeWorkReachesOwner owner scope work with equal scope scope
+  ... | yes _ = refl
+  ... | no different = ⊥-elim (different refl)
+
+  receiptMatchesRoute : ∀ {owner endpoint scope work} →
+    Accepted endpoint owner scope work → route endpoint scope (execute work) ≡ forward owner
+  receiptMatchesRoute (accepted {owner} {scope} {work}) =
+    activeWorkReachesOwner owner scope work
+
+  ownerIsUnique : ∀ {endpoint first second scope otherScope a b} →
+    Accepted endpoint first scope a → Accepted endpoint second otherScope b →
+    first ≡ second × scope ≡ otherScope
+  ownerIsUnique accepted accepted = refl , refl
+
+  wrongScopeCannotExecute : ∀ {owner scope requested work} →
+    scope ≢ requested → Accepted (live owner scope) owner requested work → ⊥
+  wrongScopeCannotExecute different accepted = different refl
+
+  -- The receiver checks the incarnation carried by the request.
+  oldOwnerCannotAccept : ∀ {owner scope work old} →
+    old ≢ owner → Accepted (live owner scope) old scope work → ⊥
+  oldOwnerCannotAccept different accepted = different refl
+
+  module Lifecycle (Drained OwnerGone : ℕ → Set) where
+    data Change : Endpoint → LifecycleEvent → Endpoint → Set where
+      claim : ∀ {next scope} → Change (vacant next) (invoked watch) (live next scope)
+      closeAdmission : ∀ {owner scope} → Change (live owner scope) beginShutdown (draining owner scope)
+      finish : ∀ {owner scope} → Drained owner →
+        Change (draining owner scope) drained (vacant (suc owner))
+      lostLive : ∀ {owner scope} → OwnerGone owner →
+        Change (live owner scope) exited (vacant (suc owner))
+      lostDraining : ∀ {owner scope} → OwnerGone owner →
+        Change (draining owner scope) exited (vacant (suc owner))
+
+    clientCannotChangeOwner : ∀ {endpoint work next} →
+      Change endpoint (invoked (execute work)) next → ⊥
+    clientCannotChangeOwner ()
+
+    cannotStartSecondOwner : ∀ {owner scope next} →
+      Change (live owner scope) (invoked watch) next → ⊥
+    cannotStartSecondOwner ()
+
+    liveReleaseRequiresOwnerLoss : ∀ {owner scope event next} →
+      Change (live owner scope) event (vacant next) → OwnerGone owner
+    liveReleaseRequiresOwnerLoss (lostLive gone) = gone
+
+    replacementIncreasesIncarnation : ∀ {owner scope event next} →
+      Change (draining owner scope) event (vacant next) → next ≡ suc owner
+    replacementIncreasesIncarnation (finish _) = refl
+    replacementIncreasesIncarnation (lostDraining _) = refl
+
+  module Control (capacity : ℕ) where
+    module Pool = Coordinator.Pool capacity
+    open Pool
+
+    WorkerPoolDrained : State → Set
+    WorkerPoolDrained s = ∀ slot → Σ ℕ (λ next → State.cells s slot ≡ Coordinator.free next)
+
+    module Bound (OwnsPool : ℕ → State → Set) (PinInScope : Scope → O.Pin → Set)
+        (Settled : Ticket → Set) (RefusedWithoutWrite : Ticket → ℕ → Fault → Set) where
+      open Transitions Settled RefusedWithoutWrite
+
+      -- The trusted database observation reaches the owner independently of
+      -- whether it can dispatch another worker.
+      observeSource : ∀ s row → O.SnapshotValid row →
+        Advances (O.Snapshot.revision row) (State.source s (Selection.identity row)) →
+        Step s (observed row)
+          (setSource s (Selection.identity row) (O.Snapshot.revision row))
+      observeSource = observeRegardlessOfCapacity
+
+      data Dispatched : Endpoint → ℕ → State → Ticket → State → Set where
+        dispatchAtOwner : ∀ {owner scope s t} →
+          OwnsPool owner s → PinInScope scope (Ticket.pin t) → Admission s t →
+          Dispatched (live owner scope) owner s t (put s t (Coordinator.evaluating 0))
+
+      dispatchIsPoolStep : ∀ {endpoint owner s t next} →
+        Dispatched endpoint owner s t next → Step s (dispatch t) next
+      dispatchIsPoolStep (dispatchAtOwner _ _ admission) = begin admission
+
+      data RetireForRepair : Endpoint → ℕ → Scope → Work → State → Ticket → State → Set where
+        retireCurrent : ∀ {endpoint owner scope work s t phase} →
+          Accepted endpoint owner scope work → OwnsPool owner s →
+          PinInScope scope (Ticket.pin t) → RepairFor work (Ticket.pin t) →
+          Current s (Ticket.pin t) → Owns s t phase →
+          RetireForRepair endpoint owner scope work s t (put s t Coordinator.draining)
+
+      repairRetiresOwnedAttempt : ∀ {endpoint owner scope work s t next} →
+        RetireForRepair endpoint owner scope work s t next → Step s (retire t) next
+      repairRetiresOwnedAttempt (retireCurrent _ _ _ _ _ ownership) = stop ownership
+
+      repairMatchesPin : ∀ {endpoint owner scope work s t next} →
+        RetireForRepair endpoint owner scope work s t next → RepairFor work (Ticket.pin t)
+      repairMatchesPin (retireCurrent _ _ _ repair _ _) = repair
+
+      retiredAttemptKeepsSlot : ∀ {endpoint owner scope work s t next} →
+        RetireForRepair endpoint owner scope work s t next → Owns next t Coordinator.draining
+      retiredAttemptKeepsSlot {s = s} {t} (retireCurrent _ _ _ _ _ _) =
+        Coordinator.replaceSame _≟_ (State.cells s) (Ticket.slot t)
+          (Coordinator.occupied (Ticket.generation t) (Ticket.pin t) Coordinator.draining)
+
+      -- Forwarding is possible only through the live owner. While draining,
+      -- the host handles readback and cleanup for requests already forwarded.
+      data Forwarded : Endpoint → ℕ → Scope → State → Ticket → ℕ → State → Set where
+        issue : ∀ {owner scope s t request next} →
+          OwnsPool owner s → PinInScope scope (Ticket.pin t) → Step s (submit t request) next →
+          Forwarded (live owner scope) owner scope s t request next
+
+      cannotForwardWhileDraining : ∀ {owner scope s t request next} →
+        Forwarded (draining owner scope) owner scope s t request next → ⊥
+      cannotForwardWhileDraining ()
+
+      forwardingRequiresOwnership : ∀ {endpoint owner scope s t request next} →
+        Forwarded endpoint owner scope s t request next →
+        OwnsPool owner s × (PinInScope scope (Ticket.pin t) × Current s (Ticket.pin t))
+      forwardingRequiresOwnership (issue ownership inScope step) =
+        ownership , inScope , submissionRequiresCurrent step
+
+    record DrainReceipt (OwnsPool : ℕ → State → Set)
+        (RepliesSettled : ℕ → Set) (owner : ℕ) : Set where
+      field
+        workers : State
+        ownership : OwnsPool owner workers
+        inactive : WorkerPoolDrained workers
+        repliesSettled : RepliesSettled owner
+
+    module OwnedLifecycle (OwnsPool : ℕ → State → Set) (RepliesSettled OwnerGone : ℕ → Set) =
+      Lifecycle (DrainReceipt OwnsPool RepliesSettled) OwnerGone
+
+-- Neither process loss nor endpoint teardown can confirm a publication.
+-- Every host, including a replacement, uses the durable readback classifier.
+settle : ∀ {p} → O.Receipt p → Coordinator.Recovery
+settle = Coordinator.recover
+
+unavailableAfterRestartRequiresRead : ∀ p →
+  settle {p} O.unavailable ≡ Coordinator.verifyRead
+unavailableAfterRestartRequiresRead p = refl
+
+committedAfterRestartNeedsNoReplay : ∀ p row valid (acknowledgement : O.Ack p row) →
+  settle (O.found row valid (O.confirmed acknowledgement)) ≡ Coordinator.confirmed
+committedAfterRestartNeedsNoReplay = Coordinator.committedNeedsNoReplay
+```

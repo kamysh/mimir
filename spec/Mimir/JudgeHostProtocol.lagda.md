@@ -1,5 +1,9 @@
 # How the judge watcher completes and resumes work
 
+[Judge command coordination](JudgeCommandCoordination.lagda.md) specifies
+the replacement for the serial batch dispatcher. The lifecycle and review
+semantics below apply to the work it admits.
+
 The watcher subscribes to database work notifications before it checks the
 queue. Each fresh subscription is immediately followed by a batch attempt.
 A successful nonempty batch starts another batch, and an empty queue waits
@@ -21,34 +25,19 @@ leaves a rejected review deferred, the watcher immediately checks for other
 eligible work. The report retains the failure reason. If only deferred work
 remains, the watcher waits for a work event.
 
-[JudgeBatchReadback](JudgeBatchReadback.agda) defines confirmation and
-deferral. [JudgeWorkflowComposition](JudgeWorkflowComposition.agda)
+[JudgeBatchReadback](JudgeBatchReadback.lagda.md) defines confirmation and
+deferral. [JudgeWorkflowComposition](JudgeWorkflowComposition.lagda.md)
 connects the runner's receipts to the batch result.
 
-## Every instruction has a response and a continuation
+## Every response has an owner
 
-[Agent interaction](AgentInteraction.lagda.md) defines the messages the judge
-can send. Tool requests, questions, explanations, obstacles and completion
-claims retain their distinct meanings and their full text. Questions identify
-whether the application can obtain the answer or the user must make a
-decision. Obstacles include the information needed to continue and who can
-provide it.
-
-The declared response schema is generated from the same capability and field
-definitions as the message codec. Every capability has an enumeration witness.
-Adapters must preserve complete responses through encoding and decoding and
-must accept only messages admitted by that schema. Instructions are generated
-for those capabilities. A response contains an ordered, nonempty sequence of
-messages, preserving batched tool requests. An empty call list has no implicit
-meaning.
-
-The revision dispatcher receives a decoded response together with the
-decoding equation. Every message constructor requires a handler. A question
-waits on the application-owned answer operation and returns that answer to
-the same review. An explanation is delivered before the review continues.
-An obstacle is sent to its responsible recipient, and the resulting
-information goes back to the agent. These replies retain the original
-question or obstacle and its context.
+[Review admission](ReviewDecision.lagda.md) selects the permitted outcomes.
+[The message codec](AgentInteraction.lagda.md) retains the broader vocabulary
+so that the application can explain an invalid turn. Reading a message never
+grants permission to act on it. Only an admitted finding can enter autonomous
+publication. A draft uses the separate [operator workflow](OperatorRecovery.lagda.md).
+A missing decision addressed to a person can become a question. Requests
+for the host to submit a review never can.
 
 An answer can be unavailable when the judge runs without an attached user.
 This closes and cleans up the attempt before opening a question for that exact
@@ -65,7 +54,7 @@ that question's mail, including withdrawing an unsent request. It does not
 establish that the review is complete. That still requires database readback.
 
 Pending messages prevent completion, including when an earlier tool call
-already saved the review. A completion claim is checked against PostgreSQL.
+already saved the review. A claim of completion is invalid. Any uncertain earlier save requires readback.
 Every successful revision outcome carries evidence of an acknowledged review
 or a changed source revision. A model statement supplies neither proof.
 
@@ -77,39 +66,21 @@ contract adds no database checkpoint for unfinished work.
 
 | What happened | What Mimir does next |
 | --- | --- |
-| The judge explicitly claims completion and there is no confirmed review | Preserve its explanation and read PostgreSQL before accepting completion. If the selected revision is still pending, tell the judge to submit `review_experience` for that selection. Questions and reported obstacles use their own dialogue handlers. If the source changed, select its new revision normally. |
-| The judge returns a malformed response or omits its message kind | Return the field diagnostic and declared response schema for correction. The malformed response cannot supply a completion claim or an unstated user decision. |
+| The judge claims completion, sends progress, delegates a save or returns a malformed response | Reject the entire turn. Supply the failed field, reason and expected decision. After one unsuccessful correction, report an error locally. Preserve prior state and continue independent work. |
 | An assessment, feedback entry, or link refers to an undeclared belief candidate | Return the field path, entry index, and missing key to the judge. It can declare a supported belief under that key, reference an existing eligible belief by its database UUID, or remove the unsupported reference. A new declaration still requires an indexed supporting passage and an embedding before publication. |
 | A graph explanation is requested outside the selected project | Give the judge the scope correction and continue. It may explain a belief in the selected project or read an eligible global belief as context. The project boundary applies to the corrected request. |
 
-After a refusal, the next submission must address the reported defect. If
-the judge repeats the same invalid field or stops without a saved review,
-Mimir can correct the latest rejected draft when the typed fault points to
-an assessment that uses a declared procedure as a belief. It removes the
-assessments with that type mismatch, keeps the procedures and extracted
-statements, and marks a complete source unresolved if a statement from it
-lost its last assessment. It preserves other entries and never guesses a
-replacement belief. The same source and review revision checks, full review
-validation, transactional publication, and PostgreSQL readback apply to the
-corrected draft. A refusal cannot save a review or advance its revision.
-The mechanically corrected draft goes through the ordinary submission path.
-Any new rejection is returned to the judge with its current field path and
-explanation. This includes errors exposed only after the first defect was
-removed, such as a quotation that does not match its source. The latest
-rejection replaces the previous explanation and renews the request to submit
-a corrected review. A mechanical submission cannot directly open a repair
-case or declare success. Its response is checked through the same PostgreSQL
-readback as every other review submission.
-
-If no permitted mechanical correction exists, or the judge repeats an
-already explained rejection, clean up the attempt and use the existing fresh
-attempt policy. An eventual repair case must explain the latest unresolved
-rejection. Process other eligible work while that case awaits its remedy.
+A refusal must identify the failed input. The evaluator must correct it.
+Never guess a replacement reference, silently drop a disputed judgment or
+publish part of a rejected turn. A person editing a previously held review
+can choose to remove an unsupported judgment only after seeing its impact
+on coverage. That choice starts a new validated submission. A failed model
+turn cannot create a hold, publish a transcript or enqueue mail.
 
 Only an unresolved case with a concrete remedy can keep a source revision
 on hold. The watcher reconstructs those holds from the repair cases. An
-old status report alone cannot prevent a review from running. The failed
-attempt's transcript remains available. Each fresh attempt begins with the
+old status report alone cannot prevent a review from running. An eligible operational
+transcript remains available. A rejected reply never qualifies. Each fresh attempt begins with the
 stored source. [Failed reviews](JudgeRevisionPolicy.lagda.md) describes the
 order of fresh attempts and how a completed remedy releases a hold.
 
@@ -128,7 +99,7 @@ failure notification.
 
 ## Action required
 
-When automatic correction cannot proceed, Mimir immediately makes an alert
+When a verified service obstruction or a genuine human decision needs attention, Mimir makes an alert
 eligible for delivery, independent of the daily statistics schedule. It
 identifies the affected experience and revision when there is one, explains
 the specific obstacle, and gives a concrete action the recipient can take.
@@ -141,15 +112,18 @@ configuration change wakes a check of the affected prerequisite. The checker
 must confirm restoration before the notification system closes the episode.
 A later failure of that prerequisite can then produce a new alert.
 
-The judge builds one transcript per attempted source revision in memory.
-For a failed subprocess, it keeps the complete captured standard output,
+For operational failures the judge builds one transcript per attempted
+source revision in memory. Invalid model turns and provisional dialogue
+are excluded from durable diagnostics. Discard such a rejected turn before
+any transcript, case or notification write.
+For a failed subprocess with eligible operational evidence, it keeps the complete captured standard output,
 standard error and exit status in that transcript, including when a provider
 limit is recognized. Status messages carry the failure summary; they do not
 repeat the captured streams. Neither capture nor provider classification may
 shorten the evidence before the failed transcript is saved.
 Each tool response appears once, at the call that returned it. A confirmed
-review or a superseded source discards the transcript. A review that ends
-unresolved publishes its transcript in PostgreSQL; a pin selected but never
+review or a superseded source discards the transcript. Only an unresolved operational
+failure publishes its eligible transcript in PostgreSQL; a pin selected but never
 attempted produces no transcript. A failed database readback requires an
 authoritative check before publication, since the review may have saved.
 The alert links to the saved transcript or says that publication is pending.
@@ -157,8 +131,7 @@ A running watcher retries a pending transcript on reconnection. Pending
 transcripts exist only in memory and may be lost if that process exits.
 Operational logs record outcomes and actions without per-step debug entries.
 
-For an assessment with an invalid target, the email directs the operator to
-`mimir judge repair --experience <uuid> --revision <revision>`. The command
+For a historical hold with an invalid target, select the case in the held list. The application
 opens the rejected submission for that exact revision and explains the
 assessment, its evidence and the invalid target. A proposed procedure is a
 different type from a belief. The operator can choose a durable belief
@@ -173,7 +146,7 @@ concurrent operator's save is not reported as the current operator's edit.
 
 Diagnostics present the cause and next action in plain language by default.
 Raw transcript JSON requires `--json`. For a missing submission,
-`--retry` starts a fresh attempt that requires an actual review submission. Before
+`--retry` prepares a fresh draft that requires explicit approval before saving. Before
 applying an answer, Mimir rereads the selected source and review revisions.
 If the source changed or somebody already reviewed it, show the current
 state and use that state for the next decision. Otherwise apply the repair
@@ -211,9 +184,11 @@ Missed reminders are coalesced; reconnect checks do not generate mail or logs.
 
 The batch returns its next action alongside its human-readable report. The
 watcher can wait for new work only when selection found no eligible review.
+Exclude exhausted invalid responses for the rest of this scan cycle. This
+exclusion is transient. A new external wake or restart can select them again.
 A failed attempt has to identify its recovery action at the point of failure.
 
-Lock contention wakes on release of the lock. A known provider reset wakes at
+A second owner is refused. Internal contention wakes on release of the lock. A known provider reset wakes at
 the time supplied by the provider. Each wait first checks whether its
 condition has already been satisfied. If an operator must change a setting,
 restore access or select a working backend, the watcher immediately queues
@@ -226,7 +201,7 @@ subscription and checks the stored queue. Email delivery proceeds separately.
 | Where work stopped | What allows work to continue |
 | --- | --- |
 | Configuration, database setup, or state access | Give the operator the specific correction. Recheck the prerequisite and start a new batch when it is restored. |
-| Another judge owns the lock | Wait for its release, then subscribe and check pending work. |
+| Another judge owns the endpoint | Refuse the duplicate owner. Route permitted client work to the current owner. |
 | Database connection | Reconnect and check the queue. A shared outage is reported once per episode. |
 | Tool startup, handshake, or incompatible selection response | The failed startup releases its child. Correct the named MCP connection or compatibility problem, then start from the stored work. A failed lookup of one held revision keeps only that revision on hold. |
 | Model exit, tool failure, or a missing submission | Close the attempt, check the database and apply the [review recovery rule](JudgeRevisionPolicy.lagda.md). |
@@ -237,6 +212,23 @@ subscription and checks the stored queue. Email delivery proceeds separately.
 The [watcher](../../crates/cli/src/judge/watcher.rs) and
 [batch runner](../../crates/cli/src/judge/runner.rs) are the corresponding runtime entry points.
 [Operations](../../docs/operations.md) describes the operator actions.
+
+## Design choice
+
+Subscribe before scanning so work arriving during startup is visible. Reconcile
+holds against current observations. Select only eligible work within capacity and
+project scope. After progress, check again. Wait when nothing can advance. A
+restored connection must subscribe and scan afresh.
+
+**Example.** One observation needs a decision from a person. Another has all its
+evidence. Set the first aside and process the second. When the answer arrives,
+reconsider only the relevant hold.
+
+**Tradeoffs.** Retrying the first item until it succeeds is simple but can block
+an entire project. Tracking separate holds requires reconciliation and lets
+independent work continue.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}

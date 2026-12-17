@@ -1547,3 +1547,149 @@ async fn oauth_attention_status_persists_until_retry_is_due() {
     assert_eq!(alert.attempts, 1);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[tokio::test]
+async fn latest_advice_survives_restart_and_keeps_the_original_deadline() {
+    let settings = config();
+    let path = directory();
+    let mut event = failure("judge", "held", "blocked");
+    event.details = Some("old".into());
+    Notifier::new(&settings, &path)
+        .unwrap()
+        .submit_with(&event, 100, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    event.status = EventStatus::Failure {
+        code: "blocked".into(),
+        summary: "Draft needed".into(),
+    };
+    event.details = Some("retry".into());
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    assert_eq!(
+        notifier.queue_at(&event, 200).unwrap().1,
+        Outcome::NotNeeded
+    );
+    let restarted = Notifier::new(&settings, &path).unwrap();
+    assert!(restarted.due_messages(3699).unwrap().is_empty());
+    assert_eq!(restarted.due_messages(3700).unwrap().len(), 1);
+    let read = || -> Outbox { StateDir::lock(&path).unwrap().read().unwrap().unwrap() };
+    let mut expected = read();
+    let incident = expected.incidents.get_mut(&event.map_key()).unwrap();
+    let alert = incident.outbox.as_mut().unwrap();
+    assert_eq!(alert.summary, "Still unresolved: Draft needed");
+    assert_eq!(alert.details, event.details);
+    event.details = None;
+    event.status = EventStatus::Failure {
+        code: "blocked".into(),
+        summary: "Updated".into(),
+    };
+    restarted.queue_at(&event, 3701).unwrap();
+    alert.summary = "Still unresolved: Updated".into();
+    alert.details = None;
+    let reminder = incident.reminder.as_mut().unwrap();
+    reminder.summary = "Updated".into();
+    reminder.details = None;
+    assert!(read().incidents[&event.map_key()] == expected.incidents[&event.map_key()]);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn withdrawal_is_silent_repeatable_and_scoped_to_the_exact_failure() {
+    let mut settings = config();
+    let path = directory();
+    let event = failure("judge-review", "held", "blocked");
+    let other = failure("judge-review", "held/question/2", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier.queue_at(&event, 1).unwrap();
+    notifier.queue_at(&other, 1).unwrap();
+    settings.enabled = false;
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier
+        .withdraw_failure("judge-review", "held", "other")
+        .unwrap();
+    assert_eq!(notifier.pending_ids().unwrap().len(), 2);
+    for _ in 0..2 {
+        notifier
+            .withdraw_failure("judge-review", "held", "blocked")
+            .unwrap();
+    }
+    let outbox: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert_eq!(outbox.incidents.len(), 1);
+    assert!(outbox.incidents.contains_key(&other.map_key()));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn hold_survives_restart_and_blocks_due_and_preselected_delivery() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge-review", "one", "blocked");
+    let other = failure("judge-review", "two", "blocked");
+    let n = Notifier::new(&settings, &path).unwrap();
+    n.submit_with(&event, 100, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    n.submit_with(&other, 101, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    let hold = |keys: &[String], flag| n.set_reminder_hold("judge-review", "blocked", keys, flag);
+    for keys in [
+        vec![],
+        vec!["one".into(), "gone".into()],
+        vec!["one".into(), "one".into()],
+    ] {
+        assert!(hold(&keys, true).is_err());
+        assert_eq!(n.next_alert_due().unwrap(), Some(3700));
+    }
+    let selected = vec!["one".into()];
+    hold(&selected, true).unwrap();
+    hold(&selected, true).unwrap();
+    let reopened = Notifier::new(&settings, &path).unwrap();
+    reopened.queue_at(&event, 3700).unwrap();
+    assert!(reopened.due_messages(3700).unwrap().is_empty());
+    assert_eq!(reopened.next_alert_due().unwrap(), Some(3701));
+    hold(&selected, false).unwrap();
+    let due = reopened.due_messages(3700).unwrap();
+    assert_eq!(due.len(), 1);
+    hold(&selected, true).unwrap();
+    assert_eq!(
+        reopened
+            .attempt_with(&due[0].0, 3700, Some(|_| async { panic!("held delivery") }))
+            .await
+            .unwrap(),
+        Outcome::NotNeeded
+    );
+    assert_eq!(reopened.next_alert_due().unwrap(), Some(3701));
+    assert!(reopened.pending_ids().unwrap().is_empty());
+    hold(&selected, false).unwrap();
+    assert_eq!(reopened.due_messages(3700).unwrap(), due);
+    hold(&selected, true).unwrap();
+    reopened
+        .queue_at(&failure("judge-review", "one", "new"), 3700)
+        .unwrap();
+    assert_eq!(reopened.due_messages(3700).unwrap().len(), 1);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn unverified_reviews_are_paused_independently_and_disabled_recovery_retires_them() {
+    let mut settings = config();
+    let path = directory();
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    let mut review = failure("judge-review", "question", "needs_answer");
+    notifier.enqueue(&review).unwrap();
+    notifier
+        .enqueue(&failure("database", "outage", "offline"))
+        .unwrap();
+    let paused = notifier.verified_failures("judge-review", Default::default());
+    let due = paused.due_messages(now()).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1, "database");
+    assert_eq!(notifier.active_failures("judge-review").unwrap().len(), 1);
+    settings.enabled = false;
+    review.status = EventStatus::Recovery;
+    let disabled = Notifier::new(&settings, &path).unwrap();
+    disabled.enqueue(&review).unwrap();
+    assert!(disabled.active_failures("judge-review").unwrap().is_empty());
+    std::fs::remove_dir_all(path).unwrap();
+}

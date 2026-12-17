@@ -11,7 +11,32 @@ handler processed the same identity, name, and arguments. The resulting reply
 is tied to that handler's result. Response delivery is the external effect at
 this boundary.
 
-[Exchange protocol](McpExchange.agda) · [Typed tool handler](McpToolExecution.agda) · [Application protocol](ApplicationProtocol.agda)
+[Exchange protocol](McpExchange.lagda.md) · [Typed tool handler](McpToolExecution.lagda.md) · [Application protocol](ApplicationProtocol.lagda.md)
+
+## Design choice
+
+Decide what the caller is trying to do before choosing a transport. Every entry
+point must route that request through the same application rules. Results must
+distinguish a successful change, a successful read, a correctable refusal and a
+failure to complete. Returning a result in a different format cannot change the
+authority of the operation.
+
+**Example.** A person asks to remove a belief by its identifier. A second client
+submits the same request after the belief is gone. Both clients must observe the
+same deletion policy even if one prints text and the other receives a structured
+result.
+
+**Tradeoffs.** Separate implementations could tailor each operation to its client
+and avoid translation. They could also disagree about scope or let one caller
+bypass validation. A shared decision costs an explicit translation at each
+boundary and keeps the safeguards consistent.
+
+If a deletion has no ID, the only effect is delivery of the refusal.
+The database may already be connected or disconnected. Neither that state
+nor any stored data changes. Checking only after opening the database
+would simplify the handler but make a protocol error depend on availability.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -20,14 +45,18 @@ this boundary.
 -- requires the actual typed operation trace at every such boundary.
 module Mimir.McpApplicationComposition where
 
-open import Data.Bool using (false; true)
+open import Data.Bool using (Bool; false; true)
 open import Data.List using (List; []; _∷_; _++_; map)
+open import Data.Nat using (ℕ; _≤_; _≤?_)
+open import Data.Empty using (⊥; ⊥-elim)
+open import Relation.Nullary using (yes; no)
 open import Data.String using (toList)
 open import Data.Product using (Σ; _×_; _,_; proj₁)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.Unit using (tt)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)
 open import Mimir.Text using (Text)
+open import Mimir.SourceReview using (_≟Text_)
 import Mimir.McpExchange as Exchange
 import Mimir.McpEnvelope as Envelope
 import Mimir.McpToolExecution as Handler
@@ -39,6 +68,9 @@ import Mimir.BeliefEmbedding as BeliefEmbedding
 import Mimir.DocumentQuery as DocumentQuery
 import Mimir.ApplicationStore as Store
 import Mimir.PublicEncoding as Encoding
+open import Data.Maybe using (just)
+import Mimir.PublicRequest as Public
+import Mimir.ToolCatalog as Catalog
 import Mimir.StandardLibrary as Conversion
 import Mimir.Validation as Validation
 import Mimir.FaultWire as FaultWire
@@ -55,6 +87,53 @@ data Admission : Database → Set where
   reuse : Admission connected
   restore : Admission disconnected
 
+searchResultLimit : ℕ
+searchResultLimit = 1048576
+
+boundedSearch : Text → Bool
+boundedSearch name with name ≟Text toList "query_document"
+... | yes _ = true
+... | no _ with name ≟Text toList "query_learning_context"
+...   | yes _ = true
+...   | no _ = false
+
+oversizedSearchResult : Text → ℕ → JSON.Value
+oversizedSearchResult name bytes = Encoding.object
+  (("status" , JSON.string (toList "needs_correction")) ∷
+   ("code" , JSON.string (toList "result_too_large")) ∷
+   ("tool" , JSON.string name) ∷
+   ("actual_bytes" , JSON.unsigned bytes) ∷
+   ("max_bytes" , JSON.unsigned searchResultLimit) ∷
+   ("reason" , JSON.string (toList "The serialized search result exceeds the MCP tool result limit.")) ∷
+   ("next_action" , JSON.string (toList "Retry with a smaller positive limit or a narrower search. If one result is still too large, refine the query or project scope.")) ∷ [])
+
+searchReply : Text → ℕ → JSON.Value → JSON.Value
+searchReply name bytes value with boundedSearch name
+... | false = value
+... | true with bytes ≤? searchResultLimit
+...   | yes _ = value
+...   | no _ = oversizedSearchResult name bytes
+
+unboundedToolsKeepResult : ∀ name bytes value → boundedSearch name ≡ false →
+  searchReply name bytes value ≡ value
+unboundedToolsKeepResult name bytes value unbounded rewrite unbounded = refl
+
+fittingSearchKeepsResult : ∀ name bytes value → bytes ≤ searchResultLimit →
+  searchReply name bytes value ≡ value
+fittingSearchKeepsResult name bytes value fits with boundedSearch name
+... | false = refl
+... | true with bytes ≤? searchResultLimit
+...   | yes _ = refl
+...   | no over = ⊥-elim (over fits)
+
+oversizedSearchReturnsCorrection : ∀ name bytes value → boundedSearch name ≡ true →
+  (bytes ≤ searchResultLimit → ⊥) →
+  searchReply name bytes value ≡ oversizedSearchResult name bytes
+oversizedSearchReturnsCorrection name bytes value bounded over rewrite bounded
+  with bytes ≤? searchResultLimit
+... | yes fits = ⊥-elim (over fits)
+... | no _ = refl
+
 module Compose (environment : Application.Environment) (format : Encoding.Formatting)
   (conversion : Conversion.Contract) where
   module H = Handler.Run environment format conversion
@@ -67,8 +146,11 @@ module Compose (environment : Application.Environment) (format : Encoding.Format
 
 A completed operation supplies its public value. Invalid arguments and unknown
 tools supply correction guidance. An operation failure or a required decision
-supplies a request for input. The latter replies are useful to the caller even
-though the requested application operation did not complete.
+supplies a request for input. Both search tools check the UTF-8 byte length
+of the serialized JSON value carried in the MCP text result. Above 1 MiB the
+caller receives a correction with the measured size, maximum size, and
+guidance for narrowing the request. Results within the limit retain the
+original value, including when the caller omitted the optional result count.
 
 The formatter can describe a diagnostic. The cases in Materialized determine
 the kind of reply. In particular, a database failure while publishing a belief
@@ -76,7 +158,8 @@ gives guidance to resolve the prerequisite and retry after cleanup.
 
 ```agda
   -- The formatter cannot select application success.
-  module WithDiagnostic (render : H.Diagnostic → Text) where
+  module WithDiagnostic (render : H.Diagnostic → Text)
+    (serializedBytes : JSON.Value → ℕ) where
     diagnostic : H.Diagnostic → Text
     diagnostic (H.operationFailed (A.failed detail)) = detail
     diagnostic (H.operationFailed (A.documentQueryResult (DocumentQuery.unavailable detail))) = detail
@@ -106,15 +189,16 @@ gives guidance to resolve the prerequisite and retry after cleanup.
        ("reason" , JSON.string (toList "This tool name is not available.")) ∷
        ("next_action" , JSON.string (toList "Call tools/list and retry with the intended name. Ask the user if the intent is unclear.")) ∷ [])
 
-    data Materialized : H.Result → Text ⊎ JSON.Value → Set where
-      recoveryNeeded : ∀ cause → Materialized (inj₁ (H.operationFailed cause))
+    data Materialized (name : Text) : H.Result → Text ⊎ JSON.Value → Set where
+      recoveryNeeded : ∀ cause → Materialized name (inj₁ (H.operationFailed cause))
         (inj₂ (decisionRequest (diagnostic (H.operationFailed cause))
           (toList "Explain the reported problem and the affected request. Resolve its stated prerequisite or ask the user for the required decision, then retry the original request from the beginning after rollback and cleanup. Do not report the request as completed.")))
-      decision : ∀ reason guidance → Materialized (inj₁ (H.userDecisionRequired reason guidance))
+      decision : ∀ reason guidance → Materialized name (inj₁ (H.userDecisionRequired reason guidance))
         (inj₂ (decisionRequest reason guidance))
-      invalid : ∀ fault → Materialized (inj₁ (H.invalidArguments fault)) (inj₂ (argumentCorrection fault))
-      unknown : ∀ name → Materialized (inj₁ (H.unknownTool name)) (inj₂ (toolCorrection name))
-      value : ∀ schema → Materialized (inj₂ schema) (inj₂ schema)
+      invalid : ∀ fault → Materialized name (inj₁ (H.invalidArguments fault)) (inj₂ (argumentCorrection fault))
+      unknown : ∀ requested → Materialized name (inj₁ (H.unknownTool requested)) (inj₂ (toolCorrection requested))
+      value : ∀ schema → Materialized name (inj₂ schema)
+        (inj₂ (searchReply name (serializedBytes schema) schema))
 
 ```
 
@@ -130,17 +214,17 @@ result with an application status, so the caller can tell correction and
 recovery from ordinary completion.
 
 ```agda
-    decisionIsNotAnError : ∀ reason guidance reply →
-      Materialized (inj₁ (H.userDecisionRequired reason guidance)) reply →
+    decisionIsNotAnError : ∀ {name} reason guidance reply →
+      Materialized name (inj₁ (H.userDecisionRequired reason guidance)) reply →
       reply ≡ inj₂ (decisionRequest reason guidance)
     decisionIsNotAnError reason guidance ._ (decision .reason .guidance) = refl
 
-    invalidArgumentsAreCorrectable : ∀ fault reply →
-      Materialized (inj₁ (H.invalidArguments fault)) reply → reply ≡ inj₂ (argumentCorrection fault)
+    invalidArgumentsAreCorrectable : ∀ {name} fault reply →
+      Materialized name (inj₁ (H.invalidArguments fault)) reply → reply ≡ inj₂ (argumentCorrection fault)
     invalidArgumentsAreCorrectable fault ._ (invalid .fault) = refl
 
-    diagnosticHasRecoveryReply : ∀ cause → Σ JSON.Value (λ value →
-      Materialized (inj₁ cause) (inj₂ value))
+    diagnosticHasRecoveryReply : ∀ {name} cause → Σ JSON.Value (λ value →
+      Materialized name (inj₁ cause) (inj₂ value))
     diagnosticHasRecoveryReply (H.operationFailed cause) = _ , recoveryNeeded cause
     diagnosticHasRecoveryReply (H.userDecisionRequired reason guidance) = _ , decision reason guidance
     diagnosticHasRecoveryReply (H.invalidArguments fault) = _ , invalid fault
@@ -148,7 +232,7 @@ recovery from ordinary completion.
 
     -- Public diagnostics are dialogue, never a fatal transport result. This
     -- covers every materialized failure, not only a chosen example or cause.
-    diagnosticCannotBeFatal : ∀ cause reply → Materialized (inj₁ cause) reply →
+    diagnosticCannotBeFatal : ∀ {name} cause reply → Materialized name (inj₁ cause) reply →
       Σ JSON.Value (λ value → reply ≡ inj₂ value)
     diagnosticCannotBeFatal _ _ (recoveryNeeded cause) = _ , refl
     diagnosticCannotBeFatal _ _ (decision reason guidance) = _ , refl
@@ -180,9 +264,9 @@ forgetting the database and application evidence.
     uncertainOutcome reason = inj₂ (decisionRequest reason
       (toList "The tool may have changed stored data. Verify its outcome before resubmitting."))
 
-    data Completed : H.Result → Database → Text ⊎ JSON.Value → Set where
-      reported : ∀ {result database reply} → Materialized result reply → Completed result database reply
-      replyLost : ∀ {result} reason → Completed result disconnected (uncertainOutcome reason)
+    data Completed (name : Text) : H.Result → Database → Text ⊎ JSON.Value → Set where
+      reported : ∀ {result database reply} → Materialized name result reply → Completed name result database reply
+      replyLost : ∀ {result} reason → Completed name result disconnected (uncertainOutcome reason)
 
     data Event : Set where
       external : (effect : Exchange.Effect) → External effect → Exchange.Reply effect → Event
@@ -194,6 +278,14 @@ forgetting the database and application evidence.
     outer (tool identityValue name args events reply) = Exchange.handleTool identityValue name args , reply
     outer (unavailable identityValue name args reason) = Exchange.handleTool identityValue name args , noConnection reason
 
+    -- A missing argument or unknown name cannot become a connection
+    -- failure. The availability check needs a fully decoded request.
+    record Decoded (name : Text) (args : JSON.Value) : Set where
+      field operation : Catalog.Tool
+            requestValue : Public.Request
+            known : Handler.lookup name ≡ just operation
+            parsed : Public.Decode.readTool conversion operation args ≡ inj₂ requestValue
+
     data Runs : Database → Exchange.Script Exchange.Outcome → Store.World → List Event →
       Database → Store.World → Exchange.Outcome → Set where
       returned : ∀ {database result store} → Runs database (Exchange.done result) store [] database store result
@@ -202,23 +294,30 @@ forgetting the database and application evidence.
         Runs database (Exchange.ask effect continuation) before (external effect permitted reply ∷ events) final after result
       tool : ∀ {database identityValue name args continuation before applicationEvents
                 applicationResult completed middle reply events final after result} →
-        Admission database →
+        Envelope.Supported identityValue → Admission database →
         H.Handled identityValue name args before applicationEvents applicationResult middle →
-        Completed applicationResult completed reply → Runs completed (continuation reply) middle events final after result →
+        Completed name applicationResult completed reply → Runs completed (continuation reply) middle events final after result →
         Runs database (Exchange.ask (Exchange.handleTool identityValue name args) continuation) before
           (tool identityValue name args applicationEvents reply ∷ events) final after result
       unavailable : ∀ {identityValue name args continuation before events final after result} reason →
-        Runs disconnected (continuation (noConnection reason)) before events final after result →
+        Envelope.Supported identityValue → Decoded name args → Runs disconnected (continuation (noConnection reason)) before events final after result →
         Runs disconnected (Exchange.ask (Exchange.handleTool identityValue name args) continuation) before
           (unavailable identityValue name args reason ∷ events) final after result
+
+    handlerRequiresID : ∀ {database before events final after result id name args continuation} →
+      Runs database (Exchange.ask (Exchange.handleTool id name args) continuation)
+        before events final after result → Envelope.Supported id
+    handlerRequiresID (external () _ _)
+    handlerRequiresID (tool valid _ _ _ _) = valid
+    handlerRequiresID (unavailable _ valid _ _) = valid
 
     transportPreserved : ∀ {database program before events final after result} →
       Runs database program before events final after result →
       Exchange.Runs program (map outer events) result
     transportPreserved returned = Exchange.returned _
     transportPreserved (external permitted reply proof) = Exchange.replied _ _ reply (transportPreserved proof)
-    transportPreserved (tool admission handled completed proof) = Exchange.replied _ _ _ (transportPreserved proof)
-    transportPreserved (unavailable reason proof) = Exchange.replied _ _ (noConnection reason) (transportPreserved proof)
+    transportPreserved (tool _ admission handled completed proof) = Exchange.replied _ _ _ (transportPreserved proof)
+    transportPreserved (unavailable reason _ _ proof) = Exchange.replied _ _ (noConnection reason) (transportPreserved proof)
 
     Invocation : Set
     Invocation = Envelope.Identity × Envelope.Text × JSON.Value
@@ -242,20 +341,31 @@ forgetting the database and application evidence.
     afterToolPreserves identityValue (inj₁ message) proof = responsePreserves identityValue _ proof
     afterToolPreserves identityValue (inj₂ payload) proof = responsePreserves identityValue _ proof
 
-    failedAdmissionPreserves : ∀ {before events final after result identityValue name args} reason →
-      Runs disconnected (Exchange.dispatch identityValue (Envelope.callTool name args)) before
+    refusalPreserves : ∀ {database before events final after result} →
+      Runs database Exchange.refusedID before events final after result →
+      dispatches events ≡ [] × final ≡ database × after ≡ before × result ≡ Exchange.nextLine
+    refusalPreserves (external (deliver _) tt returned) = refl , refl , refl , refl
+
+    rejectedToolPreserves : ∀ {database before events final after result} id name args →
+      Envelope.usable id ≡ false →
+      Runs database (Exchange.admit id (Envelope.callTool name args)) before events final after result →
+      dispatches events ≡ [] × final ≡ database × after ≡ before × result ≡ Exchange.nextLine
+    rejectedToolPreserves id name args bad rewrite Exchange.rejectedTool id name args bad = refusalPreserves
+
+    failedAdmissionPreserves : ∀ {before events final after result identityValue name args} (valid : Envelope.Supported identityValue) reason →
+      Runs disconnected (Exchange.dispatch identityValue valid (Envelope.callTool name args)) before
         (unavailable identityValue name args reason ∷ events) final after result →
       dispatches events ≡ [] × final ≡ disconnected × after ≡ before × result ≡ Exchange.nextLine
-    failedAdmissionPreserves {identityValue = identityValue} reason (unavailable .reason reply) =
+    failedAdmissionPreserves {identityValue = identityValue} valid reason (unavailable .reason _ _ reply) =
       afterToolPreserves identityValue (noConnection reason) reply
 
-    toolDispatchesAtMostOnce : ∀ {database before events final after result identityValue name args} →
-      Runs database (Exchange.dispatch identityValue (Envelope.callTool name args)) before events final after result →
+    toolDispatchesAtMostOnce : ∀ {database before events final after result identityValue name args} (valid : Envelope.Supported identityValue) →
+      Runs database (Exchange.dispatch identityValue valid (Envelope.callTool name args)) before events final after result →
       (dispatches events ≡ []) ⊎ (dispatches events ≡ ((identityValue , name , args) ∷ []))
-    toolDispatchesAtMostOnce {identityValue = identityValue} {name} {args}
-      (tool {reply = reply} admission handled completed response) =
+    toolDispatchesAtMostOnce {identityValue = identityValue} {name} {args} valid
+      (tool {reply = reply} _ admission handled completed response) =
       inj₂ (cong ((identityValue , name , args) ∷_) (proj₁ (afterToolPreserves identityValue reply response)))
-    toolDispatchesAtMostOnce {identityValue = identityValue} (unavailable reason response) =
+    toolDispatchesAtMostOnce {identityValue = identityValue} valid (unavailable reason _ _ response) =
       inj₁ (proj₁ (afterToolPreserves identityValue (noConnection reason) response))
 
     respondRun : ∀ (identityValue : Envelope.Identity) response database store →
@@ -266,15 +376,15 @@ forgetting the database and application evidence.
       (external (Exchange.deliver response) (deliver response) tt ∷ []) ,
       external (deliver response) tt returned
 
-    initializeWithoutDatabase : ∀ identityValue store → Σ (List Event) (λ events →
-      Runs disconnected (Exchange.dispatch identityValue Envelope.initialize)
+    initializeWithoutDatabase : ∀ identityValue (valid : Envelope.Supported identityValue) store → Σ (List Event) (λ events →
+      Runs disconnected (Exchange.dispatch identityValue valid Envelope.initialize)
         store events disconnected store Exchange.nextLine)
-    initializeWithoutDatabase identityValue store = respondRun identityValue _ disconnected store
+    initializeWithoutDatabase identityValue valid store = respondRun identityValue _ disconnected store
 
-    listToolsWithoutDatabase : ∀ identityValue store → Σ (List Event) (λ events →
-      Runs disconnected (Exchange.dispatch identityValue Envelope.listTools)
+    listToolsWithoutDatabase : ∀ identityValue (valid : Envelope.Supported identityValue) store → Σ (List Event) (λ events →
+      Runs disconnected (Exchange.dispatch identityValue valid Envelope.listTools)
         store events disconnected store Exchange.nextLine)
-    listToolsWithoutDatabase identityValue store = respondRun identityValue _ disconnected store
+    listToolsWithoutDatabase identityValue valid store = respondRun identityValue _ disconnected store
 
     afterToolRun : ∀ identityValue reply database store →
       Σ (List Event) (λ events → Runs database (Exchange.afterTool identityValue reply)
@@ -285,14 +395,14 @@ forgetting the database and application evidence.
     -- Given restored admission and a handler execution, a fresh exchange can
     -- finish on the same transport. Its outcome may be another refusal.
     restoredRequestRuns : ∀ {before middle identityValue name args applicationEvents applicationResult completed reply} →
-      H.Handled identityValue name args before applicationEvents applicationResult middle →
-      Completed applicationResult completed reply →
+      (valid : Envelope.Supported identityValue) → H.Handled identityValue name args before applicationEvents applicationResult middle →
+      Completed name applicationResult completed reply →
       Σ (List Event) (λ events →
-        Runs disconnected (Exchange.dispatch identityValue (Envelope.callTool name args)) before
+        Runs disconnected (Exchange.dispatch identityValue valid (Envelope.callTool name args)) before
           (tool identityValue name args applicationEvents reply ∷ events) completed middle Exchange.nextLine)
-    restoredRequestRuns {identityValue = identityValue} {completed = database} {reply = reply} handled completed
+    restoredRequestRuns {identityValue = identityValue} {completed = database} {reply = reply} valid handled completed
       with afterToolRun identityValue reply database _
-    ... | events , response = events , tool restore handled completed response
+    ... | events , response = events , tool valid restore handled completed response
 ```
 
 ## Where Rust implements the boundary

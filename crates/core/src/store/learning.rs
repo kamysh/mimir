@@ -224,7 +224,8 @@ impl AgeStore {
             count.is_none_or(|count| count > 0),
             "An explicit selection count must be positive; omit it to select all pending work"
         );
-        let count = count.map(i64::try_from).transpose()?;
+        // No PostgreSQL result can exceed i64::MAX rows.
+        let count = count.and_then(|limit| i64::try_from(limit).ok());
         let client = self.client.lock().await;
         client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,v.created_at LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
     }
@@ -481,6 +482,10 @@ impl AgeStore {
         prior: Option<ExperienceState>,
     ) -> Result<ExperienceState> {
         Self::resolve_item_ids(&tx, allocated.id, &mut allocated.learning_items).await?;
+        // A local key and an explicit ID can resolve to the same item.
+        crate::assessment::validate_items(&allocated.learning_items).map_err(|err| {
+            experience_fault(Code::MalformedInput, "learning_items", err.to_string())
+        })?;
         let experience = &allocated;
         let payload = serde_json::to_string(experience)?;
         if let Some(ref p) = prior {
@@ -717,18 +722,7 @@ impl AgeStore {
         for assessment in &applied.assessments {
             assessment.validate_source(&assessed)?;
         }
-        ensure!(
-            applied.feedback.is_empty()
-                && applied.links.is_empty()
-                && applied.superseded_beliefs.is_empty()
-                && applied.candidates.is_empty()
-                || current
-                    .experience
-                    .evidence
-                    .iter()
-                    .any(|e| !e.trim().is_empty()),
-            "learning requires recorded evidence"
-        );
+        applied.validate_recorded_evidence(&current.experience)?;
         let mut affected = review_targets(old_review.iter());
         affected.extend(review_targets(std::iter::once(&applied)));
         let revision = expected + 1;

@@ -14,6 +14,23 @@ and project in that snapshot.
 
 [PostgreSQL cosine distance](https://github.com/pgvector/pgvector#vector-operators) · [Rust document search](../../crates/core/src/lib.rs#L1028)
 
+## Design choice
+
+The source path identifies the document being replaced. Keep each passage
+associated with its section and search data. Prepare the replacement before
+switching readers to it. A failed replacement leaves the prior index usable.
+Search returns possible evidence and confers no authority to change a belief.
+
+**Example.** A handbook gains a new section. If preparation stops halfway, a
+search must not combine the old opening with the new ending. A later successful
+replacement exposes the new version together.
+
+**Tradeoffs.** Updating a passage at a time would reduce temporary storage but
+could mix versions and leave references pointing at removed material. An atomic
+switch needs enough space to prepare the replacement.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.DocumentQuery where

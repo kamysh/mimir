@@ -50,7 +50,7 @@ pub enum Outcome {
 }
 
 /// Persistent delivery cursor for the daily digest. Dates use ISO local calendar days.
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DigestState {
     pub through_day: Option<String>,
     #[serde(default)]
@@ -175,6 +175,8 @@ struct Incident {
     incident_key: String,
     active_code: Option<String>,
     delivered_code: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
     outbox: Option<Alert>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reminder: Option<Reminder>,
@@ -201,7 +203,7 @@ fn next_reminder_after(started: u64, current: u64) -> u64 {
 }
 
 fn queue_reminder(incident: &mut Incident, current: u64) -> bool {
-    if incident.outbox.is_some() {
+    if incident.held || incident.outbox.is_some() {
         return false;
     }
     let (Some(code), Some(reminder)) = (&incident.active_code, &mut incident.reminder) else {
@@ -288,13 +290,29 @@ fn reconcile(incident: &mut Incident, event: &Event, now: u64) {
     match &event.status {
         EventStatus::Failure { code, summary } => {
             if incident.active_code.as_deref() != Some(code) {
+                incident.held = false;
                 incident.active_code = Some(code.clone());
                 incident.outbox = Some(Alert::new(AlertKind::Failure, event, code, summary, now));
                 incident.reminder = None;
             }
-            // Old state has no schedule anchor. Initialize it once when the
-            // failure is observed again, preserving any pending delivery.
-            if incident.reminder.is_none() {
+            if let Some(reminder) = &mut incident.reminder {
+                // Refresh the advice without changing the delivery receipt or retry budget.
+                if let Some(alert) = incident
+                    .outbox
+                    .as_mut()
+                    .filter(|a| a.kind == AlertKind::Failure)
+                {
+                    if alert.summary == format!("Still unresolved: {}", reminder.summary) {
+                        alert.summary = format!("Still unresolved: {summary}");
+                    } else {
+                        alert.summary.clone_from(summary);
+                    }
+                    alert.details.clone_from(&event.details);
+                }
+                reminder.summary.clone_from(summary);
+                reminder.details.clone_from(&event.details);
+            } else {
+                // New incident or legacy state without a schedule anchor.
                 incident.reminder = Some(Reminder {
                     started: now,
                     next_due: next_reminder_after(now, now),
@@ -306,6 +324,7 @@ fn reconcile(incident: &mut Incident, event: &Event, now: u64) {
         EventStatus::Progress => {}
         EventStatus::Recovery => {
             if let Some(code) = incident.active_code.take() {
+                incident.held = false;
                 incident.outbox = Some(Alert::new(
                     AlertKind::Recovery,
                     event,
@@ -338,7 +357,9 @@ fn now() -> u64 {
 }
 
 /// Owns an independent outbox lock; clients do not depend on the judge.
+#[derive(Clone)]
 pub struct Notifier<'a> {
+    verified: Option<(String, std::collections::BTreeMap<String, String>)>,
     config: &'a EmailConfig,
     state_dir: PathBuf,
 }
@@ -354,6 +375,41 @@ impl<'a> Notifier<'a> {
         Ok(Self {
             config,
             state_dir: path.to_owned(),
+            verified: None,
+        })
+    }
+
+    pub fn active_failures(
+        &self,
+        source: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let state = StateDir::lock(&self.state_dir)?;
+        let outbox: Outbox = state.read()?.unwrap_or_default();
+        Ok(outbox
+            .incidents
+            .into_values()
+            .filter(|i| i.source == source)
+            .filter_map(|i| Some((i.incident_key, i.active_code?)))
+            .collect())
+    }
+
+    /// Restrict failure delivery to the exact obligations checked by the owner.
+    /// Recoveries and other sources remain independently deliverable.
+    pub fn verified_failures(
+        &self,
+        source: &str,
+        allowed: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        let mut worker = self.clone();
+        worker.verified = Some((source.to_owned(), allowed));
+        worker
+    }
+
+    fn eligible(&self, incident: &Incident) -> bool {
+        self.verified.as_ref().is_none_or(|(source, allowed)| {
+            incident.source != *source
+                || incident.active_code.is_none()
+                || allowed.get(&incident.incident_key) == incident.active_code.as_ref()
         })
     }
 
@@ -367,12 +423,73 @@ impl<'a> Notifier<'a> {
         self.queue_at(event, now()).map(|(_, outcome)| outcome)
     }
 
+    /// Withdraw an erroneous obligation silently. A recovery would assert success.
+    pub fn withdraw_failure(&self, source: &str, incident_key: &str, code: &str) -> Result<()> {
+        let state = StateDir::lock(&self.state_dir)?;
+        let Some(mut outbox) = state.read::<Outbox>()? else {
+            return Ok(());
+        };
+        ensure!(
+            outbox.schema_version == 1,
+            "unsupported notification state version"
+        );
+        let key = serde_json::to_string(&(source, incident_key))?;
+        if outbox
+            .incidents
+            .get(&key)
+            .is_some_and(|incident| incident.active_code.as_deref() == Some(code))
+        {
+            outbox.incidents.remove(&key);
+            state.write(&outbox)?;
+        }
+        Ok(())
+    }
+
+    /// Validate the full selection and commit under one outbox lock.
+    pub fn set_reminder_hold(
+        &self,
+        source: &str,
+        code: &str,
+        keys: &[String],
+        held: bool,
+    ) -> Result<()> {
+        ensure!(!keys.is_empty(), "No incidents selected");
+        let state = StateDir::lock(&self.state_dir)?;
+        let mut outbox: Outbox = state.read()?.unwrap_or_default();
+        ensure!(
+            outbox.schema_version == 1,
+            "unsupported notification state version"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        let mut changed = false;
+        for key in keys {
+            ensure!(seen.insert(key), "Duplicate incident");
+            let map_key = serde_json::to_string(&(source, key))?;
+            let Some(incident) = outbox.incidents.get_mut(&map_key) else {
+                anyhow::bail!("Incident no longer present")
+            };
+            ensure!(
+                incident.source == source
+                    && incident.incident_key == *key
+                    && incident.active_code.as_deref() == Some(code),
+                "Incident changed"
+            );
+            changed |= incident.held != held;
+            incident.held = held;
+        }
+        if changed {
+            state.write(&outbox)?;
+        }
+        Ok(())
+    }
+
     pub fn pending_ids(&self) -> Result<std::collections::BTreeSet<String>> {
         let state = StateDir::lock(&self.state_dir)?;
         let outbox: Outbox = state.read()?.unwrap_or_default();
         Ok(outbox
             .incidents
             .values()
+            .filter(|incident| !incident.held && self.eligible(incident))
             .filter_map(|incident| incident.outbox.as_ref().map(|alert| alert.id.clone()))
             .collect())
     }
@@ -393,6 +510,7 @@ impl<'a> Notifier<'a> {
         let alert_due = outbox
             .incidents
             .values()
+            .filter(|incident| !incident.held && self.eligible(incident))
             .filter_map(|incident| incident.outbox.as_ref())
             .filter(|alert| alert.delivery == Delivery::Pending)
             .map(|alert| alert.next_due)
@@ -400,7 +518,12 @@ impl<'a> Notifier<'a> {
                 outbox
                     .incidents
                     .values()
-                    .filter(|incident| incident.outbox.is_none() && incident.active_code.is_some())
+                    .filter(|incident| {
+                        !incident.held
+                            && self.eligible(incident)
+                            && incident.outbox.is_none()
+                            && incident.active_code.is_some()
+                    })
                     .filter_map(|incident| {
                         incident.reminder.as_ref().map(|reminder| reminder.next_due)
                     }),
@@ -419,7 +542,21 @@ impl<'a> Notifier<'a> {
     fn queue_at(&self, event: &Event, current: u64) -> Result<(String, Outcome)> {
         event.validate()?;
         if !self.config.enabled {
-            return Ok((event.map_key(), Outcome::Disabled));
+            // A disabled sender must still retire a previously active failure.
+            let key = event.map_key();
+            if matches!(event.status, EventStatus::Recovery) && self.state_dir.exists() {
+                let state = StateDir::lock(&self.state_dir)?;
+                if let Some(mut outbox) = state.read::<Outbox>()? {
+                    ensure!(
+                        outbox.schema_version == 1,
+                        "unsupported notification state version"
+                    );
+                    if outbox.incidents.remove(&key).is_some() {
+                        state.write(&outbox)?;
+                    }
+                }
+            }
+            return Ok((key, Outcome::Disabled));
         }
         let state = StateDir::lock(&self.state_dir)?;
         let mut outbox: Outbox = state.read()?.unwrap_or_default();
@@ -498,19 +635,26 @@ impl<'a> Notifier<'a> {
         state.write_digest(&cursor)?;
         let message = smtp::digest_message(self.config, digest)?;
         drop(state);
+        let started = std::time::Instant::now();
         let sent = match send_override {
             Some(send) => send(message).await,
             None => self.send_real(message).await,
         };
+        let state = StateDir::lock(&self.state_dir)?;
+        let live: DigestState = state.read_digest()?.unwrap_or_default();
+        if live != cursor {
+            return Ok(Outcome::NotNeeded);
+        }
         if sent.is_ok() {
             cursor.through_day = Some(digest.through_day.clone());
             cursor.last_attempt_failed = false;
-            let state = StateDir::lock(&self.state_dir)?;
             state.write_digest(&cursor)?;
             Ok(Outcome::Sent)
         } else {
-            cursor.last_attempt_failed = true;
-            StateDir::lock(&self.state_dir)?.write_digest(&cursor)?;
+            cursor.next_due = current
+                .saturating_add(started.elapsed().as_secs())
+                .saturating_add(self.config.retry_seconds);
+            state.write_digest(&cursor)?;
             Ok(Outcome::RetryPending)
         }
     }
@@ -541,7 +685,9 @@ impl<'a> Notifier<'a> {
         );
         let mut changed = false;
         for incident in outbox.incidents.values_mut() {
-            changed |= queue_reminder(incident, current);
+            if self.eligible(incident) {
+                changed |= queue_reminder(incident, current);
+            }
         }
         if changed {
             state.write(&outbox)?;
@@ -550,9 +696,11 @@ impl<'a> Notifier<'a> {
             .incidents
             .iter()
             .filter(|(_, incident)| {
-                incident.outbox.as_ref().is_some_and(|alert| {
-                    alert.delivery == Delivery::Pending && alert.next_due <= current
-                })
+                !incident.held
+                    && self.eligible(incident)
+                    && incident.outbox.as_ref().is_some_and(|alert| {
+                        alert.delivery == Delivery::Pending && alert.next_due <= current
+                    })
             })
             .map(|(key, incident)| {
                 (
@@ -565,8 +713,8 @@ impl<'a> Notifier<'a> {
     }
 
     /// An operator has corrected delivery settings or requested a check after
-    /// restoring the account. Try each stopped message with the same ID. Only
-    /// SMTP acceptance clears it; another failure leaves it stopped.
+    /// restoring the account. Try each stopped message with the same ID. A verification
+    /// attempt starts the new budget. Only acceptance clears the message.
     pub async fn verify_delivery_repair(&self) -> Result<()> {
         let stopped = {
             let state = StateDir::lock(&self.state_dir)?;
@@ -574,6 +722,7 @@ impl<'a> Notifier<'a> {
             outbox
                 .incidents
                 .into_iter()
+                .filter(|(_, incident)| !incident.held)
                 .filter_map(|(key, incident)| {
                     incident
                         .outbox
@@ -645,12 +794,16 @@ impl<'a> Notifier<'a> {
     {
         // Snapshot the original message, then release the outbox lock before
         // any network work. Review completion can enqueue mail while SMTP stalls.
+        let mut oauth = None;
         let original = {
             let state = StateDir::lock(&self.state_dir)?;
             let mut outbox: Outbox = state.read()?.unwrap_or_default();
             let Some(incident) = outbox.incidents.get_mut(key) else {
                 return Ok(Outcome::NotNeeded);
             };
+            if incident.held || !self.eligible(incident) {
+                return Ok(Outcome::NotNeeded);
+            }
             let Some(alert) = incident.outbox.as_mut() else {
                 return Ok(Outcome::NotNeeded);
             };
@@ -666,8 +819,29 @@ impl<'a> Notifier<'a> {
                 state.write(&outbox)?;
                 return Ok(Outcome::Exhausted);
             }
+            if self.config.auth == Some(Auth::Oauth2) && send_override.is_none() {
+                match StateDir::lock_oauth(&self.state_dir) {
+                    Ok(lock) => oauth = Some(lock),
+                    Err(error) => {
+                        alert.next_due = current.saturating_add(self.config.retry_seconds);
+                        alert.delivery = Delivery::Pending;
+                        if stopped_id.is_some() {
+                            alert.attempts = 0;
+                        }
+                        state.write(&outbox)?;
+                        return Err(error);
+                    }
+                }
+            }
+            if stopped_id.is_some() {
+                alert.attempts = 0;
+                alert.delivery = Delivery::Pending;
+                alert.last_error = None;
+            }
             alert.attempts = alert.attempts.saturating_add(1);
-            alert.next_due = current.saturating_add(self.config.retry_seconds);
+            alert.next_due = current
+                .saturating_add(self.config.timeout_seconds)
+                .saturating_add(self.config.retry_seconds);
             let original = alert.clone();
             state.write(&outbox)?;
             Some(original)
@@ -676,9 +850,10 @@ impl<'a> Notifier<'a> {
             return Ok(Outcome::NotNeeded);
         };
         let message = smtp::message(self.config, &original)?;
+        let started = std::time::Instant::now();
         let sent = match send_override {
             Some(send) => send(message).await,
-            None => self.send_real(message).await,
+            None => self.send_owned(message, oauth.as_ref()).await,
         };
         let state = StateDir::lock(&self.state_dir)?;
         let mut outbox: Outbox = state.read()?.unwrap_or_default();
@@ -688,7 +863,7 @@ impl<'a> Notifier<'a> {
         if incident
             .outbox
             .as_ref()
-            .is_none_or(|alert| alert.id != original.id)
+            .is_none_or(|alert| alert.id != original.id || alert.attempts != original.attempts)
         {
             return Ok(outcome(incident));
         }
@@ -709,6 +884,9 @@ impl<'a> Notifier<'a> {
                     .outbox
                     .as_mut()
                     .expect("original message remains queued");
+                alert.next_due = current
+                    .saturating_add(started.elapsed().as_secs())
+                    .saturating_add(self.config.retry_seconds);
                 alert.last_error = match failure {
                     SendFailure::Retryable => None,
                     SendFailure::AuthRequired => Some(AlertError::AuthRequired),
@@ -731,8 +909,33 @@ impl<'a> Notifier<'a> {
     }
 
     async fn send_real(&self, message: lettre::Message) -> std::result::Result<(), SendFailure> {
-        let state = StateDir::lock_oauth(&self.state_dir).map_err(|_| SendFailure::Unavailable)?;
-        self.send_real_with(&state, message, None, None).await
+        let state = if self.config.auth == Some(Auth::Oauth2) {
+            Some(StateDir::lock_oauth(&self.state_dir).map_err(|_| SendFailure::Unavailable)?)
+        } else {
+            None
+        };
+        self.send_owned(message, state.as_ref()).await
+    }
+
+    async fn send_owned(
+        &self,
+        message: lettre::Message,
+        oauth: Option<&StateDir>,
+    ) -> std::result::Result<(), SendFailure> {
+        let send = async {
+            match oauth {
+                Some(state) => self.send_real_with(state, message, None, None).await,
+                None => smtp::send_with_root(self.config, message, None, None)
+                    .await
+                    .map_err(|_| SendFailure::Retryable),
+            }
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(self.config.timeout_seconds),
+            send,
+        )
+        .await
+        .unwrap_or(Err(SendFailure::Retryable))
     }
 
     async fn send_real_with(

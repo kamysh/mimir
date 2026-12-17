@@ -1,4 +1,4 @@
-//! Actual CLI signals while a model request is active; no external model or DB.
+//! Actual CLI signals while a model request is active; fixture model and disposable database.
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -38,6 +38,16 @@ fn wait_for_file(path: &std::path::Path) {
         }
         let mut buf = [0u8; 4096];
         loop {
+            let mut ready = libc::pollfd {
+                fd: ifd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            assert_eq!(
+                libc::poll(&mut ready, 1, 60_000),
+                1,
+                "fixture never started"
+            );
             let n = libc::read(ifd, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
             assert!(n > 0, "inotify read failed");
             let mut off = 0usize;
@@ -76,62 +86,103 @@ fn wait_for_exit(pid: u32) {
             revents: 0,
         };
         assert_eq!(
-            libc::poll(&mut pollfd, 1, -1),
+            libc::poll(&mut pollfd, 1, 30_000),
             1,
             "pidfd poll failed for {pid}"
         );
         libc::close(fd);
     }
 }
-#[test]
-fn stop_signals_cancel_active_run_and_watch_and_owned_children() {
-    for mode in ["run", "watch"] {
-        for signal in [libc::SIGINT, libc::SIGTERM] {
-            let dir = std::env::temp_dir().join(format!("mimir-signal-{}", Uuid::new_v4()));
-            fs::create_dir(&dir).unwrap();
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-            let model = dir.join("model.sh");
-            fs::write(&model, format!("#!/usr/bin/env bash\ncat >/dev/null\nsleep 600 & descendant=$!\nprintf '%s\\n' \"$$\" \"$descendant\" > '{}'\nwait\n", dir.join("model-pids").display())).unwrap();
-            fs::set_permissions(&model, fs::Permissions::from_mode(0o700)).unwrap();
-            let fixture =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/judge/retry_fixture.sh");
-            let cfg = dir.join("config.toml");
-            fs::write(&cfg, format!("config_version=1\n[logging]\ndirectory='{}'\n[database]\nhost='localhost'\nport=5432\ndbname='unused'\nuser='unused'\n[judge]\nproject='judge-retry-fixture'\nmcp_command='bash'\nmcp_args=['{}','{}','{}','normal','{}','{}']\n[llm]\nbackend='command'\nmodel='fixture'\ncommand='{}'\nargs=[]\n", dir.join("logs").display(), fixture.display(), Uuid::new_v4(), dir.join("reviews").display(), dir.join("requests").display(), dir.join("mcp-pids").display(), model.display())).unwrap();
-            if mode == "watch" {
-                // Watch owns a real LISTEN connection even when its MCP/model
-                // adapters are fixtures. Use only the guarded disposable DB.
-                let database = isolation::fixture().database_config();
-                let mut config: toml::Table =
-                    toml::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
-                config.insert("database".into(), toml::Value::try_from(database).unwrap());
-                fs::write(&cfg, toml::to_string(&config).unwrap()).unwrap();
+#[tokio::test]
+#[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+async fn stop_signals_settle_watch_and_owned_children() {
+    use mimir_core::{
+        config::Config,
+        learning::{Experience, ObservationSource, Outcome},
+        MimirService,
+    };
+    let fixture = isolation::fixture();
+    let base = fixture.root.join("config.toml");
+    let core = Config::load_from_path(&base).unwrap();
+    fixture.assert_database(&core.database);
+    let service = MimirService::connect(&core).await.unwrap();
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let project = format!("signal-{}", Uuid::new_v4().simple());
+        let dir = fixture.root.join(&project);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let model = dir.join("model.sh");
+        fs::write(
+            &model,
+            r#"#!/usr/bin/env bash
+cat >/dev/null
+sleep 600 & descendant=$!
+dir=$(dirname "$0")
+printf '%s\n' "$$" "$descendant" > "$dir/pids"
+mv "$dir/pids" "$dir/model-pids"
+wait
+"#,
+        )
+        .unwrap();
+        let mcp = dir.join("mcp.sh");
+        fs::write(&mcp,format!("#!/usr/bin/env bash\necho $$ >> \"$(dirname \"$0\")/mcp-pids\"\nexec '{}' \"$@\"\n",fixture.mcp)).unwrap();
+        for file in [&model, &mcp] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let cfg = dir.join("config.toml");
+        let mut settings: toml::Table =
+            toml::from_str(&fs::read_to_string(&base).unwrap()).unwrap();
+        settings["judge"]
+            .as_table_mut()
+            .unwrap()
+            .insert("project".into(), project.clone().into());
+        settings["judge"]
+            .as_table_mut()
+            .unwrap()
+            .insert("mcp_command".into(), mcp.to_str().unwrap().into());
+        settings["llm"]["command"] = model.to_str().unwrap().into();
+        fs::write(&cfg, toml::to_string(&settings).unwrap()).unwrap();
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+        service
+            .create_experience(&Experience {
+                id: (),
+                project,
+                context: "signal handling".into(),
+                action: "stop the watcher".into(),
+                outcome: Outcome::Success,
+                source: ObservationSource::ToolResult,
+                evidence: vec!["test fixture".into()],
+                belief_ids: vec![],
+                pattern_id: None,
+                learning_items: vec![],
+                source_records: vec![],
+            })
+            .await
+            .unwrap();
+        let mut child = Owned(
+            Command::new(&fixture.mimir)
+                .args(["judge", "watch", "--config"])
+                .arg(&cfg)
+                .arg("--state-dir")
+                .arg(dir.join("state"))
+                .stdout(Stdio::from(fs::File::create(dir.join("stdout")).unwrap()))
+                .stderr(Stdio::from(fs::File::create(dir.join("stderr")).unwrap()))
+                .spawn()
+                .unwrap(),
+        );
+        wait_for_file(&dir.join("model-pids"));
+        assert_eq!(unsafe { libc::kill(child.0.id() as i32, signal) }, 0);
+        wait_for_exit(child.0.id());
+        let status = child.0.wait().unwrap();
+        assert!(status.success());
+        for file in ["model-pids", "mcp-pids"] {
+            for pid in fs::read_to_string(dir.join(file))
+                .unwrap()
+                .lines()
+                .map(|s| s.parse::<u32>().unwrap())
+            {
+                wait_for_exit(pid);
             }
-            fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
-            let mut child = Owned(
-                Command::new(env!("CARGO_BIN_EXE_mimir"))
-                    .args(["judge", mode, "--config"])
-                    .arg(&cfg)
-                    .arg("--state-dir")
-                    .arg(dir.join("state"))
-                    .stdout(Stdio::from(fs::File::create(dir.join("stdout")).unwrap()))
-                    .stderr(Stdio::from(fs::File::create(dir.join("stderr")).unwrap()))
-                    .spawn()
-                    .unwrap(),
-            );
-            wait_for_file(&dir.join("model-pids"));
-            assert_eq!(unsafe { libc::kill(child.0.id() as i32, signal) }, 0);
-            let status = child.0.wait().unwrap();
-            assert!(status.success());
-            for file in ["model-pids", "mcp-pids"] {
-                for pid in fs::read_to_string(dir.join(file))
-                    .unwrap()
-                    .lines()
-                    .map(|s| s.parse::<u32>().unwrap())
-                {
-                    wait_for_exit(pid);
-                }
-            }
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }

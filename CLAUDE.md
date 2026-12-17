@@ -39,7 +39,7 @@ cargo test -p mimir-core --test store_integration
 cargo clippy
 
 # Verify Agda spec type-checks
-cd spec && agda Mimir.agda
+cd spec && agda Mimir.lagda.md
 
 # CLI (after `mimir init` writes ~/.config/mimir/config.toml)
 mimir stats
@@ -98,7 +98,7 @@ AGE 1.x does not support `[:A|B]` relationship-type OR syntax. Use UNION inside 
 
 ## Formal spec
 
-`spec/Mimir.agda` and its submodules (`Types`, `Inference`, `Setup`, `Graph`, `Documents`, `Evidence`) are compiled with `--safe` mode. The spec is Agda-only; no Haskell runtime is involved. Run `agda Mimir.agda` inside `spec/` to typecheck. `Inference` proves the do-operator's `intervene-ignores-parents`; `Evidence` proves `propagate-evidence-invariant` (GROUNDS edges never perturb belief inference).
+`spec/Mimir.lagda.md` and its submodules (`Types`, `Inference`, `Setup`, `Graph`, `Documents`, `Evidence`) are compiled with `--safe` mode. The spec is Agda-only; no Haskell runtime is involved. Run `agda Mimir.lagda.md` inside `spec/` to typecheck. `Inference` proves the do-operator's `intervene-ignores-parents`; `Evidence` proves `propagate-evidence-invariant` (GROUNDS edges never perturb belief inference).
 
 ## Agent integration
 

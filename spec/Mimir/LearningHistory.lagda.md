@@ -17,9 +17,26 @@ operation error.
 Historical payloads are returned as stored JSON data, including fields from
 an older schema. Reading them does not apply today's validation rules or
 reconstruct an old payload from the current experience. The
-[MCP reply encoder](ApplicationOutput.agda) adds the revision and timestamp,
+[MCP reply encoder](ApplicationOutput.lagda.md) adds the revision and timestamp,
 and [the Rust store](../../crates/core/src/store/learning.rs) obtains both sets
 of rows in one query.
+
+## Design choice
+
+A reader must be able to associate a review with the observation it judged. Use a
+consistent view for a combined history. Keep current lookups distinct from
+requests for every revision. A failed read must remain distinguishable from an
+empty successful result.
+
+**Example.** A correction commits while someone opens history. Showing its new
+review beside only the older observation would invent a contradiction. Read both
+histories together.
+
+**Tradeoffs.** Separate reads can be cheaper when only one result is wanted. For a
+combined history they can cross a commit. Taking a consistent view constrains the
+read and prevents mismatched records.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}

@@ -52,6 +52,11 @@ async fn call_connected_tool(
     tool_name: &str,
     arguments: &Value,
 ) -> Result<Value> {
+    // Decode before any connection, migration or provider effect.
+    admit_tool_arguments(tool_name, arguments)?;
+    if tool_name == "learning_capabilities" {
+        return Ok(learning::capabilities());
+    }
     let connection = connected_service(slot, cfg)
         .await
         .context("Could not connect to PostgreSQL");
@@ -66,7 +71,7 @@ async fn call_connected_tool(
     };
 
     // Dispatch once. A write may already have committed if its reply was lost.
-    match handle_tool_call(service, tool_name, arguments).await {
+    match dispatch_admitted(service, tool_name, arguments).await {
         Err(error) if error.is::<UnknownTool>() || error.is::<Refusal>() => Err(error),
         Err(error) if service.database_connection_lost(&error).await => {
             Ok(database_recovery_reply(
@@ -164,6 +169,26 @@ fn agent_json_text(value: &Value) -> serde_json::Result<String> {
     serde_json::to_string(&AgentJson(value))
 }
 
+const MAX_SEARCH_RESULT_BYTES: usize = 1024 * 1024;
+
+fn tool_result_text(tool: &str, value: &Value) -> serde_json::Result<String> {
+    let text = agent_json_text(value)?;
+    if matches!(tool, "query_document" | "query_learning_context")
+        && text.len() > MAX_SEARCH_RESULT_BYTES
+    {
+        return agent_json_text(&json!({
+            "status": "needs_correction",
+            "code": "result_too_large",
+            "tool": tool,
+            "actual_bytes": text.len(),
+            "max_bytes": MAX_SEARCH_RESULT_BYTES,
+            "reason": "The serialized search result exceeds the MCP tool result limit.",
+            "next_action": "Retry with a smaller positive limit or a narrower search. If one result is still too large, refine the query or project scope."
+        }));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod admission_tests {
     use super::*;
@@ -206,6 +231,34 @@ mod admission_tests {
                 operation::Operation::parse(operation.wire()),
                 Some(*operation)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_nested_arguments_are_correctable_before_connecting() {
+        let config: Config = serde_json::from_value(
+            json!({"database":{"host":"127.0.0.1","port":1,"dbname":"unused","user":"unused"}}),
+        )
+        .unwrap();
+        let mut service = None;
+        for (tool, args) in [
+            ("list_beliefs", json!({"offset":1})),
+            ("pending_experiences", json!({"exclude_ids":["invalid"]})),
+            (
+                "review_experience",
+                json!({"expected_review_revision":0,"review":{}}),
+            ),
+            ("query_relevant", json!({"context":"x","limit":null})),
+            (
+                "query_relevant",
+                json!({"context":"x","evidence_per_belief":null}),
+            ),
+        ] {
+            let err = super::call_connected_tool(&mut service, &config, tool, &args)
+                .await
+                .unwrap_err();
+            assert!(!err.downcast_ref::<Refusal>().unwrap().fault.path.is_empty());
+            assert!(service.is_none());
         }
     }
 
@@ -504,7 +557,7 @@ fn tools_list() -> Value {
                 "properties": {
                     "context": { "type": "string", "description": "Query text to embed and search." },
                     "project": { "type": "string", "description": "Restrict search to chunks tagged with this project." },
-                    "limit":   { "type": "integer", "minimum": 1, "description": "Optional positive result count. Omit for all matching passages; zero is invalid." }
+                    "limit":   { "type": "integer", "minimum": 1, "description": "Optional positive result count. Omit for all matching passages; zero is invalid. Results larger than 1 MiB are refused with guidance to narrow the search." }
                 },
                 "required": ["context"]
             }
@@ -522,6 +575,9 @@ fn tools_list() -> Value {
         }
     ]);
     tools.as_array_mut().unwrap().extend(learning::tools());
+    for tool in tools.as_array_mut().unwrap() {
+        tool["inputSchema"]["additionalProperties"] = json!(false);
+    }
     tools
 }
 
@@ -632,11 +688,77 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
             return Err(reject(field, format!("Field '{field}' must be a positive integer when supplied. Omit it to request all results; zero is invalid.")).into());
         }
     }
+    use mimir_core::learning::{Experience, NewExperience, Review};
+    for field in ["expected_review_revision", "expected_revision"] {
+        if let Some(value) = object.get(field) {
+            if !value
+                .as_i64()
+                .is_some_and(|revision| (0..i64::MAX).contains(&revision))
+            {
+                return Err(reject(
+                    field,
+                    "Supply a nonnegative revision with room to advance.".into(),
+                )
+                .into());
+            }
+        }
+    }
+    let checked = |field: &str, result: Result<()>| {
+        result.map_err(|error| {
+            if error.is::<Refusal>() {
+                error
+            } else {
+                reject(field, format!("Correct {field}. {error}")).into()
+            }
+        })
+    };
+    match name {
+        "list_beliefs" if object.contains_key("offset") && !object.contains_key("limit") => {
+            return Err(reject("offset", "Supply limit with offset.".into()).into())
+        }
+        "pending_experiences" if object.contains_key("exclude_ids") => {
+            serde_json::from_value::<Vec<uuid::Uuid>>(args["exclude_ids"].clone())
+                .map_err(|e| reject("exclude_ids", e.to_string()))?;
+        }
+        "review_experience" => {
+            let review: Review = serde_json::from_value(args["review"].clone())
+                .map_err(|e| reject("review", e.to_string()))?;
+            checked("review", review.validate())?;
+        }
+        "record_experience" => {
+            let mut raw = args["experience"].clone();
+            if args["expected_revision"] == 0 {
+                if raw.get("id").is_some() {
+                    return Err(Refusal::invalid(Code::WrongIdentity,vec![Segment::Key("experience".into()),Segment::Key("id".into())],
+                    "Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response.").into());
+                }
+                raw["id"] = Value::Null;
+                let source: NewExperience =
+                    serde_json::from_value(raw).map_err(|e| reject("experience", e.to_string()))?;
+                checked("experience", source.validate())?;
+            } else {
+                let source: Experience =
+                    serde_json::from_value(raw).map_err(|e| reject("experience", e.to_string()))?;
+                checked("experience", source.validate())?;
+            }
+        }
+        "insert_belief" => {
+            let origin: IndependentProvenance = serde_json::from_value(args["provenance"].clone())
+                .map_err(|e| reject("provenance", e.to_string()))?;
+            checked("provenance", origin.validate())?;
+        }
+        _ => {}
+    }
     Ok(())
 }
 
+#[cfg(test)]
 async fn handle_tool_call(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     admit_tool_arguments(name, args)?;
+    dispatch_admitted(svc, name, args).await
+}
+
+async fn dispatch_admitted(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     use operation::Operation::*;
     let operation = operation::Operation::parse(name)
         .ok_or_else(|| anyhow::anyhow!("Tool '{name}' has no registered operation"))?;
@@ -1211,7 +1333,7 @@ async fn main() -> Result<()> {
                 match call_result {
                     Ok(result) => ok_response(
                         &id,
-                        json!({ "content": [{ "type": "text", "text": agent_json_text(&result)? }] }),
+                        json!({ "content": [{ "type": "text", "text": tool_result_text(tool_name, &result)? }] }),
                     ),
                     Err(e) => {
                         let reply = if let Some(tool) = e.downcast_ref::<UnknownTool>() {
@@ -1307,6 +1429,47 @@ mod agent_json_tests {
     }
 
     #[test]
+    fn search_results_refuse_oversized_serialized_utf8_with_retry_guidance() {
+        let exact = json!("a".repeat(MAX_SEARCH_RESULT_BYTES - 2));
+        let over = json!("é".repeat(MAX_SEARCH_RESULT_BYTES / 2));
+        for tool in ["query_document", "query_learning_context"] {
+            assert_eq!(
+                tool_result_text(tool, &exact).unwrap(),
+                agent_json_text(&exact).unwrap()
+            );
+            let encoded = tool_result_text(tool, &over).unwrap();
+            let refusal: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(refusal["status"], "needs_correction");
+            assert_eq!(refusal["code"], "result_too_large");
+            assert_eq!(refusal["tool"], tool);
+            assert_eq!(refusal["actual_bytes"], MAX_SEARCH_RESULT_BYTES + 2);
+            assert_eq!(refusal["max_bytes"], MAX_SEARCH_RESULT_BYTES);
+            assert!(refusal["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("smaller positive limit"));
+            assert!(encoded.len() < 1024);
+        }
+    }
+
+    #[test]
+    fn search_limit_keeps_small_results_and_other_tools_unchanged() {
+        for (tool, result) in [
+            ("query_document", json!([{"content": "a passage"}])),
+            (
+                "query_learning_context",
+                json!({"beliefs": [], "patterns": []}),
+            ),
+            ("list_beliefs", json!("a".repeat(MAX_SEARCH_RESULT_BYTES))),
+        ] {
+            assert_eq!(
+                tool_result_text(tool, &result).unwrap(),
+                agent_json_text(&result).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn selection_limits_are_optional_and_zero_is_rejected() {
         for (tool, arguments) in [
             ("query_relevant", json!({"context": "anything"})),
@@ -1319,7 +1482,7 @@ mod agent_json_tests {
             let mut supplied = arguments.clone();
             assert!(
                 admit_tool_arguments(tool, &supplied).is_ok(),
-                "omitted limit must select all results for {tool}"
+                "omitted limit must remain admissible for {tool}"
             );
             supplied["limit"] = json!(0);
             assert!(

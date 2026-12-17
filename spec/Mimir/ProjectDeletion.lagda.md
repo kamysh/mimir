@@ -10,6 +10,21 @@ The reported count is the number of beliefs and document passages
 deleted. A project with only patterns or learning records can be
 successfully deleted with a count of zero.
 
+## Design choice
+
+Delete owned knowledge, documents, history and dependent links together. Keep the
+records belonging to other projects. Report the documented count even when other
+kinds of owned data were also removed.
+
+**Example.** A project contains a procedure and no beliefs or passages. Forgetting
+it removes the procedure even though the reported count is zero.
+
+**Tradeoffs.** Hiding records behind a filter would make undo easier but leave the
+information accessible through other reads. Deletion is harder to reverse and
+provides a real boundary for future retrieval.
+
+## Formal specification
+
 ```agda
 {-# OPTIONS --safe #-}
 -- Project deletion removes all owned data in one transaction. Its returned

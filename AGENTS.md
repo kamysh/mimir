@@ -31,7 +31,7 @@ Back up the database and affected configuration before starting the new
 binaries: startup applies the additive learning-ledger and review-candidate
 migrations. Coordinate both binaries and client guidance. Validate any configured
 scheduled judge against the current
-[runtime setup](runtime/README.md#configure-a-scheduled-judge), including its
+[runtime setup](runtime/README.md#configure-the-judge-watcher), including its
 model account, service environment and actual run report. Old database/embedding
 settings
 remain usable, and the Rust judge stays opt-in. A binary rollback does not
@@ -317,14 +317,10 @@ The Rust judge is part of the `mimir` binary installed in Step 3. Its settings
 belong in the private `~/.config/mimir/config.toml`; use
 [`runtime/config.example.toml`](runtime/config.example.toml) and
 [`runtime/README.md`](runtime/README.md) to choose a model, backend, and optional
-notification settings. Validate with `mimir judge check-config`, then run one
-bounded batch with `mimir judge run`. The optional
-[`run.sh`](docs/claude-code-setup/mimir-judge-experiential/run.sh) is only a Bash
-launcher for that command; the adjacent prompt is reference text, not a file
-loaded by the Rust runner. `mimir judge watch` can repeat batches while running,
-but this installer does not enable a service or timer. When a scheduled judge
-is requested, follow the complete
-[schedule and verification procedure](runtime/README.md#configure-a-scheduled-judge).
+notification settings. Validate with `mimir judge check-config`. Start
+`mimir judge watch` to process pending work automatically. When the judge service is
+requested, follow the
+[configuration and verification procedure](runtime/README.md#configure-the-judge-watcher).
 Do not run the judge as
 part of agent installation or use a live account to verify this guide.
 

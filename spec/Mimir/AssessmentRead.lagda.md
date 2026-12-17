@@ -13,10 +13,26 @@ the replacement. A history page orders entries by review creation time and
 then review revision. An omitted count selects all entries after the offset.
 The scope and rubric keep unrelated assessments separate.
 
-Score calculation is defined by [AssessmentEvaluation](AssessmentEvaluation.agda).
-The [read protocol](LearningQueryProtocol.agda) connects the current score
+Score calculation is defined by [AssessmentEvaluation](AssessmentEvaluation.lagda.md).
+The [read protocol](LearningQueryProtocol.lagda.md) connects the current score
 and history to MCP. [The Rust queries](../../crates/core/src/store/learning.rs)
 read revision-owned rows and return the evidence references with history.
+
+## Design choice
+
+An assessment belongs to an identified lesson, observation revision, scope and
+evaluation rule. Keep earlier judgments for audit. Compute the current view from
+eligible contributions and distinguish measured outcomes from unresolved reports.
+
+**Example.** An agent says a workaround succeeded. A later tool result shows it
+failed. History explains both records. The current assessment must not award a
+success merely because the earlier report sounded confident.
+
+**Tradeoffs.** Keeping only the latest score is quick to read but hides why it
+changed. Retaining the contributing judgments costs space and allows a disputed
+score to be checked.
+
+## Formal specification
 
 ```agda
 {-# OPTIONS --safe #-}

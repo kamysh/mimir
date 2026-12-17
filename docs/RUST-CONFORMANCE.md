@@ -25,12 +25,9 @@ remain unchanged. Existing checked contracts govern each implementation change.
   candidate creation must check occupied graph/registry IDs under the shared
   transaction lock. Independent graph writers must participate in that lock.
   Propagation and decay must acquire it before their reads and retain the same
-  transaction through publication. `GraphMutationProtocol.write/afterEdge`
-  requires separate publication of a DEFEATS edge before propagation: a later
-  propagation failure must preserve the committed edge. Both phases participate
-  in the lock, but do not share an atomic commit. Existing numerical policy is
-  preserved. This specific checked composition supersedes the historical
-  source-audit suggestion to combine edge insertion and propagation.
+  transaction through publication. `GraphMutationProtocol` requires
+  one commit for a DEFEATS edge and its propagation. A failed propagation
+  rolls back the edge together with all dependent changes.
 
 Verification uses unit tests, existing local protocol fixtures, and a newly
 created disposable PostgreSQL containers using the existing local AGE/pgvector
