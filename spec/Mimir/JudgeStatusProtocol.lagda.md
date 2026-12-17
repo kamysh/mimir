@@ -227,8 +227,8 @@ answerRequiresUser : ∀ recipient → dialogueAction recipient ≡ answer →
 answerRequiresUser Interaction.user _ = refl
 answerRequiresUser Interaction.host ()
 
--- A saved answer is an independent receipt. The retry may commit, ask a new
--- question, or remain pending for another stated reason.
+-- A saved answer is an independent receipt. A preparation can return a
+-- draft or another question. Only confirmed publication counts as committed.
 data RetryOutcome : Set where
   committed : RetryOutcome
   prepared : RetryOutcome

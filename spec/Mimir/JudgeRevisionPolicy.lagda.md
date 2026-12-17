@@ -270,6 +270,155 @@ replacedQuestionCannotAccept receipt changed = changed (AnswerReceipt.sameQuesti
 
 ```
 
+## Who owns the review after an answer?
+
+The operator keeps control of a pending review. Saving an answer changes
+what the operator can do next, from answering to preparing a draft. It
+never gives the background judge permission to publish. This applies to
+previously saved answers whose case still identifies the answered question.
+A released host request has no current question identity. Its earlier answers
+remain evidence for automatic review under [handoff recovery](HandoffRecovery.lagda.md).
+Holding every record with an answer would strand those old requests again. The database case carries the answer, so
+there is no second flag to clear or lease to expire.
+
+For example, a person answers “use the recorded check”. The watcher may
+scan before the save, between the save and the draft request, or after a
+restart. In each case exclude that observation from automatic work.
+Keep unrelated work eligible. The question reminder ends with the answer.
+List the pending draft in diagnosis without asking the question again.
+Both line input and Ctrl-B continue to preparation. If the client exits,
+reopening the case prepares from the stored evidence and answers. A
+question asked after publication ends with its answer and needs no draft.
+
+Automatic resumption would reduce clicks, but could publish before a person
+sees the proposal. An in-memory reservation also loses the decision on
+restart. Retaining the case costs an explicit approval and allows a person
+to leave the draft pending indefinitely. A fresh question replaces the
+answered question while preserving earlier answers. A cancelled or failed
+preparation grants no permission to publish. A changed or missing case
+invalidates the old request. Read the current state and never reuse an old
+approval on a replacement. Only approval of the displayed proposal or an
+explicit corrected review can authorize a write under the revision guards.
+
+The following model is scoped to a genuine question. The selection includes
+the project, observation, both revisions, question identity and answer history.
+An answer transition requires the current selection and a validated nonblank
+answer. The list of interruptions covers any number and ordering of pending
+scans, client exits and watcher restarts while the selection stays current.
+A changed selection must be inspected again.
+
+```agda
+module AfterAnswer (Selection Answer : Set) where
+  data Stage : Set where
+    unheld : Stage
+    asking : Selection → Stage
+    awaitingDraft : Selection → Answer → Stage
+    finished : Stage
+
+  data Interruption : Set where
+    scan disconnect restart : Interruption
+
+  saveAnswer : Selection → Answer → Bool → Stage
+  saveAnswer s a true = finished
+  saveAnswer s a false = awaitingDraft s a
+
+  -- Decode an answer record with no open dialogue. A released request
+  -- retains history but no question ID. A completed source always wins.
+  restore : Maybe Selection → Answer → Bool → Stage
+  restore nothing _ true = finished
+  restore nothing _ false = unheld
+  restore (just s) a reviewed = saveAnswer s a reviewed
+
+  data Permission : Set where
+    automaticReview respond openDraft noWork : Permission
+
+  next : Stage → Permission
+  next unheld = automaticReview
+  next (asking _) = respond
+  next (awaitingDraft _ _) = openDraft
+  next finished = noWork
+
+  automatic : Stage → Bool
+  automatic unheld = true
+  automatic _ = false
+
+  releasedIsEligible : ∀ a → automatic (restore nothing a false) ≡ true
+  releasedIsEligible a = refl
+
+  identifiedIsPreserved : ∀ s a reviewed → restore (just s) a reviewed ≡ saveAnswer s a reviewed
+  identifiedIsPreserved s a reviewed = refl
+
+  -- The scan is a read of the durable record. Client-local drafts
+  -- disappear on disconnect or restart and confer no authority here.
+
+  reload : Interruption → Stage → Stage
+  reload scan s = s
+  reload disconnect s = s
+  reload restart s = s
+
+  resume : List Interruption → Stage → Stage
+  resume [] s = s
+  resume (i ∷ is) s = resume is (reload i s)
+
+  preservesOwnership : ∀ is s → resume is s ≡ s
+  preservesOwnership [] s = refl
+  preservesOwnership (scan ∷ is) s = preservesOwnership is s
+  preservesOwnership (restart ∷ is) s = preservesOwnership is s
+  preservesOwnership (disconnect ∷ is) s = preservesOwnership is s
+
+  excludedAcrossAnswer : ∀ before after s a reviewed →
+    automatic (resume before (asking s)) ≡
+    automatic (resume after (saveAnswer s a reviewed))
+  excludedAcrossAnswer before after s a reviewed
+    rewrite preservesOwnership before (asking s)
+          | preservesOwnership after (saveAnswer s a reviewed) with reviewed
+  ... | true = refl
+  ... | false = refl
+
+  pendingNeedsDraft : ∀ is s a →
+    next (resume is (saveAnswer s a false)) ≡ openDraft
+  pendingNeedsDraft is s a rewrite preservesOwnership is (saveAnswer s a false) = refl
+
+  completedStaysClosed : ∀ is s a →
+    next (resume is (saveAnswer s a true)) ≡ noWork
+  completedStaysClosed is s a rewrite preservesOwnership is finished = refl
+
+  cannotResumeAutomatically : ∀ is s a reviewed →
+    automatic (resume is (saveAnswer s a reviewed)) ≡ false
+  cannotResumeAutomatically is s a reviewed
+    rewrite preservesOwnership is (saveAnswer s a reviewed) with reviewed
+  ... | true = refl
+  ... | false = refl
+
+  data Prepare (seen : Stage) : Stage → Set where
+    current : ∀ {s a} → seen ≡ awaitingDraft s a → Prepare seen (awaitingDraft s a)
+
+  refusesReplacement : ∀ {seen live} → seen ≢ live → Prepare seen live → ⊥
+  refusesReplacement different (current equal) = different equal
+
+  canReopen : ∀ is s a → Prepare (awaitingDraft s a) (resume is (saveAnswer s a false))
+  canReopen is s a rewrite preservesOwnership is (saveAnswer s a false) = current refl
+
+  data Result : Set where
+    cancelled failed proposed : Result
+    askAgain : Selection → Result
+
+  -- Even a successful draft leaves the durable case in place until
+  -- the separate approval and readback rules above have succeeded.
+  afterPreparation : Selection → Answer → Result → Stage
+  afterPreparation s a (askAgain replacement) = asking replacement
+  afterPreparation s a _ = awaitingDraft s a
+
+  remainsHeld : ∀ is s a result →
+    automatic (resume is (afterPreparation s a result)) ≡ false
+  remainsHeld is s a result
+    rewrite preservesOwnership is (afterPreparation s a result) with result
+  ... | cancelled = refl
+  ... | failed = refl
+  ... | proposed = refl
+  ... | askAgain _ = refl
+```
+
 ## How much evidence travels in one request?
 
 A search can return several megabytes. Two successful searches used to put
@@ -498,21 +647,47 @@ record ObservedCase : Set where
   constructor observedCase
   field problem : Case; state : CaseState problem
 
+module Ownership = AfterAnswer O.Pin Text
+
+retain : O.Pin → List O.Deferred → List O.Deferred
+retain chosen rest = O.deferred (O.Pin.identity chosen) (O.Pin.sourceRevision chosen) ∷ rest
+
+wasReviewed : ∀ {chosen question context} → AnswerReceipt chosen question context → Bool
+wasReviewed receipt = does (O.Snapshot.reviewedRevision row Integer.≟ O.Snapshot.revision row)
+  where row = AnswerReceipt.current receipt
+
+applyRemedy : ∀ {chosen choice} → RemedyApplied chosen choice → List O.Deferred → List O.Deferred
+applyRemedy {chosen} (answerReceived receipt) rest
+  with Ownership.next (Ownership.saveAnswer chosen (AnswerReceipt.answer receipt) (wasReviewed receipt))
+... | Ownership.openDraft = retain chosen rest
+... | _ = rest
+applyRemedy (reviewed _ _) rest = rest
+applyRemedy (smallerInput _ _ _ _) rest = rest
+applyRemedy backendReady rest = rest
+applyRemedy clientReady rest = rest
+applyRemedy (readable _ _) rest = rest
+applyRemedy (handlerRestored _ _ _ _) rest = rest
+
 exclusions : List ObservedCase → List O.Deferred
 exclusions [] = []
 exclusions (observedCase problem unresolved ∷ rest) =
-  O.deferred (O.Pin.identity chosen) (O.Pin.sourceRevision chosen) ∷ exclusions rest
-  where chosen = Case.selected problem
-exclusions (observedCase problem (remedyApplied evidence) ∷ rest) = exclusions rest
+  retain (Case.selected problem) (exclusions rest)
+exclusions (observedCase problem (remedyApplied evidence) ∷ rest) =
+  applyRemedy evidence (exclusions rest)
 
-remedyReleasesCase : ∀ problem evidence rest →
-  exclusions (observedCase problem (remedyApplied evidence) ∷ rest) ≡ exclusions rest
-remedyReleasesCase problem evidence rest = refl
-
-answerReleasesQuestion : ∀ chosen question context answer rest →
+pendingAnswerKeepsExclusion : ∀ chosen question context
+  (receipt : AnswerReceipt chosen question context) rest → wasReviewed receipt ≡ false →
   exclusions (observedCase (repair chosen (answerQuestion question context))
-    (remedyApplied (answerReceived answer)) ∷ rest) ≡ exclusions rest
-answerReleasesQuestion chosen question context answer rest = refl
+    (remedyApplied (answerReceived receipt)) ∷ rest) ≡ retain chosen (exclusions rest)
+pendingAnswerKeepsExclusion chosen question context receipt rest pendingProof
+  rewrite pendingProof = refl
+
+completedAnswerReleasesExclusion : ∀ chosen question context
+  (receipt : AnswerReceipt chosen question context) rest → wasReviewed receipt ≡ true →
+  exclusions (observedCase (repair chosen (answerQuestion question context))
+    (remedyApplied (answerReceived receipt)) ∷ rest) ≡ exclusions rest
+completedAnswerReleasesExclusion chosen question context receipt rest doneProof
+  rewrite doneProof = refl
 
 restoredHandlerReleasesPendingCase : ∀ chosen detail row valid identity pending repaired rest →
   exclusions (observedCase (repair chosen (editReview detail))

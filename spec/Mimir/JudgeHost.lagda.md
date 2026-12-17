@@ -90,7 +90,7 @@ savedReview format chosen = Mail.event (toList "judge-review") (reviewKey format
 answeredQuestion : Encoding.Formatting → UUID → O.Pin → Text → Mail.Event
 answeredQuestion format identifier chosen answer = Mail.event (toList "judge-review")
   (reviewKey format chosen ++ toList "/question/" ++ Encoding.Formatting.uuidText format identifier)
-  Mail.recovery (just (toList "The user's answer is saved. A fresh review uses the original source and the answer."))
+  Mail.recovery (just (toList "Your answer is saved. If the review is still pending, open it in mimir judge diagnose to inspect and approve a draft."))
 
 ```
 

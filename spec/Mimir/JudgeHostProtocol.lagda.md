@@ -42,8 +42,9 @@ for the host to submit a review never can.
 An answer can be unavailable when the judge runs without an attached user.
 This closes and cleans up the attempt before opening a question for that exact
 source revision. The existing repair interface displays the question and asks
-for an answer. The answer releases that hold and becomes input to a fresh
-attempt from the original source. A restart retains the user's information,
+for an answer. The answer closes the question. A pending review remains excluded
+from automatic work while the operator prepares a draft from the original
+source and saved evidence. A confirmed review stays closed. A restart retains the user's information,
 without retaining an unfinished program or an old tool-call queue. The
 question does not ask the user to construct a review.
 

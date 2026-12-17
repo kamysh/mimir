@@ -38,8 +38,9 @@ reuse ownership of an already-admitted revision.
 Read the current database pin before taking a mutating repair action. A repair
 prepared for a superseded source or review cannot authorize action on its
 replacement. Retry retires any current attempt for the selected pin before
-admitting a fresh one. An answer uses the existing pinned case update and
-can release work according to the existing repair policy. An explicit hold
+admitting a fresh one. A saved answer ends the question. For an unreviewed source it leaves
+a durable hold for operator preparation, including between requests and
+after a restart. Follow [answer ownership](JudgeRevisionPolicy.lagda.md#who-owns-the-review-after-an-answer). An explicit hold
 release is also pinned to the current case. A user-supplied
 corrected review follows the same admission, revision guards, and durable
 readback as other publications. The client waits for user input outside the
