@@ -318,3 +318,56 @@ checks.
   ...   | inj₂ known = decode tool (V.Object.normalize fields)
   readTool tool _ = bad "Tool arguments must be an object."
 ```
+
+## Which repair comes first inside a record?
+
+A caller may need to highlight a specific input. If the second feedback
+entry has no belief identifier, report `review.feedback[1].belief_id`.
+Each decoder adds its own field or array index to the same fault. Replacing
+it with a conversion error at `review` loses the location and can change
+the code. In particular, an empty provenance reference is empty text.
+A nonempty reference with surrounding spaces is malformed input.
+
+At each object, reject unknown names in encounter order, then visit the
+declared fields in decoder order. Visit array elements from left to right
+only when their field is reached. A separate scan for positional arrays
+would reject bad feedback before noticing a missing experience identifier.
+Likewise the memory filter precedes the project filter in a belief list.
+A set of supported names cannot express that choice.
+
+Read a revision as a signed integer before selecting the record shape.
+Zero requests creation, so even a null identity is an unsupported
+combination. Every other signed value selects an update, which requires
+the identity. Decide whether the revision can advance after decoding the
+record. Checking its range earlier changes the first repair. In contrast,
+an offset without a limit has no page to index. Reject that combination
+before interpreting the offset, even when the supplied value is negative.
+
+The laws below quantify over field views and failures. A failed child
+stops the remainder of the record. The last two laws pin down the
+precedence of competing faults independently of the later fields.
+
+```agda
+  open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+  childFault : ∀ {A B : Set} name (child : V.Value → Fault ⊎ A)
+    (rest : A → Fault ⊎ B) (fields : V.Object.View) raw failure →
+    fields name ≡ just raw → child raw ≡ inj₁ failure →
+    (V.required name child fields >>= rest) ≡
+      inj₁ (Validation.prependPath (Validation.fieldKey name) failure)
+  childFault name child rest fields raw failure presentRaw rejected
+    rewrite presentRaw | rejected = refl
+
+  memoryFirst : ∀ fields failure →
+    memoryField (toList "memory_type") fields ≡ inj₁ failure →
+    decode Tools.listBeliefs fields ≡ inj₁ failure
+  memoryFirst fields failure rejected rewrite rejected = refl
+
+  offsetNeedsPage : ∀ selected (fields : V.Object.View) kind raw →
+    fields (toList "limit") ≡ nothing → fields (toList "offset") ≡ just raw →
+    listRequestWith selected fields kind ≡ inj₁
+      (Validation.fault (Validation.fieldKey (toList "offset") ∷ [])
+        Validation.malformedInput "offset requires limit")
+  offsetNeedsPage selected fields kind raw absent supplied
+    rewrite absent | supplied = refl
+```

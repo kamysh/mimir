@@ -113,6 +113,26 @@ fn retain_on_error<T>(
     result.inspect_err(|_| restore_pending(ready, std::mem::take(pending)))
 }
 
+// Keep the job in the queue throughout the eligibility read. This is the
+// only point at which an observed job can pass to dispatch.
+async fn admit_front(
+    ready: &mut VecDeque<Entry>,
+    pending: &mut VecDeque<Job>,
+    check: impl AsyncFnOnce(&ExperienceState) -> Result<bool>,
+) -> Result<Option<Job>> {
+    let Some(current) = pending.front() else {
+        return Ok(None);
+    };
+    if current.respond.is_none() {
+        let allowed = check(&current.snapshot).await;
+        if !retain_on_error(ready, pending, allowed)? {
+            pending.pop_front();
+            return Ok(None);
+        }
+    }
+    Ok(pending.pop_front())
+}
+
 enum ReadyRepair {
     Complete(Reply),
     Answered {
@@ -715,21 +735,19 @@ pub(super) async fn run(
             for old in retain_on_error(&mut session.ready, &mut pending, observed)? {
                 retire(&mut coordinator, &running, &mut retired, &old, true);
             }
-            let current = pending.front().expect("current admission");
-            if current.respond.is_none() {
-                let allowed = lifecycle::automatic_allowed(&database, &current.snapshot).await;
-                if !retain_on_error(&mut session.ready, &mut pending, allowed)? {
-                    pending.pop_front();
-                    continue;
-                }
-            }
-            let Job {
+            let Some(Job {
                 guard,
                 snapshot,
                 entry,
                 review,
                 respond,
-            } = pending.pop_front().expect("checked admission");
+            }) = admit_front(&mut session.ready, &mut pending, async |snapshot| {
+                lifecycle::automatic_allowed(&database, snapshot).await
+            })
+            .await?
+            else {
+                continue;
+            };
             if guard.is_some() && respond.is_some() {
                 coordinator.retry_selected(&snapshot);
             }
@@ -1064,8 +1082,7 @@ fn retire(
 }
 
 #[cfg(test)]
-#[test]
-fn restores_original_queue_and_pins() {
+fn admission_fixture() -> (VecDeque<Entry>, VecDeque<Job>, oneshot::Receiver<Reply>) {
     use mimir_core::learning::{Experience, ObservationSource, Outcome};
     let mut pending = VecDeque::new();
     let mut ready = VecDeque::new();
@@ -1106,6 +1123,13 @@ fn restores_original_queue_and_pins() {
         Entry::first(&manual.snapshot),
     ));
     pending.push_back(manual);
+    (ready, pending, rx)
+}
+
+#[cfg(test)]
+#[test]
+fn restores_original_queue_and_pins() {
+    let (mut ready, mut pending, rx) = admission_fixture();
     let failed: Result<bool> = Err(anyhow::anyhow!("recheck disconnected"));
     assert!(retain_on_error(&mut ready, &mut pending, failed).is_err());
     assert!(pending.is_empty());
@@ -1118,4 +1142,50 @@ fn restores_original_queue_and_pins() {
             .collect::<Vec<_>>(),
         vec![(1, 1), (2, 2), (3, 3)]
     );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn admission_await_preserves_ownership_on_disconnect() {
+    let (mut ready, mut pending, rx) = admission_fixture();
+    let result = admit_front(&mut ready, &mut pending, async |row| {
+        assert_eq!(row.experience.id.as_u128(), 1);
+        tokio::task::yield_now().await;
+        Err(anyhow::anyhow!("eligibility disconnected"))
+    })
+    .await;
+    assert!(result.is_err());
+    assert!(pending.is_empty());
+    assert!(matches!(rx.await, Ok(Reply::Refused(_))));
+    assert!(ready[0].fresh);
+    assert_eq!(
+        ready
+            .iter()
+            .map(|entry| (entry.id.as_u128(), entry.revision))
+            .collect::<Vec<_>>(),
+        vec![(1, 1), (2, 2), (3, 3)]
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn admission_consumes_only_the_checked_front() {
+    let (mut ready, mut pending, _rx) = admission_fixture();
+    assert!(admit_front(&mut ready, &mut pending, async |_| Ok(false))
+        .await
+        .unwrap()
+        .is_none());
+    let next = admit_front(&mut ready, &mut pending, async |_| Ok(true))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.entry.id.as_u128(), 2);
+    assert_eq!(ready.len(), 1);
+    let manual = admit_front(&mut ready, &mut pending, async |_| {
+        panic!("manual request rechecked")
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(manual.respond.is_some());
 }

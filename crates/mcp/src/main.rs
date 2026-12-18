@@ -61,7 +61,7 @@ async fn call_ordered_tool(
     cfg: &Config,
     tool_name: &str,
     arguments: &Value,
-    order: Option<&[String]>,
+    order: Option<&FieldOrder>,
 ) -> Result<Value> {
     // Decode before any connection, migration or provider effect.
     admit_ordered(tool_name, arguments, order)?;
@@ -110,9 +110,9 @@ fn err_response(id: &Value, code: i64, message: &str) -> Value {
     })
 }
 
-use mimir_core::json_input::OrderedRequest;
 #[cfg(test)]
 use mimir_core::json_input::RequestJson;
+use mimir_core::json_input::{FieldOrder, OrderedRequest};
 
 /// Put the information an agent can use first in belief results. Keep this at
 /// the MCP text boundary: serde_json::Value otherwise sorts keys alphabetically.
@@ -351,12 +351,134 @@ mod admission_tests {
             let error = super::admit_ordered(
                 name,
                 &request.value["params"]["arguments"],
-                Some(&request.argument_order),
+                request.order.arguments(),
             )
             .unwrap_err();
             let fault = &error.downcast_ref::<Refusal>().unwrap().fault;
             assert_eq!(fault.path, path, "{name}");
             assert_eq!(fault.code, code, "{name}");
+        }
+    }
+
+    #[test]
+    fn assessment_reads_rationale_before_item_keys() {
+        use mimir_core::validation::Segment::{Index, Key};
+        let id = "41727370-8047-4e99-91dd-7955a1485bf0";
+        let mut args = json!({"review":{
+            "experience_id":id,"experience_revision":1,"reviewer":"reader","rationale":"reason",
+            "assessments":[{"target":{"belief_id":id},"scope":"s","rubric":"r",
+            "correctness":{"weight":0},"usefulness":{"weight":0},"evidence_indices":[],"item_keys":false}]
+        },"expected_review_revision":0});
+        for field in ["rationale", "item_keys"] {
+            let err = super::admit_tool_arguments("review_experience", &args).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<Refusal>().unwrap().fault.path,
+                [
+                    Key("review".into()),
+                    Key("assessments".into()),
+                    Index(0),
+                    Key(field.into())
+                ]
+            );
+            args["review"]["assessments"][0]["rationale"] = json!("checked");
+        }
+    }
+
+    #[test]
+    fn combined_faults_follow_the_public_decoder() {
+        use mimir_core::validation::{Code, Segment};
+        let k = |s: &str| Segment::Key(s.into());
+        let malformed = Code::MalformedInput;
+        for (tool, raw, path, code) in [
+            (
+                "list_beliefs",
+                r#"{"project":false,"memory_type":false}"#,
+                vec![k("memory_type")],
+                malformed,
+            ),
+            (
+                "list_beliefs",
+                r#"{"offset":-1}"#,
+                vec![k("offset")],
+                malformed,
+            ),
+            (
+                "list_beliefs",
+                r#"{"offset":-1,"limit":2}"#,
+                vec![k("offset")],
+                Code::InvalidNumber,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{}}"#,
+                vec![k("provenance"), k("basis")],
+                malformed,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{"zz":1,"aa":2}}"#,
+                vec![k("provenance"), k("zz")],
+                malformed,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{"reference":" ","basis":"document"}}"#,
+                vec![k("provenance")],
+                Code::EmptyText,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{"reference":" ref","basis":"document"}}"#,
+                vec![k("provenance")],
+                malformed,
+            ),
+            (
+                "record_experience",
+                r#"{"expected_revision":0,"experience":{"id":null}}"#,
+                vec![k("experience"), k("id")],
+                Code::UnsupportedCombination,
+            ),
+            (
+                "record_experience",
+                r#"{"expected_revision":-1,"experience":{}}"#,
+                vec![k("experience"), k("id")],
+                malformed,
+            ),
+            (
+                "record_experience",
+                r#"{"expected_revision":0,"experience":{"project":"test"}}"#,
+                vec![k("experience"), k("context")],
+                malformed,
+            ),
+            (
+                "review_experience",
+                r#"{"review":{"feedback":[[]]}}"#,
+                vec![k("review"), k("experience_id")],
+                malformed,
+            ),
+            (
+                "review_experience",
+                r#"{"review":{"experience_id":"41727370-8047-4e99-91dd-7955a1485bf0","experience_revision":1,"reviewer":"reviewer","rationale":"reason","feedback":[{"belief_id":"41727370-8047-4e99-91dd-7955a1485bf0","verdict":"support","weight":1},{}]}}"#,
+                vec![
+                    k("review"),
+                    k("feedback"),
+                    Segment::Index(1),
+                    k("belief_id"),
+                ],
+                malformed,
+            ),
+        ] {
+            let wire = format!(r#"{{"params":{{"arguments":{raw}}}}}"#);
+            let request: super::OrderedRequest = serde_json::from_str(&wire).unwrap();
+            let err = super::admit_ordered(
+                tool,
+                &request.value["params"]["arguments"],
+                request.order.arguments(),
+            )
+            .unwrap_err();
+            let fault = &err.downcast_ref::<Refusal>().unwrap().fault;
+            assert_eq!(fault.path, path, "{tool} {raw}");
+            assert_eq!(fault.code, code, "{tool} {raw}");
         }
     }
 
@@ -786,7 +908,7 @@ fn decoder_fields(name: &str) -> &'static [&'static str] {
     }
 }
 
-fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<()> {
+fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result<()> {
     use mimir_core::validation::{Code, Refusal, Segment};
     let reject = |field: &str, explanation: String| {
         Refusal::invalid(
@@ -814,7 +936,7 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
         .expect("advertised tool properties are objects");
     let unknown = order
         .into_iter()
-        .flatten()
+        .flat_map(|o| &o.keys)
         .find(|key| !properties.contains_key(*key))
         .or_else(|| object.keys().find(|key| !properties.contains_key(*key)));
     if let Some(field) = unknown {
@@ -843,6 +965,9 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
             }
             continue;
         };
+        if name == "list_beliefs" && field == "offset" && !object.contains_key("limit") {
+            return Err(reject("offset", "Supply limit with offset.".into()).into());
+        }
         let property = &properties[field];
         let matches = |kind: &str| match kind {
             "string" => value.is_string(),
@@ -902,6 +1027,19 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
             )
             .into());
         }
+        if field == "expected_revision" {
+            if !value.is_i64() {
+                return Err(Refusal::invalid(
+                    Code::InvalidNumber,
+                    vec![Segment::Key(field.into())],
+                    "Revision exceeds the signed integer range.",
+                )
+                .into());
+            }
+            // PublicRequest selects the identity decoder before deciding
+            // whether the revision may advance.
+            continue;
+        }
         if let Some(number) = value.as_f64() {
             if property["minimum"]
                 .as_f64()
@@ -923,7 +1061,7 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
         {
             return Err(reject(field, format!("Field '{field}' must be a positive integer when supplied. Omit it to request all results; zero is invalid.")).into());
         }
-        if matches!(field, "expected_review_revision" | "expected_revision")
+        if field == "expected_review_revision"
             && !value
                 .as_i64()
                 .is_some_and(|revision| (0..i64::MAX).contains(&revision))
@@ -935,9 +1073,6 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
             .into());
         }
         match (name, field) {
-            ("list_beliefs", "offset") if !object.contains_key("limit") => {
-                return Err(reject("offset", "Supply limit with offset.".into()).into())
-            }
             ("pending_experiences", "exclude_ids") => {
                 for (index, item) in value.as_array().expect("checked array").iter().enumerate() {
                     if item
@@ -955,19 +1090,27 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
                 }
             }
             ("review_experience", "review") => {
-                mimir_core::json_input::require_named_records("review", &args["review"])?;
+                learning::decode_record(
+                    field,
+                    property,
+                    value,
+                    order.and_then(|o| o.field(field)),
+                    args["expected_revision"] == 0,
+                )?;
                 let review: Review = serde_json::from_value(args["review"].clone())
                     .map_err(|e| reject("review", e.to_string()))?;
                 checked("review", review.validate())?;
             }
             ("record_experience", "experience") => {
-                mimir_core::json_input::require_named_records("experience", &args["experience"])?;
+                learning::decode_record(
+                    field,
+                    property,
+                    value,
+                    order.and_then(|o| o.field(field)),
+                    args["expected_revision"] == 0,
+                )?;
                 let mut raw = args["experience"].clone();
                 if args["expected_revision"] == 0 {
-                    if raw.get("id").is_some() {
-                        return Err(Refusal::invalid(Code::WrongIdentity,vec![Segment::Key("experience".into()),Segment::Key("id".into())],
-                    "Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response.").into());
-                    }
                     raw["id"] = Value::Null;
                     let source: NewExperience = serde_json::from_value(raw)
                         .map_err(|e| reject("experience", e.to_string()))?;
@@ -975,13 +1118,38 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<(
                 } else {
                     let source: Experience = serde_json::from_value(raw)
                         .map_err(|e| reject("experience", e.to_string()))?;
+                    if !args["expected_revision"]
+                        .as_i64()
+                        .is_some_and(|n| (1..i64::MAX).contains(&n))
+                    {
+                        return Err(reject(
+                            "expected_revision",
+                            "Supply a nonnegative revision with room to advance.".into(),
+                        )
+                        .into());
+                    }
                     checked("experience", source.validate())?;
                 }
             }
             ("insert_belief", "provenance") => {
+                learning::decode_record(
+                    field,
+                    property,
+                    value,
+                    order.and_then(|o| o.field(field)),
+                    false,
+                )?;
                 let origin: IndependentProvenance =
                     serde_json::from_value(args["provenance"].clone())
                         .map_err(|e| reject("provenance", e.to_string()))?;
+                if origin.reference.trim().is_empty() {
+                    return Err(Refusal::invalid(
+                        Code::EmptyText,
+                        vec![Segment::Key(field.into())],
+                        "Supply a nonblank provenance reference.",
+                    )
+                    .into());
+                }
                 checked("provenance", origin.validate())?;
             }
             _ => {}
@@ -1493,7 +1661,7 @@ async fn main() -> Result<()> {
         }
 
         let (request, order) = match serde_json::from_slice::<OrderedRequest>(&line) {
-            Ok(raw) => (raw.value, raw.argument_order),
+            Ok(raw) => (raw.value, raw.order),
             Err(e) => {
                 error!("parse error: {}", e);
                 // No id available — use null
@@ -1550,7 +1718,7 @@ async fn main() -> Result<()> {
                     .run(
                         &id,
                         &connections,
-                        call_ordered_tool(&mut svc, &cfg, tool_name, arguments,Some(&order)),
+                        call_ordered_tool(&mut svc, &cfg, tool_name, arguments,order.arguments()),
                         reply_channel.closed(),
                     )
                     .await

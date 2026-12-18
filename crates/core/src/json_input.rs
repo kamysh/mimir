@@ -9,8 +9,30 @@ pub struct RequestJson(pub Value);
 pub struct OrderedRequest {
     pub value: Value,
     pub argument_order: Vec<String>,
-    keys: Vec<String>,
-    arguments: Vec<String>,
+    pub order: FieldOrder,
+}
+
+/// Object names and children in encounter order. Array children have
+/// indices but no names. Scalar values carry no order information.
+#[derive(Default)]
+pub struct FieldOrder {
+    pub keys: Vec<String>,
+    children: Vec<FieldOrder>,
+}
+
+impl FieldOrder {
+    pub fn field(&self, name: &str) -> Option<&Self> {
+        self.keys
+            .iter()
+            .position(|key| key == name)
+            .and_then(|i| self.index(i))
+    }
+    pub fn index(&self, i: usize) -> Option<&Self> {
+        self.children.get(i)
+    }
+    pub fn arguments(&self) -> Option<&Self> {
+        self.field("params")?.field("arguments")
+    }
 }
 
 impl OrderedRequest {
@@ -18,8 +40,7 @@ impl OrderedRequest {
         Self {
             value,
             argument_order: Vec::new(),
-            keys: Vec::new(),
-            arguments: Vec::new(),
+            order: FieldOrder::default(),
         }
     }
 }
@@ -63,10 +84,13 @@ impl<'de> serde::Deserialize<'de> for OrderedRequest {
                 mut sequence: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut values = Vec::new();
-                while let Some(OrderedRequest { value, .. }) = sequence.next_element()? {
-                    values.push(value);
+                let mut result = OrderedRequest::leaf(Value::Null);
+                while let Some(child) = sequence.next_element::<OrderedRequest>()? {
+                    values.push(child.value);
+                    result.order.children.push(child.order);
                 }
-                Ok(OrderedRequest::leaf(Value::Array(values)))
+                result.value = Value::Array(values);
+                Ok(result)
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
@@ -79,14 +103,12 @@ impl<'de> serde::Deserialize<'de> for OrderedRequest {
                         return Err(serde::de::Error::custom(format!("Field '{key}' was supplied more than once. Keep one intended value and resubmit")));
                     }
                     let child: OrderedRequest = object.next_value()?;
-                    order.keys.push(key.clone());
-                    match key.as_str() {
-                        "arguments" => order.arguments = child.keys,
-                        "params" => order.argument_order = child.arguments,
-                        _ => {}
-                    }
-                    let value = child.value;
-                    values.insert(key, value);
+                    order.order.keys.push(key.clone());
+                    order.order.children.push(child.order);
+                    values.insert(key, child.value);
+                }
+                if let Some(arguments) = order.order.arguments() {
+                    order.argument_order = arguments.keys.clone();
                 }
                 order.value = Value::Object(values);
                 Ok(order)

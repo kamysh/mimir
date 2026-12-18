@@ -387,3 +387,36 @@ module AdmissionQueue where
   onlyEligible ineligible item pending ready ()
   onlyEligible eligible item pending ready _ = refl
 ```
+
+## Where does an interrupted admission return?
+
+The ownership decision belongs at the eligibility read. Suppose A and B
+are waiting for a worker and C is already waiting for a retry. If the
+read for A fails, returning the database error immediately drops A and B
+from the local scheduler. Rebuilding them by scanning can lose the fact
+that A already used its fresh attempt. Instead, resolve the result while
+the front is still owned. Only a successful read consumes that front.
+A refusal skips it and an approval dispatches it. A manual request is
+answered on its own channel and never joins the automatic retry queue.
+
+`afterRead` maps the observed database result to the ownership rule.
+`interruptedRead` covers the whole read boundary for arbitrary pending
+and ready tails. A test that invokes only the restoration helper cannot
+detect an early return at this boundary.
+
+```agda
+  afterRead : Text ⊎ Bool → Recovery.Entry → List Recovery.Entry → List Recovery.Entry → Plan
+  afterRead (inj₁ _) = decide unavailable
+  afterRead (inj₂ false) = decide ineligible
+  afterRead (inj₂ true) = decide eligible
+
+  interruptedRead : ∀ reason item pending ready →
+    afterRead (inj₁ reason) item pending ready ≡ plan reconnect (item ∷ (pending ++ ready))
+  interruptedRead reason item pending ready = refl
+
+  dispatchNeedsApproval : ∀ reply item pending ready →
+    Plan.action (afterRead reply item pending ready) ≡ dispatch → reply ≡ inj₂ true
+  dispatchNeedsApproval (inj₁ _) item pending ready ()
+  dispatchNeedsApproval (inj₂ false) item pending ready ()
+  dispatchNeedsApproval (inj₂ true) item pending ready _ = refl
+```
