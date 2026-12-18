@@ -11,7 +11,12 @@ see only the first write.
 
 A transaction replacing three links has four possible partial counts but only two
 admissible complete outcomes. The `Atomic` constructors identify the entire proposed
-state on commit and the entire prior state on abort. `invariantPreserved` requires
+state on commit and the entire prior state on abort. `Completion` takes the application plan as a
+parameter. A receipt for a different write set cannot serve as evidence
+for this request. For example a retry of an existing review must leave
+the journal unchanged even if a second insertion would be atomic.
+Allowing an adapter to supply a separate proposal would require every
+caller to prove that equality again. `invariantPreserved` requires
 the invariant on both possibilities. Atomicity alone could just as easily publish an
 invalid proposal. A disconnected caller must establish which receipt applies before
 using the result.
@@ -29,15 +34,12 @@ data Atomic {State : Set} (before proposed : State) : Receipt → State → Set 
   committedAll : Atomic before proposed committed proposed
   abortedNone : Atomic before proposed aborted before
 
--- Completed observations only: this interface neither guarantees that an
--- operation terminates nor supplies Mimir's statements, locks, or write set.
--- A concrete adapter must relate its completed calls to these observations.
-record Contract (State : Set) : Set₁ where
+-- The application fixes the proposal from the prior state and request.
+record Completion {State : Set} (plan : State → State) : Set where
   field
-    Completion : Set
-    before proposed published : Completion → State
-    receipt : Completion → Receipt
-    atomicity : ∀ event → Atomic (before event) (proposed event) (receipt event) (published event)
+    before published : State
+    receipt : Receipt
+    atomicity : Atomic before (plan before) receipt published
 
 -- Application invariants hold for both a commit and an unsuccessful attempt.
 invariantPreserved : ∀ {State : Set} (Invariant : State → Set)

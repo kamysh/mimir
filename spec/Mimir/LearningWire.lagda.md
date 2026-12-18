@@ -9,6 +9,13 @@ revision. The caller must supply the concurrency condition.
 Defaulting to a guessed revision hides the distinction between
 creation and correction.
 
+Each record must be an object, including an element of a list. For
+example, `feedback[1]` must name its belief, verdict and weight. A list
+of three values in field order risks changing meaning when fields move.
+`positionalRecordRejected` closes that alternative for every schema.
+`readArray` keeps the failing index. This applies before a proposed
+review can write anything, including during local judge validation.
+
 The wire format can name an existing target directly or refer to a proposed
 candidate. Converting every name to a UUID during JSON parsing would reject a
 perfectly valid forward reference. `target` and the feedback and link readers
@@ -50,6 +57,12 @@ import Mimir.LearningInput as Input
 
 recordOf : ∀ {A : Set} → List String → (V.Object.View → Fault ⊎ A) → V.Value → Fault ⊎ A
 recordOf names = readRecord Objects.forbid Objects.rejectKnownRepeated (map toList names)
+
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+positionalRecordRejected : ∀ {A : Set} names (decode : V.Object.View → Fault ⊎ A) elements →
+  recordOf names decode (V.array elements) ≡ inj₁ (fault [] Mimir.Validation.malformedInput "expected an object")
+positionalRecordRejected names decode elements = refl
 
 outcome : V.Value → Fault ⊎ X.Outcome
 outcome = enum (("success" , X.success) ∷ ("failure" , X.failure) ∷ ("unknown" , X.unknown) ∷ [])

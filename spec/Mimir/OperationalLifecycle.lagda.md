@@ -83,6 +83,13 @@ failedLogStillReviews : ∀ configurationValue observed error files →
   Step (logging configurationValue) (logCompleted configurationValue observed) (reviewing configurationValue)
 failedLogStillReviews = degraded
 
+-- Even a failed write cannot substitute a different configuration or block.
+logCompletionDeterminesReview : ∀ configurationValue observed next →
+  Step (logging configurationValue) (logCompleted configurationValue observed) next →
+  next ≡ reviewing configurationValue
+logCompletionDeterminesReview _ _ _ (ready _ _ _ _) = refl
+logCompletionDeterminesReview _ _ _ (degraded _ _ _ _ _) = refl
+
 reviewRequiresCompatible : ∀ before event configurationValue → Step before event (reviewing configurationValue) →
   C.Settings.version (C.Admitted.value (Schema.Config.operations configurationValue)) ≡ C.formatVersion
 reviewRequiresCompatible before event configurationValue step = C.acceptedVersion (Schema.Config.operations configurationValue)

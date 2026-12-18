@@ -89,9 +89,7 @@ impl AgeStore {
 
     pub(crate) async fn propagate_locked(&self, seed_id: Uuid) -> Result<Vec<(Uuid, Probability)>> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let result = self.propagate_in(&tx, seed_id).await?;
         tx.commit().await?;
         Ok(result)
@@ -99,9 +97,7 @@ impl AgeStore {
 
     pub(crate) async fn decay_locked(&self, factor: f64, project: Option<&str>) -> Result<usize> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let beliefs = match project {
             Some(project) => {
                 self.list_beliefs_by_project_on(tx.client(), project)
@@ -150,9 +146,7 @@ impl AgeStore {
     ) -> Result<Vec<DocumentChunk>> {
         validate_document_batch(path, chunks, vectors)?;
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let old = self
             .get_chunk_ids_for_document_on(tx.client(), path)
             .await?;
@@ -206,9 +200,7 @@ impl AgeStore {
 
     pub async fn clear_document(&self, path: &str) -> Result<usize> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let old = self
             .get_chunk_ids_for_document_on(tx.client(), path)
             .await?;

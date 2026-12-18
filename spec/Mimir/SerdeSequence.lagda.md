@@ -1,108 +1,55 @@
 # Which positions may be omitted in an ordered input?
 
-A positional record assigns meaning by field order. Omitting a middle element
-must not move a later value into the wrong role.
+Mimir uses named fields for records and ordered arrays for repeated
+values. A missing `exclude_ids` field can default to an empty list. If
+the field is present and its second UUID is malformed, ignoring that
+entry could schedule work that the caller explicitly excluded. Reject
+the whole array and report index 1. Every successfully decoded element
+must correspond to the input at that position, including repeated values.
 
-An ordered record omits a required middle position. Later values
-cannot stand in for it.
-
-Inferring positions from value types fails when adjacent fields
-share a type.
-
-A decoder reading a sequence has already committed to the order of the fields.
-Retrying the same bytes as a later field after a malformed value could shift the
-whole record. `Field` separates the rule for a missing input from decoding a
-supplied one. `presentFailure` protects that distinction and `decodedUnique` rules
-out a second successful interpretation under the same rules.
+A general positional record visitor would let each field choose a type
+and a default. That is useful for tuples but would give these callers
+choices their schemas never offer. `RecordDecoding.readArray` uses the
+same element decoder throughout. `Admitted` relates both lists one
+constructor at a time. `admittedElements` rules out dropping, inserting
+or reordering entries independently of the supplied element decoder.
 
 ```agda
 {-# OPTIONS --safe #-}
--- Typed positional struct visitors. Defaults apply only to exhausted input;
--- present values are always decoded, and surplus elements are rejected.
 module Mimir.SerdeSequence where
 
 open import Data.List using (List; []; _∷_)
-open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Nat using (ℕ; suc)
-open import Data.Product using (_×_; _,_; Σ)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
-import Data.Sum.Properties
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)
-import Mimir.StructuredValue as JSON
-import Mimir.Text as Text
-import Mimir.Validation as Validation
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Mimir.StructuredValue using (Value)
+open import Mimir.Validation using (Fault; prependPath; index)
 
-record Field : Set₁ where
-  constructor fieldType
-  field
-    name : Text.Text
-    Carrier : Set
-    decode : JSON.Value → Validation.Fault ⊎ Carrier
-    missing : Maybe Carrier
+module _ {A : Set} where
+  prepend : A → Fault ⊎ List A → Fault ⊎ List A
+  prepend x (inj₁ err) = inj₁ err
+  prepend x (inj₂ xs) = inj₂ (x ∷ xs)
 
-data Values : List Field → Set₁ where
-  empty : Values []
-  more : ∀ {entry rest} → Field.Carrier entry → Values rest → Values (entry ∷ rest)
+  readElementsFrom : ℕ → (Value → Fault ⊎ A) → List Value → Fault ⊎ List A
+  readElementsFrom offset decode [] = inj₂ []
+  readElementsFrom offset decode (raw ∷ rest) with decode raw
+  ... | inj₁ failure = inj₁ (prependPath (index offset) failure)
+  ... | inj₂ value = prepend value (readElementsFrom (suc offset) decode rest)
 
-data Error : Set where
-  malformed : ℕ → Validation.Fault → Error
-  missing : ℕ → Text.Text → Error
-  extra : ℕ → List JSON.Value → Error
+  data Admitted (decode : Value → Fault ⊎ A) : List Value → List A → Set where
+    empty : Admitted decode [] []
+    more : ∀ {raw rest x xs} → decode raw ≡ inj₂ x → Admitted decode rest xs →
+      Admitted decode (raw ∷ rest) (x ∷ xs)
 
-data Admitted : (fields : List Field) → List JSON.Value → Values fields → Set₁ where
-  done : Admitted [] [] empty
-  supplied : ∀ {entry rest raw input value values} → Field.decode entry raw ≡ inj₂ value →
-    Admitted rest input values → Admitted (entry ∷ rest) (raw ∷ input) (more value values)
-  defaulted : ∀ {entry rest value values} → Field.missing entry ≡ just value →
-    Admitted rest [] values → Admitted (entry ∷ rest) [] (more value values)
-
-prepend : ∀ {entry rest} → Field.Carrier entry → Error ⊎ Values rest → Error ⊎ Values (entry ∷ rest)
-prepend value (inj₁ error) = inj₁ error
-prepend value (inj₂ values) = inj₂ (more value values)
-
-read : ∀ fields → ℕ → List JSON.Value → Error ⊎ Values fields
-read [] offset [] = inj₂ empty
-read [] offset (raw ∷ input) = inj₁ (extra offset (raw ∷ input))
-read (entry ∷ rest) offset [] with Field.missing entry
-... | nothing = inj₁ (missing offset (Field.name entry))
-... | just value = prepend {entry = entry} value (read rest (suc offset) [])
-read (entry ∷ rest) offset (raw ∷ input) with Field.decode entry raw
-... | inj₁ failure = inj₁ (malformed offset failure)
-... | inj₂ value = prepend {entry = entry} value (read rest (suc offset) input)
-
-prependSuccess : ∀ {entry rest} (value : Field.Carrier entry) (result : Error ⊎ Values rest) output →
-  prepend {entry = entry} value result ≡ inj₂ output → Σ (Values rest) (λ values → result ≡ inj₂ values × output ≡ more value values)
-prependSuccess value (inj₁ error) output ()
-prependSuccess value (inj₂ values) .(more value values) refl = values , refl , refl
-
-complete : ∀ {fields input values} → Admitted fields input values → ∀ offset → read fields offset input ≡ inj₂ values
-complete done offset = refl
-complete (supplied observed rest) offset rewrite observed | complete rest (suc offset) = refl
-complete (defaulted observed rest) offset rewrite observed | complete rest (suc offset) = refl
-
-sound : ∀ fields offset input values → read fields offset input ≡ inj₂ values → Admitted fields input values
-sound [] offset [] .empty refl = done
-sound [] offset (raw ∷ input) values ()
-sound (entry ∷ rest) offset [] values observed with Field.missing entry in fallback
-... | nothing with observed
-...   | ()
-sound (entry ∷ rest) offset [] values observed | just value
-  with prependSuccess {entry = entry} value (read rest (suc offset) []) values observed
-... | remaining , successful , refl = defaulted fallback (sound rest (suc offset) [] remaining successful)
-sound (entry ∷ rest) offset (raw ∷ input) values observed with Field.decode entry raw in decoded
-... | inj₁ failure with observed
-...   | ()
-sound (entry ∷ rest) offset (raw ∷ input) values observed | inj₂ value
-  with prependSuccess {entry = entry} value (read rest (suc offset) input) values observed
-... | remaining , successful , refl = supplied decoded (sound rest (suc offset) input remaining successful)
-
--- A field with an available fallback still cannot hide a malformed supplied
--- value. The statement holds for arbitrary later fields and input.
-presentFailure : ∀ entry rest offset raw input failure → Field.decode entry raw ≡ inj₁ failure →
-  read (entry ∷ rest) offset (raw ∷ input) ≡ inj₁ (malformed offset failure)
-presentFailure entry rest offset raw input failure observed rewrite observed = refl
-
-decodedUnique : ∀ {fields input first second} → Admitted fields input first → Admitted fields input second → first ≡ second
-decodedUnique first second = Data.Sum.Properties.inj₂-injective
-  (Relation.Binary.PropositionalEquality.trans (Relation.Binary.PropositionalEquality.sym (complete first 0)) (complete second 0))
+  admittedElements : ∀ offset decode input values →
+    readElementsFrom offset decode input ≡ inj₂ values → Admitted decode input values
+  admittedElements offset decode [] _ refl = empty
+  admittedElements offset decode (raw ∷ rest) values proof with decode raw in first
+  ... | inj₁ _ = impossible proof
+    where
+    impossible : ∀ {f : Fault} → (_≡_ {A = Fault ⊎ List A} (inj₁ f) (inj₂ values)) → Admitted decode (raw ∷ rest) values
+    impossible ()
+  ... | inj₂ x with readElementsFrom (suc offset) decode rest in remaining | proof
+  ...   | inj₁ _ | ()
+  ...   | inj₂ xs | refl = more first (admittedElements (suc offset) decode rest xs remaining)
 ```

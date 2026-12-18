@@ -33,6 +33,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
 open import Relation.Nullary using (Dec; yes; no)
 open import Mimir.Validation using (Fault)
 import Mimir.JudgeCoordinator as Coordinator
+import Mimir.WatchDecisions as Watch
 import Mimir.PendingSelection as Selection
 import Mimir.ReviewObservation as O
 
@@ -159,6 +160,12 @@ work to the live generation so an old message cannot cross a restart.
           (setSource s (Selection.identity row) (O.Snapshot.revision row))
       observeSource = observeRegardlessOfCapacity
 
+      repairReleasesOnlySelected : ∀ {endpoint owner scope work s p} →
+        Accepted endpoint owner scope work → OwnsPool owner s → PinInScope scope p →
+        RepairFor work p → p ∈ Observations.validatedRepairs (Registry.operations registry) →
+        Current s p → Step s (retryRequested p) (record s { cycle = Watch.release p (State.cycle s) })
+      repairReleasesOnlySelected _ _ _ _ validated current = retryOne validated current
+
       data Dispatched : Endpoint → ℕ → State → Ticket → State → Set where
         dispatchAtOwner : ∀ {owner scope s t} →
           OwnsPool owner s → PinInScope scope (Ticket.pin t) → Admission s t →
@@ -173,7 +180,7 @@ work to the live generation so an old message cannot cross a restart.
           Accepted endpoint owner scope work → OwnsPool owner s →
           PinInScope scope (Ticket.pin t) → RepairFor work (Ticket.pin t) →
           Current s (Ticket.pin t) → Owns s t phase →
-          RetireForRepair endpoint owner scope work s t (put s t Coordinator.draining)
+          RetireForRepair endpoint owner scope work s t (retiring s t)
 
       repairRetiresOwnedAttempt : ∀ {endpoint owner scope work s t next} →
         RetireForRepair endpoint owner scope work s t next → Step s (retire t) next

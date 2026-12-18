@@ -32,6 +32,8 @@ successful numerical calculation.
 -- removal deletes every matching edge. It does not rewrite immutable reviews.
 module Mimir.GroundingPublication where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.Bool using (Bool; true; false; _∧_; not)
 open import Data.Float.Base using (Float; _<ᵇ_)
 open import Data.List using (List; []; _∷_; _++_; filterᵇ)
@@ -102,7 +104,7 @@ again from the beginning. Two successful adds are two contributions.
 
 ```agda
 module Operation (database : ℕ) (calculation : Posterior.Calculation) where
-  module T = Transaction.Over Store.World ⊤ Failure database 671942183
+  module T = Transaction.Over Store.World ⊤ Failure database SharedLock.learningKey
 
   finish : Store.World → Recompute.Result → T.Decision
   finish proposed (Recompute.recomputed nodes warning) = T.replace (Store.setNodes nodes proposed) tt

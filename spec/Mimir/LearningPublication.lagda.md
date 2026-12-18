@@ -162,15 +162,12 @@ withdrawn.
   -- The application supplies the complete proposed-write equality. The
   -- dependency contract supplies atomic publication only. This separation
   -- prevents assuming that the SQL adapter already writes the right data.
-  module Native (database : Database.Contract World) where
-    module D = Database.Contract database
-
-    publicationPreservesConsistency : ∀ (event : D.Completion) identity after →
-      Consistent (D.before event) →
-      D.proposed event ≡ install identity after (D.before event) →
-      Consistent (D.published event)
-    publicationPreservesConsistency event identity after consistent proposedWrites = Database.invariantPreserved Consistent (D.atomicity event)
-      consistent
-      (subst Consistent (sym proposedWrites)
-       (installConsistent identity after (D.before event) consistent))
+  module Native where
+    publicationPreservesConsistency : ∀ identity after
+      (event : Database.Completion (install identity after)) →
+      Consistent (Database.Completion.before event) →
+      Consistent (Database.Completion.published event)
+    publicationPreservesConsistency identity after event consistent =
+      Database.invariantPreserved Consistent (Database.Completion.atomicity event)
+        consistent (installConsistent identity after (Database.Completion.before event) consistent)
 ```

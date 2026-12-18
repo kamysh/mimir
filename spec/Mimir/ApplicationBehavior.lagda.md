@@ -87,6 +87,8 @@ open import Data.List using (List)
 open import Data.Sum using (inj₂)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 import Mimir.ApplicationProtocol as Protocol
+import Mimir.DatabaseTransaction as DB
+open import Data.Product using (proj₂)
 import Mimir.ApplicationStore as Store
 import Mimir.PublicRequest as P
 import Mimir.GraphMutationProtocol as Graph
@@ -165,6 +167,14 @@ Look at the world parameters of `Frame` and the evidence demanded by `Execution`
 see which changes are permitted. The source of that evidence remains a separate
 obligation.
 
+Consider a review that adds both a belief and the passage supporting
+it. Publishing the belief alone would still be an atomic database
+transaction. `learningAtomic` therefore extracts the specific application
+plan, including the prepared evidence, from every permitted learning
+commit step. `learningCompletion` uses the very same reply and pair of
+worlds. An abort must leave the earlier world intact. Losing the reply
+gives neither receipt and must go through recovery.
+
 ```agda
 data Frame (before : Store.World) : Purpose → Store.World → Set where
   unchanged : ∀ q → Frame before (observe q) before
@@ -172,6 +182,21 @@ data Frame (before : Store.World) : Purpose → Store.World → Set where
 
 module Execution (environment : Protocol.Environment) where
   module A = Protocol.Run environment
+
+  learningAtomic : ∀ {q tx proposed value materials state reply before after} →
+    A.RequestStep (A.learningCommitEffect q tx proposed value materials) state reply before after →
+    DB.Atomic before (A.LearningRecovery.Commit.intended q tx proposed value materials before)
+      (A.Learn.T.receipt q reply) after
+  learningAtomic (A.underRequest step) = learningAtomic step
+  learningAtomic {q} {reply = A.Learn.T.committed} (A.learningCommitStep proof) = proj₂ proof
+  learningAtomic {q} {reply = A.Learn.T.aborted error} (A.learningCommitStep refl) = DB.abortedNone
+
+  learningCompletion : ∀ {q tx proposed value materials state reply before after} →
+    A.RequestStep (A.learningCommitEffect q tx proposed value materials) state reply before after →
+    DB.Completion (A.LearningRecovery.Commit.intended q tx proposed value materials)
+  learningCompletion {q} {reply = actual} {before = old} {after = new} step =
+    record { before = old ; published = new ; receipt = A.Learn.T.receipt q actual
+           ; atomicity = learningAtomic step }
 
   record Behavior (request : P.Request) (before : Store.World)
     (events : List A.Event) (after : Store.World) (outcome : A.Result) : Set where

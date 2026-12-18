@@ -36,6 +36,8 @@ open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym
 open import Relation.Nullary using (Dec; yes; no)
 open import Mimir.UUIDGroups using (UUID; _≟UUID_)
 import Mimir.ReviewObservation as O
+import Mimir.WatchDecisions as Watch
+import Mimir.JudgeRevisionPolicy as Policy
 import Mimir.PendingSelection as P
 open import Mimir.Validation using (Fault)
 
@@ -97,11 +99,12 @@ module Pool (capacity : ℕ) where
     field
       source : UUID → Maybe ℤ
       cells : Slot → Cell
+      cycle : Watch.Cycle
 
   open State
 
   initial : State
-  initial = state (λ _ → nothing) (λ _ → free 0)
+  initial = state (λ _ → nothing) (λ _ → free 0) Watch.empty
 
   record Ticket : Set where
     constructor ticket
@@ -133,6 +136,7 @@ module Pool (capacity : ℕ) where
       valid : O.SnapshotValid snapshot
       excluded : List UUID
       eligible : P.Eligible excluded snapshot
+      availableThisCycle : Watch.Skipped (cycle s) (pin t) → ⊥
       current : Current s (pin t)
       available : cells s (slot t) ≡ free (generation t)
       unclaimed : VacantFor s (pin t)
@@ -190,6 +194,8 @@ therefore cannot revive request 1.
 ```agda
   data Message : Set where
     observed : O.Snapshot → Message
+    awakened : Watch.Wake → Message
+    retryRequested : O.Pin → Message
     dispatch result resume retire cleaned : Ticket → Message
     submit : Ticket → ℕ → Message
     publicationReply : Ticket → ℕ → PublicationReply → Message
@@ -220,6 +226,9 @@ Only the same request and fault may resume that evaluation.
     field
       completed : List Completion
       pending : Ticket → List ℕ
+      obstacle : Ticket → Maybe Policy.Obstacle
+      wakes : List Watch.Wake
+      validatedRepairs : List O.Pin
 
   module Transitions (events : Observations) where
     Settled : Ticket → Set
@@ -231,7 +240,18 @@ Only the same request and fault may resume that evaluation.
       afterRollback : rolledBack t request failure ∈ Observations.completed events →
         RefusedWithoutWrite t request failure
 
+    retiring : State → Ticket → State
+    retiring s t = record (put s t draining)
+      { cycle = Watch.settle (cycle s) (pin t) (Observations.obstacle events t) }
+
+    waking : State → Watch.Wake → State
+    waking s reason = record s { cycle = Watch.wake reason (cycle s) }
+
     data Step : State → Message → State → Set where
+      wakePool : ∀ {s reason} → reason ∈ Observations.wakes events →
+        Step s (awakened reason) (waking s reason)
+      retryOne : ∀ {s p} → p ∈ Observations.validatedRepairs events → Current s p →
+        Step s (retryRequested p) (record s { cycle = Watch.release p (cycle s) })
       observe : ∀ {s row} → O.SnapshotValid row →
         Advances (O.Snapshot.revision row) (source s (P.identity row)) →
         Step s (observed row) (setSource s (P.identity row) (O.Snapshot.revision row))
@@ -248,7 +268,7 @@ Only the same request and fault may resume that evaluation.
         RefusedWithoutWrite t request failure →
         Step s (publicationReply t request (typedRefusal failure)) (put s t (evaluating request))
       stop : ∀ {s t phase} → Owns s t phase →
-        Step s (retire t) (put s t draining)
+        Step s (retire t) (retiring s t)
       reclaim : ∀ {s t} → Owns s t draining → Settled t →
         Step s (cleaned t) (setCell s (slot t) (free (suc (generation t))))
 
@@ -260,12 +280,75 @@ the step. No constructor processes a committed or uncertain publication as a
 correction. The empty patterns rule out precisely that route. They do not decide
 whether a remote write succeeded.
 
+The scan and the worker can see different moments in the same queue.
+Suppose a second scan selected A while A was still running. If the first
+attempt exhausts its correction, freeing the slot must not let that
+stale selection dispatch A again. `invalidRetirementBlocks` records the
+failure, `cleanupKeepsHistory` keeps it across slot reuse and `noImmediateRepeat`
+checks the pool at the actual dispatch transition. Capacity and the
+scan's exclusion list alone cannot enforce this rule.
+
+The converse matters too. A watcher that skipped every review would
+also prevent immediate retries. `skipOrigin` shows that each exclusion
+after any transition either existed before it or came from a terminal
+invalid reply on the matching ticket. The initial history is empty.
+Tracing that evidence backwards through a finite run therefore leads
+to an actual refusal. A targeted operator retry cannot add any exclusion
+or remove one for a different revision.
+
 The correction itself takes a different route. `observe` changes only the source
 table. This permits a correction even with every slot busy, while reserving cleanup
 for the owner. Progress still depends on the service actually settling the work and
 delivering messages.
 
 ```agda
+    noImmediateRepeat : ∀ {s t next} → Step s (dispatch t) next →
+      Watch.Skipped (cycle s) (pin t) → ⊥
+    noImmediateRepeat (begin admission) = Admission.availableThisCycle admission
+
+    invalidRetirementBlocks : ∀ {s t next reason} → Step s (retire t) next →
+      Observations.obstacle events t ≡ just (Policy.invalidReply reason) →
+      Watch.Skipped (cycle next) (pin t)
+    invalidRetirementBlocks {s} {t} (stop ownership) observedFault
+      rewrite observedFault = Watch.exhausted refl refl
+
+    data Origin (s : State) (candidate : O.Pin) : Message → Set where
+      retained : ∀ {event} → Watch.Skipped (cycle s) candidate → Origin s candidate event
+      refused : ∀ {t reason} → Observations.obstacle events t ≡ just (Policy.invalidReply reason) →
+        SameSource (pin t) candidate → Origin s candidate (retire t)
+
+    skipOrigin : ∀ {s event next candidate} → Step s event next →
+      Watch.Skipped (cycle next) candidate → Origin s candidate event
+    skipOrigin (wakePool {reason = Watch.rescan} _) prior = retained prior
+    skipOrigin (wakePool {reason = Watch.newWork} _) prior = retained prior
+    skipOrigin (wakePool {reason = Watch.configurationChanged} _) ()
+    skipOrigin (wakePool {reason = Watch.operatorRetry} _) ()
+    skipOrigin (wakePool {reason = Watch.restarted} _) ()
+    skipOrigin (retryOne {s} {p} _ _) prior = retained (Watch.releaseAddsNothing p (cycle s) _ prior)
+    skipOrigin (observe _ _) prior = retained prior
+    skipOrigin (begin _) prior = retained prior
+    skipOrigin (accept _ _) prior = retained prior
+    skipOrigin (continue _ _) prior = retained prior
+    skipOrigin (send _ _) prior = retained prior
+    skipOrigin (correct _ _ _) prior = retained prior
+    skipOrigin (reclaim _ _) prior = retained prior
+    skipOrigin (stop {t = t} _) prior with Observations.obstacle events t in why
+    ... | nothing = retained prior
+    ... | just (Policy.backendUnavailable _) = retained prior
+    ... | just (Policy.oversizedInput _) = retained prior
+    ... | just (Policy.modelStopped _ _) = retained prior
+    ... | just (Policy.toolStopped _) = retained prior
+    ... | just (Policy.noSubmission _) = retained prior
+    ... | just (Policy.userDecision _) = retained prior
+    ... | just (Policy.questionPending _ _ _) = retained prior
+    ... | just (Policy.invalidReply _) with prior
+    ...   | Watch.priorSkip old = retained old
+    ...   | Watch.exhausted same rev = refused why (same , rev)
+
+    cleanupKeepsHistory : ∀ {s t next} → Step s (cleaned t) next →
+      cycle next ≡ cycle s
+    cleanupKeepsHistory (reclaim _ _) = refl
+
     resultRequiresCurrent : ∀ {s t next} → Step s (result t) next → Current s (pin t)
     resultRequiresCurrent (accept _ current) = current
 

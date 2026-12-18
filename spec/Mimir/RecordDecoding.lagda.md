@@ -34,6 +34,8 @@ open import Mimir.Validation
 open import Mimir.StructuredValue
 open import Mimir.JsonObjects using (UnknownPolicy; DuplicatePolicy)
 
+open import Mimir.SerdeSequence public using (readElementsFrom; admittedElements)
+
 infixl 1 _>>=_
 _>>=_ : ∀ {A B : Set} → Fault ⊎ A → (A → Fault ⊎ B) → Fault ⊎ B
 inj₁ failure >>= next = inj₁ failure
@@ -53,12 +55,6 @@ readRecord unknownPolicy duplicates names decode raw = asObject raw >>= λ field
   ... | accepted known with Object.checkDuplicates duplicates names fields
   ...   | rejected failure invalid = inj₁ failure
   ...   | accepted unique = decode (Object.normalize fields)
-
-readElementsFrom : ∀ {A : Set} → ℕ → (Value → Fault ⊎ A) → List Value → Fault ⊎ List A
-readElementsFrom offset decode [] = inj₂ []
-readElementsFrom offset decode (raw ∷ rest) with decode raw
-... | inj₁ failure = inj₁ (prependPath (index offset) failure)
-... | inj₂ value = mapResult (value ∷_) (readElementsFrom (suc offset) decode rest)
 
 readArray : ∀ {A : Set} → (Value → Fault ⊎ A) → Value → Fault ⊎ List A
 readArray decode raw = asArray raw >>= readElementsFrom 0 decode

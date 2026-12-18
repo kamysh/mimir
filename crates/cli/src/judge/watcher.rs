@@ -272,7 +272,7 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
             _ = std::future::ready(()) => false,
         };
         if refresh {
-            session.invalid_replies.clear();
+            session.cycle.clear();
             subscription = None;
             _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
         }
@@ -388,7 +388,7 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
         match outcome.next {
             Next::Scan => continue,
             Next::Reload => {
-                session.invalid_replies.clear();
+                session.cycle.clear();
                 subscription = None;
                 _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
             }
@@ -417,10 +417,10 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                             }
                         }
                     },
-                    _ = retry.recv() => { session.invalid_replies.clear(); subscription = None; _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true); },
+                    _ = retry.recv() => { session.cycle.clear(); subscription = None; _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true); },
                     changed = configuration_change(&mut files) => {
                         if let Err(error) = changed { eprintln!("Configuration events: {error:#}"); files = None; }
-                        session.invalid_replies.clear();
+                        session.cycle.clear();
                         subscription = None;
                         _mail = super::notification::start_worker(config.clone(), state_dir.clone(), true);
                     }
@@ -465,7 +465,7 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
                     }
                 }
                 if check_mail {
-                    session.invalid_replies.clear();
+                    session.cycle.clear();
                     _mail =
                         super::notification::start_worker(config.clone(), state_dir.clone(), true);
                 }

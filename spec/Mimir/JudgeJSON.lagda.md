@@ -42,6 +42,15 @@ convert stage input (Library.panicked message) = inj₁ (Revision.error (Source.
 read : Text → List Byte → Revision.Error ⊎ Value.Value
 read stage input = convert stage input (Library.Contract.jsonValue conversion input)
 
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+successUsesInput : ∀ stage input value → read stage input ≡ inj₂ value →
+  Library.Contract.jsonValue conversion input ≡ Library.parsed value
+successUsesInput stage input value proof with Library.Contract.jsonValue conversion input | proof
+... | Library.rejected _ | ()
+... | Library.panicked _ | ()
+... | Library.parsed _ | refl = refl
+
 text : Text → Text → Revision.Error ⊎ Value.Value
 text stage source = read stage (Library.Contract.encodeUTF8 conversion source)
 ```

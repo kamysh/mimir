@@ -186,7 +186,7 @@ Missed reminders are coalesced; reconnect checks do not generate mail or logs.
 The batch returns its next action alongside its human-readable report. The
 watcher can wait for new work only when selection found no eligible review.
 Exclude exhausted invalid responses for the rest of this scan cycle. This
-exclusion is transient. A new external wake or restart can select them again.
+exclusion is transient. Only retry, configuration reload or restart resets the cycle. New work preserves it.
 A failed attempt has to identify its recovery action at the point of failure.
 
 A second owner is refused. Internal contention wakes on release of the lock. A known provider reset wakes at

@@ -14,7 +14,7 @@ use super::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use mimir_core::{
-    judge_coordination::{Coordinator, Ticket},
+    judge_coordination::{Coordinator, ReviewCycle, Ticket},
     learning::{ExperienceState, Review},
 };
 use serde_json::json;
@@ -379,7 +379,7 @@ async fn receive_scan(scan: &mut Option<JoinHandle<Result<Scan>>>) -> Result<Sca
     }
 }
 
-fn apply(coordinator: &mut Coordinator, event: Event) {
+fn apply(coordinator: &mut Coordinator<&mut ReviewCycle>, event: Event) {
     match event {
         Event::Result(ticket, reply) => {
             let _ = reply.send(coordinator.result(&ticket));
@@ -475,10 +475,10 @@ fn prepare(
 // exclusions for revisions that are no longer pending.
 async fn refresh_exclusions(
     database: &tokio_postgres::Client,
-    session: &mut Session,
+    coordinator: &mut Coordinator<&mut ReviewCycle>,
 ) -> Result<()> {
-    if !session.invalid_replies.is_empty() {
-        let ids: Vec<_> = session.invalid_replies.keys().copied().collect();
+    if !coordinator.cycle().exhausted().is_empty() {
+        let ids: Vec<_> = coordinator.cycle().exhausted().keys().copied().collect();
         let pending: HashMap<Uuid, i64> = database
             .query(
                 "SELECT id, revision FROM mimir_experiences
@@ -489,9 +489,7 @@ async fn refresh_exclusions(
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        session
-            .invalid_replies
-            .retain(|id, (revision, _)| pending.get(id) == Some(revision));
+        coordinator.retain_pending(&pending);
     }
     Ok(())
 }
@@ -526,10 +524,13 @@ pub(super) async fn run(
     let mut client = connect_mcp(&settings).await?;
     let database = cases::connect(&settings.core.database).await?;
     runner::load_deferrals(&settings, &state, &mut client, Some(&database), &mut report).await?;
-    refresh_exclusions(&database, session).await?;
+    let mut coordinator = Coordinator::with_cycle(
+        NonZeroUsize::new(WORKERS).expect("positive capacity"),
+        &mut session.cycle,
+    );
+    refresh_exclusions(&database, &mut coordinator).await?;
     client.stop().await;
 
-    let mut coordinator = Coordinator::new(NonZeroUsize::new(WORKERS).expect("positive capacity"));
     let (events, mut replies) = mpsc::channel(WORKERS);
     let mut tasks = JoinSet::new();
     let mut running: Vec<Running> = Vec::new();
@@ -611,7 +612,7 @@ pub(super) async fn run(
             .deferred_reviews
             .iter()
             .map(|hold| hold.id)
-            .chain(session.invalid_replies.keys().copied())
+            .chain(coordinator.cycle().exhausted().keys().copied())
             .chain(pending.iter().map(|job| job.entry.id))
             .collect();
         let scan = match scan(settings.clone(), Vec::new(), excluded, limit.min(PAGE)).await {
@@ -640,12 +641,7 @@ pub(super) async fn run(
     }
 
     loop {
-        let excluded: HashSet<_> = report
-            .deferred_reviews
-            .iter()
-            .map(|hold| hold.id)
-            .chain(session.invalid_replies.keys().copied())
-            .collect();
+        let excluded: HashSet<_> = report.deferred_reviews.iter().map(|hold| hold.id).collect();
         for _ in 0..pending.len() {
             if refreshing || running.len() == WORKERS {
                 break;
@@ -706,6 +702,9 @@ pub(super) async fn run(
                 if !lifecycle::automatic_allowed(&database, &snapshot).await? {
                     continue;
                 }
+            }
+            if guard.is_some() && respond.is_some() {
+                coordinator.retry_selected(&snapshot);
             }
             let no_holds = HashSet::new();
             let exclusions = if respond.is_some() {
@@ -779,6 +778,7 @@ pub(super) async fn run(
                 .collect();
             let excluded = excluded
                 .into_iter()
+                .chain(coordinator.cycle().exhausted().keys().copied())
                 .chain(attempted.keys().copied())
                 .chain(session.ready.iter().map(|turn| turn.id))
                 .chain(pending.iter().map(|job| job.snapshot.experience.id))
@@ -821,7 +821,12 @@ pub(super) async fn run(
             result = tasks.join_next(), if !tasks.is_empty() => {
                 let (ticket, WorkerReport { report: item, next: outcome, ready, transcripts, prepared }) =
                     result.expect("task exists").context("judge worker failed to finish")?;
-                coordinator.retire(&ticket);
+                if prepared.is_none() && outcome.is_ok()
+                    && item.block_reason.as_deref() == Some("invalid_judge_reply") {
+                    coordinator.retire_invalid(&ticket, item.failure_detail.clone().unwrap_or_default());
+                } else {
+                    coordinator.retire(&ticket);
+                }
                 coordinator.cleaned(&ticket);
                 let position = running.iter().position(|job| job.ticket == ticket).expect("active ticket");
                 let completed = running.swap_remove(position);
@@ -858,12 +863,6 @@ pub(super) async fn run(
                     match outcome {
                         Ok(continuation) => {
                             if !matches!(continuation, Next::Scan) { next = continuation; }
-                            if item.block_reason.as_deref() == Some("invalid_judge_reply") {
-                                session.invalid_replies.insert(
-                                    pin.experience,
-                                    (pin.source_revision, item.failure_detail.clone().unwrap_or_default()),
-                                );
-                            }
                             session.ready.extend(ready);
                             session.transcripts.append(transcripts);
                             merge(&mut report, item);
@@ -909,7 +908,7 @@ pub(super) async fn run(
             }
             changed = subscription.changed(), if !unavailable => match changed {
                 Ok(()) => {
-                    if let Err(error) = refresh_exclusions(&database,session).await {
+                    if let Err(error) = refresh_exclusions(&database,&mut coordinator).await {
                         unavailable = true;
                         next = Next::Reconnect;
                         report.failure_detail.get_or_insert_with(|| format!("{error:#}"));
@@ -958,11 +957,12 @@ pub(super) async fn run(
     } else if report.selected == 0 && matches!(next, Next::Scan) && session.ready.is_empty() {
         next = Next::WorkEvent;
     }
-    if report.selected == 0 && !unavailable && !session.invalid_replies.is_empty() {
-        report.pending = session.invalid_replies.len();
+    if report.selected == 0 && !unavailable && !coordinator.cycle().exhausted().is_empty() {
+        report.pending = coordinator.cycle().exhausted().len();
         report.block_reason = Some("invalid_judge_reply".into());
-        let mut excluded = session
-            .invalid_replies
+        let mut excluded = coordinator
+            .cycle()
+            .exhausted()
             .iter()
             .map(|(id, (revision, reason))| format!("{id} revision {revision} — {reason}"))
             .collect::<Vec<_>>();
@@ -1018,7 +1018,7 @@ async fn finish(
 }
 
 fn retire(
-    coordinator: &mut Coordinator,
+    coordinator: &mut Coordinator<&mut ReviewCycle>,
     running: &[Running],
     retired: &mut HashMap<(Uuid, i64), bool>,
     ticket: &Ticket,

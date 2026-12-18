@@ -335,3 +335,40 @@ fn ten_thousand_experiences_share_a_bounded_worker_pool() {
     }
     assert_eq!(completed, EXPERIENCES);
 }
+
+#[test]
+fn exhausted_revision_cannot_dispatch_from_stale_scan_or_new_batch() {
+    let mut cycle = ReviewCycle::default();
+    let old = snapshot(1, 1);
+    let other = snapshot(2, 1);
+    let capacity = NonZeroUsize::new(1).unwrap();
+    let mut pool = Coordinator::with_cycle(capacity, &mut cycle);
+    pool.observe(&old).unwrap();
+    let ticket = pool.dispatch(&old, &HashSet::new()).unwrap();
+    assert!(pool.retire_invalid(&ticket, "bad reply".into()).is_some());
+    assert!(pool.cleaned(&ticket));
+    assert_eq!(
+        pool.dispatch(&old, &HashSet::new()),
+        Err(DispatchError::Ineligible)
+    );
+    pool.observe(&other).unwrap();
+    let next = pool.dispatch(&other, &HashSet::new()).unwrap();
+    assert!(pool.retire_invalid(&ticket, "late".into()).is_none());
+    assert!(pool.retire_invalid(&next, "second".into()).is_some());
+    assert!(pool.cleaned(&next));
+
+    let mut pool = Coordinator::with_cycle(capacity, &mut cycle);
+    pool.observe(&old).unwrap();
+    pool.observe(&other).unwrap();
+    pool.retry_selected(&other);
+    assert_eq!(
+        pool.dispatch(&old, &HashSet::new()),
+        Err(DispatchError::Ineligible)
+    );
+    let retried = pool.dispatch(&other, &HashSet::new()).unwrap();
+    pool.retire(&retried);
+    assert!(pool.cleaned(&retried));
+    let corrected = snapshot(1, 2);
+    pool.observe(&corrected).unwrap();
+    assert!(pool.dispatch(&corrected, &HashSet::new()).is_ok());
+}
