@@ -78,6 +78,11 @@ async fn stale_experience_correction_preserves_history_and_accepts_rebased_chang
             (
                 "malformed",
                 "record_experience",
+                json!({"experience": false, "expected_revision": 2}),
+            ),
+            (
+                "malformed_outcome",
+                "record_experience",
                 json!({"experience": malformed, "expected_revision": 2}),
             ),
             (
@@ -130,6 +135,10 @@ async fn stale_experience_correction_preserves_history_and_accepts_rebased_chang
     ensure!(malformed["status"] == "needs_correction");
     ensure!(malformed["path"] == json!(["experience"]));
     ensure!(malformed["fault"]["code"] == "malformed_input");
+    let outcome = reply("malformed_outcome")?;
+    ensure!(outcome["status"] == "needs_correction");
+    ensure!(outcome["path"] == json!(["experience", "outcome"]));
+    ensure!(outcome["fault"]["code"] == "malformed_input");
     let out_of_range = reply("out_of_range")?;
     ensure!(out_of_range["status"] == "needs_correction");
     ensure!(out_of_range["path"] == json!(["expected_revision"]));

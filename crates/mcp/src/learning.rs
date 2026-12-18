@@ -214,3 +214,245 @@ pub async fn call(svc: &MimirService, name: &str, args: &Value) -> Result<Value>
         _ => anyhow::bail!("unknown learning tool"),
     })
 }
+
+// Mimir.LearningWire specifies field order. Use the advertised shapes for
+// types and required fields, walking a child only when its turn is reached.
+use mimir_core::json_input::FieldOrder;
+
+fn record_fields(name: &str, value: &Value) -> &'static [&'static str] {
+    match name {
+        "provenance" => &["basis", "reference"],
+        "experience" => &[
+            "id",
+            "project",
+            "context",
+            "action",
+            "outcome",
+            "source",
+            "evidence",
+            "belief_ids",
+            "pattern_id",
+            "learning_items",
+            "source_records",
+        ],
+        "review" => &[
+            "experience_id",
+            "experience_revision",
+            "reviewer",
+            "rationale",
+            "feedback",
+            "links",
+            "superseded_beliefs",
+            "candidates",
+            "candidate_feedback",
+            "candidate_links",
+            "assessments",
+            "extracted_items",
+            "source_coverage",
+        ],
+        "feedback" => &["belief_id", "verdict", "weight"],
+        "links" => &["from_id", "to_id", "relation", "weight"],
+        "candidate_feedback" => &["target", "verdict", "weight"],
+        "candidate_links" => &["from", "to", "relation", "weight"],
+        "target" | "from" | "to" if value.get("belief_id").is_some() => &["belief_id"],
+        "target" | "from" | "to" => &["candidate_key"],
+        "candidates" if value["kind"] == "pattern" => &["kind", "key", "situation", "approach"],
+        "candidates" => &[
+            "kind",
+            "key",
+            "content",
+            "memory_type",
+            "supporting_passage_id",
+        ],
+        "assessments" => &[
+            "target",
+            "scope",
+            "rubric",
+            "correctness",
+            "usefulness",
+            "evidence_indices",
+            "item_ids",
+            "rationale",
+            "item_keys",
+        ],
+        "correctness" | "usefulness" => &["value", "weight"],
+        "learning_items" | "extracted_items" => &[
+            "id",
+            "key",
+            "kind",
+            "source_ref",
+            "actor",
+            "statement",
+            "conditions",
+            "predictions",
+        ],
+        "predictions" => &[
+            "quantity",
+            "value",
+            "unit",
+            "probability",
+            "lower",
+            "upper",
+            "horizon",
+            "recorded_at",
+            "inferred",
+        ],
+        "source_records" => &["source_ref", "actor", "provenance", "text", "recorded_at"],
+        "source_coverage" => &["source_ref", "status", "reason"],
+        _ => unreachable!("missing nested decoder for {name}"),
+    }
+}
+
+pub(super) fn decode_record(
+    name: &str,
+    schema: &Value,
+    value: &Value,
+    order: Option<&FieldOrder>,
+    create: bool,
+) -> Result<(), Refusal> {
+    let mut path = vec![Segment::Key(name.into())];
+    decode_field(name, schema, value, order, &mut path, create)
+}
+
+fn decode_field(
+    name: &str,
+    schema: &Value,
+    value: &Value,
+    order: Option<&FieldOrder>,
+    path: &mut Vec<Segment>,
+    create: bool,
+) -> Result<(), Refusal> {
+    fn bad(path: &[Segment], why: &str) -> Refusal {
+        Refusal::invalid(Code::MalformedInput, path.to_vec(), why)
+    }
+    if let Some(items) = schema.get("items") {
+        let array = value
+            .as_array()
+            .ok_or_else(|| bad(path, "Expected an array."))?;
+        for (i, item) in array.iter().enumerate() {
+            path.push(Segment::Index(i));
+            decode_field(
+                name,
+                items,
+                item,
+                order.and_then(|o| o.index(i)),
+                path,
+                create,
+            )?;
+            path.pop();
+        }
+        return Ok(());
+    }
+    let schema = if let Some(options) = schema["oneOf"].as_array() {
+        if !value.is_object() {
+            return Err(bad(path, "expected an object"));
+        }
+        if name == "candidates" {
+            options
+                .iter()
+                .find(|s| s["properties"]["kind"]["const"] == value["kind"])
+                .ok_or_else(|| {
+                    path.push(Segment::Key("kind".into()));
+                    bad(path, "Supply the candidate kind belief or pattern.")
+                })?
+        } else {
+            let target = if value.get("belief_id").is_some() {
+                "belief_id"
+            } else {
+                "candidate_key"
+            };
+            options
+                .iter()
+                .find(|s| s["properties"].get(target).is_some())
+                .expect("target alternative")
+        }
+    } else {
+        schema
+    };
+    if let Some(properties) = schema.get("properties") {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| bad(path, "expected an object"))?;
+        let fields = record_fields(name, value);
+        if let Some(key) = order
+            .into_iter()
+            .flat_map(|o| &o.keys)
+            .chain(obj.keys())
+            .find(|key| properties.get(*key).is_none())
+        {
+            path.push(Segment::Key(key.clone()));
+            return Err(bad(
+                path,
+                "Unknown field. Remove it or use an advertised name.",
+            ));
+        }
+        for &field in fields {
+            path.push(Segment::Key(field.into()));
+            let identity = name == "experience" && field == "id";
+            if identity && create && obj.contains_key(field) {
+                return Err(Refusal::invalid(Code::UnsupportedCombination,path.clone(),"Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response."));
+            }
+            let required = identity && !create
+                || schema["required"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|k| k == field));
+            if let Some(child) = obj.get(field) {
+                let nullable_item = matches!(name, "learning_items" | "extracted_items")
+                    && matches!(field, "id" | "key");
+                if !(nullable_item && child.is_null()) {
+                    decode_field(
+                        field,
+                        &properties[field],
+                        child,
+                        order.and_then(|o| o.field(field)),
+                        path,
+                        create,
+                    )?;
+                }
+            } else if required {
+                return Err(bad(path, "Required field is missing."));
+            }
+            path.pop();
+        }
+        return Ok(());
+    }
+    let matches = |kind: &str| match kind {
+        "integer" if name == "experience_revision" => value.is_i64(),
+        "integer" => value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "string" => value.is_string(),
+        "null" => value.is_null(),
+        _ => false,
+    };
+    if name == "evidence_indices" && value.as_i64().is_some_and(|x| x < 0) {
+        return Err(Refusal::invalid(
+            Code::InvalidNumber,
+            path.clone(),
+            "Use a nonnegative evidence index.",
+        ));
+    }
+    let valid = match &schema["type"] {
+        Value::String(kind) => matches(kind),
+        Value::Array(types) => types.iter().filter_map(Value::as_str).any(matches),
+        _ => true,
+    };
+    if !valid
+        || schema["enum"]
+            .as_array()
+            .is_some_and(|choices| !choices.contains(value))
+    {
+        return Err(bad(
+            path,
+            "Supply a value of the type and kind advertised by tools/list.",
+        ));
+    }
+    if (schema["format"] == "uuid" || name == "pattern_id")
+        && value
+            .as_str()
+            .is_some_and(|v| uuid::Uuid::parse_str(v).is_err())
+    {
+        return Err(bad(path, "Supply the stored UUID."));
+    }
+    Ok(())
+}
