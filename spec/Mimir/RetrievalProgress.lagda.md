@@ -47,7 +47,9 @@ allowed n _ _ m = n ≡ m
 data Active : State → Set where
   overlayRead : ∀ {r} → Active (overlay r)
   beliefRead : ∀ {r rs} → Active (beliefs r rs)
-  embeddingRead : ∀ {r rs bs ts} → Active (embedding r rs bs ts)
+  embeddingRead : ∀ {r} → Active (embedding r)
+  refreshOverlayRead : ∀ {r x} → Active (refreshOverlay r x)
+  refreshRowsRead : ∀ {r x rs} → Active (refreshRows r x rs)
   vectorRead : ∀ {r rs bs ts v} → Active (vectorQuery r rs bs ts v)
   closureRead : ∀ {c i ss} → Active (closure c i ss)
   neighborRead : ∀ {c p i ss fs ns} → Active (neighbors c p i ss fs ns)
@@ -139,23 +141,30 @@ module Walk (unicode : R.Unicode) (P : ℕ → State → Set)
     ; (inj₂ vs) m _ → rank m r rs bs ts
       (filterᵇ (λ i → R.member i (map G.BeliefValues.identity bs)) vs) performed }
 
-  embed : ∀ n r rs bs ts → P n (embedding r rs bs ts)
-  embed n r rs bs ts = read embeddingRead step
-    where
-    s = embedding r rs bs ts
-    step : ∀ x m → allowed n s x m → P m (advance s x)
-    step (inj₁ why) m _ = rank m r rs bs ts [] (notAvailable why)
-    step (inj₂ []) m _ = rank m r rs bs ts [] (notAvailable invalidVectorReply)
-    step (inj₂ (_ ∷ _ ∷ _)) m _ = rank m r rs bs ts [] (notAvailable invalidVectorReply)
-    step (inj₂ (v ∷ [])) m _ with usableVector v
-    ... | true = vector m r rs bs ts v
-    ... | false = rank m r rs bs ts [] (notAvailable invalidVectorReply)
+  resumePlan : ∀ n r rs bs ts x → ∀ m → n ≡ m → P m (resume r rs bs ts x)
+  resumePlan n r rs bs ts (inj₁ why) m _ = rank m r rs bs ts [] (notAvailable why)
+  resumePlan n r rs bs ts (inj₂ []) m _ = rank m r rs bs ts [] (notAvailable invalidVectorReply)
+  resumePlan n r rs bs ts (inj₂ (_ ∷ _ ∷ _)) m _ = rank m r rs bs ts [] (notAvailable invalidVectorReply)
+  resumePlan n r rs bs ts (inj₂ (v ∷ [])) m _ with usableVector v
+  ... | true = vector m r rs bs ts v
+  ... | false = rank m r rs bs ts [] (notAvailable invalidVectorReply)
+
+  afterRefresh : ∀ n r rs x bs → P n (refreshed r rs x bs)
+  afterRefresh n r rs x [] = end n _
+  afterRefresh n r rs x bs@(_ ∷ _) = resumePlan n r rs bs (R.tokenRanking unicode (Request.query r) bs) x n refl
+
+  embed : ∀ n r → P n (embedding r)
+  embed n r = read embeddingRead λ x m _ → read refreshOverlayRead λ
+    { (inj₁ msg) k _ → error k msg
+    ; (inj₂ rs) k _ → read refreshRowsRead λ
+      { (inj₁ msg) j _ → error j msg
+      ; (inj₂ bs) j _ → afterRefresh j r rs x (filterᵇ (R.eligible (Request.project r) rs) bs) } }
 
   loadRows : ∀ n r rs bs → P n (loaded r rs bs)
   loadRows n r rs [] = end n _
   loadRows n r rs bs@(_ ∷ _) with nonblank (Request.query r) | Request.embeddingsEnabled r
   ... | false | _ = rank n r rs bs [] [] (notAvailable unsupportedQuery)
-  ... | true | true = embed n r rs bs (R.tokenRanking unicode (Request.query r) bs)
+  ... | true | true = embed n r
   ... | true | false = rank n r rs bs (R.tokenRanking unicode (Request.query r) bs) [] _
 
   begin : ∀ n r → P n (overlay r)

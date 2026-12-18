@@ -459,10 +459,24 @@ identifiers. The JSON encoder here is a trusted representation boundary.
   inOrder q ((id , x) ∷ rest@((other , y) ∷ _)) =
     (documentDistance q x F.≤ᵇ documentDistance q y) B.∧ inOrder q rest
 
+  -- The world of the answer is fixed. Only a preflight that actually
+  -- requires embedding may observe an earlier committed world. The pair
+  -- of initial reads must still agree with one another.
+  overlayAt : Store.World → List UUID → Set
+  overlayAt w ids = Ranking.unique ids ↭ Ranking.unique (Data.List.concatMap Relations.Review.superseded (activeRows w))
+
+  preflightWorld : Store.World → Store.World → Retrieval.State → Set
+  preflightWorld final earlier (Retrieval.embedding _) = ⊤
+  preflightWorld final earlier _ = earlier ≡ final
+
   retrievalObserved : Store.World → (s : Retrieval.State) → Retrieval.Reply s → Set
-  retrievalObserved w (Retrieval.overlay r) (inj₂ ids) =
-    Ranking.unique ids ↭ Ranking.unique (Data.List.concatMap Relations.Review.superseded (activeRows w))
-  retrievalObserved w (Retrieval.beliefs r _) (inj₂ rows) =
+  retrievalObserved w (Retrieval.overlay r) (inj₂ ids) = Σ Store.World (λ earlier → overlayAt earlier ids)
+  retrievalObserved w (Retrieval.beliefs r ids) (inj₂ rows) =
+    Σ Store.World (λ earlier → overlayAt earlier ids ×
+      (rows ↭ Records.listBeliefs (Retrieval.Request.project r) nothing (Store.beliefs earlier)) ×
+      preflightWorld w earlier (Retrieve.advance (Retrieval.beliefs r ids) (inj₂ rows)))
+  retrievalObserved w (Retrieval.refreshOverlay r x) (inj₂ ids) = overlayAt w ids
+  retrievalObserved w (Retrieval.refreshRows r x ids) (inj₂ rows) =
     rows ↭ Records.listBeliefs (Retrieval.Request.project r) nothing (Store.beliefs w)
   retrievalObserved w (Retrieval.vectorQuery r retired pool token q) (inj₂ ids) =
     Σ (List RankedVector) (λ ordered →
@@ -963,7 +977,11 @@ reply to a citation lookup therefore cannot stand for a ranking result.
     (λ reply → retrieving include per (Retrieve.advance state reply))
   searchNext (retrieving include per state@(Retrieval.beliefs _ _)) = SearchRecovery.Next.perform (retrieval state)
     (λ reply → retrieving include per (Retrieve.advance state reply))
-  searchNext (retrieving include per state@(Retrieval.embedding _ _ _ _)) = SearchRecovery.Next.perform (retrieval state)
+  searchNext (retrieving include per state@(Retrieval.embedding _)) = SearchRecovery.Next.perform (retrieval state)
+    (λ reply → retrieving include per (Retrieve.advance state reply))
+  searchNext (retrieving include per state@(Retrieval.refreshOverlay _ _)) = SearchRecovery.Next.perform (retrieval state)
+    (λ reply → retrieving include per (Retrieve.advance state reply))
+  searchNext (retrieving include per state@(Retrieval.refreshRows _ _ _)) = SearchRecovery.Next.perform (retrieval state)
     (λ reply → retrieving include per (Retrieve.advance state reply))
   searchNext (retrieving include per state@(Retrieval.vectorQuery _ _ _ _ _)) = SearchRecovery.Next.perform (retrieval state)
     (λ reply → retrieving include per (Retrieve.advance state reply))

@@ -13,7 +13,8 @@ At this boundary the application asks a library to parse, encode or format data.
 syntax error and a schema error call for different repairs. A panic is a third
 outcome that should not be reported as a user typo. `JSONResult` separates syntax errors and panics from a parsed value.
 Only the application decoder decides whether that value fits the schema.
-The MCP request reader preserves repeated keys until validation or
+The MCP request reader preserves encounter order in the list of fields for
+each object, including tool arguments. It preserves repeated keys until validation or
 rejects them. For example, two different `id` fields must never collapse
 to the last value. Generic JSON conversion can normalize objects and
 therefore cannot substitute for this reader. A second typed reader could report a different object for the same input.

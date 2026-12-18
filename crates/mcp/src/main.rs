@@ -46,14 +46,25 @@ fn database_recovery_reply(error: &anyhow::Error, guidance: &str) -> Value {
     })
 }
 
+#[cfg(test)]
 async fn call_connected_tool(
     slot: &mut Option<MimirService>,
     cfg: &Config,
     tool_name: &str,
     arguments: &Value,
 ) -> Result<Value> {
+    call_ordered_tool(slot, cfg, tool_name, arguments, None).await
+}
+
+async fn call_ordered_tool(
+    slot: &mut Option<MimirService>,
+    cfg: &Config,
+    tool_name: &str,
+    arguments: &Value,
+    order: Option<&[String]>,
+) -> Result<Value> {
     // Decode before any connection, migration or provider effect.
-    admit_tool_arguments(tool_name, arguments)?;
+    admit_ordered(tool_name, arguments, order)?;
     if tool_name == "learning_capabilities" {
         return Ok(learning::capabilities());
     }
@@ -99,6 +110,8 @@ fn err_response(id: &Value, code: i64, message: &str) -> Value {
     })
 }
 
+use mimir_core::json_input::OrderedRequest;
+#[cfg(test)]
 use mimir_core::json_input::RequestJson;
 
 /// Put the information an agent can use first in belief results. Keep this at
@@ -278,6 +291,72 @@ mod admission_tests {
                 .unwrap_err();
             assert!(!err.downcast_ref::<Refusal>().unwrap().fault.path.is_empty());
             assert!(service.is_none());
+        }
+    }
+
+    #[test]
+    fn decoder_visits_every_advertised_field_once() {
+        for tool in super::tools_list().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+            let mut fields = super::decoder_fields(name).to_vec();
+            if fields.is_empty() && properties.len() <= 1 {
+                continue;
+            }
+            fields.sort_unstable();
+            let mut expected = properties.keys().map(String::as_str).collect::<Vec<_>>();
+            expected.sort_unstable();
+            assert_eq!(fields, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn argument_faults_follow_wire_then_decoder_order() {
+        use mimir_core::validation::{Code, Segment};
+        let key = |s: &str| Segment::Key(s.into());
+        for (name, raw, path, code) in [
+            (
+                "insert_belief",
+                r#"{"zz":1,"aa":2}"#,
+                vec![key("zz")],
+                Code::MalformedInput,
+            ),
+            (
+                "insert_belief",
+                "{}",
+                vec![key("provenance")],
+                Code::MalformedInput,
+            ),
+            (
+                "insert_pattern",
+                r#"{"situation":false}"#,
+                vec![key("situation")],
+                Code::MalformedInput,
+            ),
+            (
+                "list_beliefs",
+                r#"{"limit":-1}"#,
+                vec![key("limit")],
+                Code::InvalidNumber,
+            ),
+            (
+                "pending_experiences",
+                r#"{"exclude_ids":["00000000-0000-0000-0000-000000000000","bad"]}"#,
+                vec![key("exclude_ids"), Segment::Index(1)],
+                Code::MalformedInput,
+            ),
+        ] {
+            let request: super::OrderedRequest =
+                serde_json::from_str(&format!(r#"{{"params":{{"arguments":{raw}}}}}"#)).unwrap();
+            let error = super::admit_ordered(
+                name,
+                &request.value["params"]["arguments"],
+                Some(&request.argument_order),
+            )
+            .unwrap_err();
+            let fault = &error.downcast_ref::<Refusal>().unwrap().fault;
+            assert_eq!(fault.path, path, "{name}");
+            assert_eq!(fault.code, code, "{name}");
         }
     }
 
@@ -656,7 +735,58 @@ impl std::fmt::Display for UnknownTool {
 
 impl std::error::Error for UnknownTool {}
 
+#[cfg(test)]
 fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
+    admit_ordered(name, args, None)
+}
+
+// PublicRequest.decode evaluates each field completely before the next.
+// Single-field operations already have a unique order.
+fn decoder_fields(name: &str) -> &'static [&'static str] {
+    match name {
+        "insert_belief" => &[
+            "provenance",
+            "supporting_passage_id",
+            "content",
+            "probability",
+            "confidence",
+            "memory_type",
+            "project",
+        ],
+        "insert_pattern" => &["situation", "approach", "success_rate", "project"],
+        "record_support" => &["from_id", "to_id", "weight"],
+        "record_cause" => &["from_id", "to_id", "weight"],
+        "record_defeat" => &["from_id", "to_id", "weight"],
+        "record_contradiction" => &["id_a", "id_b", "weight"],
+        "list_beliefs" => &["memory_type", "project", "limit", "offset"],
+        "decay_all" => &["project", "decay_factor"],
+        "sweep_expired_defeated" => &["project", "prob_threshold"],
+        "query_relevant" => &[
+            "context",
+            "prefer_type",
+            "project",
+            "limit",
+            "include_evidence",
+            "evidence_per_belief",
+        ],
+        "add_evidence" => &["belief_id", "chunk_id", "weight"],
+        "query_intervention" => &["id", "value"],
+        "load_document" => &["path", "project"],
+        "query_document" => &["context", "project", "limit"],
+        "get_lesson_assessment" => &["project", "belief_id", "scope", "rubric"],
+        "lesson_assessment_history" => {
+            &["project", "belief_id", "scope", "rubric", "offset", "limit"]
+        }
+        "explain_belief" => &["id", "offset", "limit"],
+        "record_experience" => &["expected_revision", "experience"],
+        "pending_experiences" => &["project", "limit", "exclude_ids"],
+        "review_experience" => &["review", "expected_review_revision"],
+        "query_learning_context" => &["context", "project", "limit"],
+        _ => &[],
+    }
+}
+
+fn admit_ordered(name: &str, args: &Value, order: Option<&[String]>) -> Result<()> {
     use mimir_core::validation::{Code, Refusal, Segment};
     let reject = |field: &str, explanation: String| {
         Refusal::invalid(
@@ -682,17 +812,37 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
     let properties = schema["properties"]
         .as_object()
         .expect("advertised tool properties are objects");
-    if let Some(field) = object.keys().find(|key| !properties.contains_key(*key)) {
+    let unknown = order
+        .into_iter()
+        .flatten()
+        .find(|key| !properties.contains_key(*key))
+        .or_else(|| object.keys().find(|key| !properties.contains_key(*key)));
+    if let Some(field) = unknown {
         return Err(reject(field, format!("Unknown field '{field}' for '{name}'. Remove it or use a field advertised by tools/list.")).into());
     }
-    if let Some(required) = schema["required"].as_array() {
-        for field in required.iter().filter_map(Value::as_str) {
-            if !object.contains_key(field) {
-                return Err(reject(field, format!("Required field '{field}' is missing. Supply it with the type described by tools/list, then resubmit.")).into());
+    use mimir_core::learning::{Experience, NewExperience, Review};
+    let checked = |field: &str, result: Result<()>| {
+        result.map_err(|error| {
+            if error.is::<Refusal>() {
+                error
+            } else {
+                reject(field, format!("Correct {field}. {error}")).into()
             }
-        }
-    }
-    for (field, value) in object {
+        })
+    };
+    let required = schema["required"].as_array();
+    let fields = decoder_fields(name);
+    let singleton = properties
+        .keys()
+        .map(String::as_str)
+        .filter(|_| fields.is_empty());
+    for field in fields.iter().copied().chain(singleton) {
+        let Some(value) = object.get(field) else {
+            if required.is_some_and(|keys| keys.iter().any(|key| key == field)) {
+                return Err(reject(field,format!("Required field '{field}' is missing. Supply it with the type described by tools/list, then resubmit.")).into());
+            }
+            continue;
+        };
         let property = &properties[field];
         let matches = |kind: &str| match kind {
             "string" => value.is_string(),
@@ -713,7 +863,7 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
             return Err(reject(field, format!("Field '{field}' has the wrong type; expected {}. Correct this field and resubmit.", property["type"])).into());
         }
         if matches!(
-            field.as_str(),
+            field,
             "id" | "from_id"
                 | "to_id"
                 | "id_a"
@@ -734,10 +884,20 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                 value.as_str().expect("checked string"),
             )?;
         }
-        if matches!(field.as_str(), "limit" | "evidence_per_belief") && value.as_u64() == Some(0) {
+        if matches!(field, "limit" | "evidence_per_belief" | "offset")
+            && value.as_i64().is_some_and(|v| v < 0)
+        {
             return Err(Refusal::invalid(
                 Code::InvalidNumber,
-                vec![Segment::Key(field.clone())],
+                vec![Segment::Key(field.into())],
+                "Supply a nonnegative integer.",
+            )
+            .into());
+        }
+        if matches!(field, "limit" | "evidence_per_belief") && value.as_u64() == Some(0) {
+            return Err(Refusal::invalid(
+                Code::InvalidNumber,
+                vec![Segment::Key(field.to_owned())],
                 "Supply a positive count or omit the field to return all matches.",
             )
             .into());
@@ -758,74 +918,74 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                 return Err(reject(field, format!("Field '{field}' must be one of {}. Select the intended value and resubmit.", property["enum"])).into());
             }
         }
-        if matches!(field.as_str(), "limit" | "evidence_per_belief")
+        if matches!(field, "limit" | "evidence_per_belief")
             && value.as_u64().is_none_or(|count| count == 0)
         {
             return Err(reject(field, format!("Field '{field}' must be a positive integer when supplied. Omit it to request all results; zero is invalid.")).into());
         }
-    }
-    use mimir_core::learning::{Experience, NewExperience, Review};
-    for field in ["expected_review_revision", "expected_revision"] {
-        if let Some(value) = object.get(field) {
-            if !value
+        if matches!(field, "expected_review_revision" | "expected_revision")
+            && !value
                 .as_i64()
                 .is_some_and(|revision| (0..i64::MAX).contains(&revision))
-            {
-                return Err(reject(
-                    field,
-                    "Supply a nonnegative revision with room to advance.".into(),
-                )
-                .into());
+        {
+            return Err(reject(
+                field,
+                "Supply a nonnegative revision with room to advance.".into(),
+            )
+            .into());
+        }
+        match (name, field) {
+            ("list_beliefs", "offset") if !object.contains_key("limit") => {
+                return Err(reject("offset", "Supply limit with offset.".into()).into())
             }
-        }
-    }
-    let checked = |field: &str, result: Result<()>| {
-        result.map_err(|error| {
-            if error.is::<Refusal>() {
-                error
-            } else {
-                reject(field, format!("Correct {field}. {error}")).into()
-            }
-        })
-    };
-    match name {
-        "list_beliefs" if object.contains_key("offset") && !object.contains_key("limit") => {
-            return Err(reject("offset", "Supply limit with offset.".into()).into())
-        }
-        "pending_experiences" if object.contains_key("exclude_ids") => {
-            serde_json::from_value::<Vec<uuid::Uuid>>(args["exclude_ids"].clone())
-                .map_err(|e| reject("exclude_ids", e.to_string()))?;
-        }
-        "review_experience" => {
-            mimir_core::json_input::require_named_records("review", &args["review"])?;
-            let review: Review = serde_json::from_value(args["review"].clone())
-                .map_err(|e| reject("review", e.to_string()))?;
-            checked("review", review.validate())?;
-        }
-        "record_experience" => {
-            mimir_core::json_input::require_named_records("experience", &args["experience"])?;
-            let mut raw = args["experience"].clone();
-            if args["expected_revision"] == 0 {
-                if raw.get("id").is_some() {
-                    return Err(Refusal::invalid(Code::WrongIdentity,vec![Segment::Key("experience".into()),Segment::Key("id".into())],
-                    "Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response.").into());
+            ("pending_experiences", "exclude_ids") => {
+                for (index, item) in value.as_array().expect("checked array").iter().enumerate() {
+                    if item
+                        .as_str()
+                        .and_then(|text| uuid::Uuid::parse_str(text).ok())
+                        .is_none()
+                    {
+                        return Err(Refusal::invalid(
+                            Code::MalformedInput,
+                            vec![Segment::Key(field.into()), Segment::Index(index)],
+                            "Supply the stored experience UUID at this position.",
+                        )
+                        .into());
+                    }
                 }
-                raw["id"] = Value::Null;
-                let source: NewExperience =
-                    serde_json::from_value(raw).map_err(|e| reject("experience", e.to_string()))?;
-                checked("experience", source.validate())?;
-            } else {
-                let source: Experience =
-                    serde_json::from_value(raw).map_err(|e| reject("experience", e.to_string()))?;
-                checked("experience", source.validate())?;
             }
+            ("review_experience", "review") => {
+                mimir_core::json_input::require_named_records("review", &args["review"])?;
+                let review: Review = serde_json::from_value(args["review"].clone())
+                    .map_err(|e| reject("review", e.to_string()))?;
+                checked("review", review.validate())?;
+            }
+            ("record_experience", "experience") => {
+                mimir_core::json_input::require_named_records("experience", &args["experience"])?;
+                let mut raw = args["experience"].clone();
+                if args["expected_revision"] == 0 {
+                    if raw.get("id").is_some() {
+                        return Err(Refusal::invalid(Code::WrongIdentity,vec![Segment::Key("experience".into()),Segment::Key("id".into())],
+                    "Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response.").into());
+                    }
+                    raw["id"] = Value::Null;
+                    let source: NewExperience = serde_json::from_value(raw)
+                        .map_err(|e| reject("experience", e.to_string()))?;
+                    checked("experience", source.validate())?;
+                } else {
+                    let source: Experience = serde_json::from_value(raw)
+                        .map_err(|e| reject("experience", e.to_string()))?;
+                    checked("experience", source.validate())?;
+                }
+            }
+            ("insert_belief", "provenance") => {
+                let origin: IndependentProvenance =
+                    serde_json::from_value(args["provenance"].clone())
+                        .map_err(|e| reject("provenance", e.to_string()))?;
+                checked("provenance", origin.validate())?;
+            }
+            _ => {}
         }
-        "insert_belief" => {
-            let origin: IndependentProvenance = serde_json::from_value(args["provenance"].clone())
-                .map_err(|e| reject("provenance", e.to_string()))?;
-            checked("provenance", origin.validate())?;
-        }
-        _ => {}
     }
     Ok(())
 }
@@ -1332,8 +1492,8 @@ async fn main() -> Result<()> {
             continue;
         }
 
-        let request: Value = match serde_json::from_slice::<RequestJson>(&line) {
-            Ok(RequestJson(value)) => value,
+        let (request, order) = match serde_json::from_slice::<OrderedRequest>(&line) {
+            Ok(raw) => (raw.value, raw.argument_order),
             Err(e) => {
                 error!("parse error: {}", e);
                 // No id available — use null
@@ -1349,7 +1509,7 @@ async fn main() -> Result<()> {
         let is_notification = request.get("id").is_none();
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         if !request.is_object() || request["jsonrpc"] != "2.0" || !request["method"].is_string() {
-            let response = err_response(&id, -32600, "Send a JSON object with jsonrpc=2.0 and a string method. Correct the request and resubmit; this connection remains available.");
+            let response = err_response(&id, -32600, "Supply jsonrpc 2.0 and a string method. No tool was executed.");
             stdout.write_all(format!("{response}\n").as_bytes()).await?;
             stdout.flush().await?;
             continue;
@@ -1359,7 +1519,7 @@ async fn main() -> Result<()> {
             continue;
         }
         if is_notification || !(id.is_string() || id.is_i64() || id.is_u64()) {
-            let response = err_response(&Value::Null, -32600, "This request needs an 'id' containing a string or integer so its result can be returned. Supply an id and resubmit. No tool was executed.");
+            let response = err_response(&Value::Null, -32600, "Supply a string or integer request ID. No tool was executed.");
             stdout.write_all(format!("{response}\n").as_bytes()).await?;
             stdout.flush().await?;
             continue;
@@ -1390,7 +1550,7 @@ async fn main() -> Result<()> {
                     .run(
                         &id,
                         &connections,
-                        call_connected_tool(&mut svc, &cfg, tool_name, arguments),
+                        call_ordered_tool(&mut svc, &cfg, tool_name, arguments,Some(&order)),
                         reply_channel.closed(),
                     )
                     .await
@@ -1443,7 +1603,7 @@ async fn main() -> Result<()> {
 
             other => {
                 error!("unknown method: {}", other);
-                err_response(&id, -32601, "Method not found")
+                err_response(&id, -32601, "Method not found. Use a supported MCP method; ask the user if the intended method is unclear.")
             }
         };
 

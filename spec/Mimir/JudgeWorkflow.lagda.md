@@ -345,3 +345,45 @@ stage with the original selection in view.
   Runs = λ mode → P.Runs (start mode)
   Prefix = λ mode → P.Prefix (start mode)
 ```
+
+## Who owns work while eligibility is checked?
+
+Rechecking a durable hold can fail after the scheduler has removed a
+turn. A later database scan can rediscover an ID but cannot reconstruct
+its prior review, discussion or remaining retry budget. Keep the current
+turn and the untouched tail in order until the check succeeds. For
+example, if A is being checked, B is awaiting admission and C already
+waits for a retry, a database error must return A, B, C. A human request
+has its own response channel and must not turn into an automatic retry.
+A clean negative check consumes the stale turn. A positive check hands
+the turn to dispatch. Rechecking a newly scanned preparation after an
+error is safe because it still has to pass the same hold and pin checks.
+
+```agda
+module AdmissionQueue where
+  data Decision : Set where
+    unavailable ineligible eligible : Decision
+
+  data Action : Set where
+    reconnect skip dispatch : Action
+
+  record Plan : Set where
+    constructor plan
+    field action : Action
+          remaining : List Recovery.Entry
+
+  decide : Decision → Recovery.Entry → List Recovery.Entry → List Recovery.Entry → Plan
+  decide unavailable item pending ready = plan reconnect (item ∷ (pending ++ ready))
+  decide ineligible item pending ready = plan skip (pending ++ ready)
+  decide eligible item pending ready = plan dispatch (pending ++ ready)
+
+  preserved : ∀ item pending ready →
+    Plan.remaining (decide unavailable item pending ready) ≡ item ∷ (pending ++ ready)
+  preserved item pending ready = refl
+
+  onlyEligible : ∀ decision item pending ready →
+    Plan.action (decide decision item pending ready) ≡ dispatch → decision ≡ eligible
+  onlyEligible unavailable item pending ready ()
+  onlyEligible ineligible item pending ready ()
+  onlyEligible eligible item pending ready _ = refl
+```

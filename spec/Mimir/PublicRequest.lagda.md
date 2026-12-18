@@ -286,6 +286,21 @@ module Decode (conversion : Conversion.Contract) where
 
 ```
 
+## Which correction comes first?
+
+The ordered fields of the request are the fields in encounter order on
+the wire. A repeated key makes the entire envelope invalid at the JSON
+boundary. For an otherwise valid object, `checkKnown` selects the first
+unknown name from that original list. Sorting a map would change the
+answer for `z` followed by `a`. Once names are known, use the order of
+`decode`, including each helper it calls. Missing and ill-typed fields
+compete in that order. Checking all missing fields first would point at
+`approach` when `situation` already has the wrong type. A blank belief
+insertion starts with provenance. An unsigned field containing −1 gets
+`invalidNumber`, while a boolean gets `malformedInput`. For malformed
+exclusions retain both the field name and the zero-based element index.
+Admission stops at that fault before any database attempt.
+
 Read the dispatcher last. It chooses the decoder corresponding to a public tool.
 That decoder may refuse an invalid shape before there is a business request to
 execute. A successful decode still needs the application’s state and authority

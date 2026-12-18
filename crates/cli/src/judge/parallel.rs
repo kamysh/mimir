@@ -93,8 +93,24 @@ impl Job {
 
 fn restore_pending(ready: &mut VecDeque<Entry>, pending: VecDeque<Job>) {
     for job in pending.into_iter().rev() {
-        ready.push_front(job.entry);
+        if let Some(response) = job.respond {
+            let _ = response.send(Reply::Refused(
+                "Dispatch interrupted. Reopen the repair.".into(),
+            ));
+        } else {
+            ready.push_front(job.entry);
+        }
     }
+}
+
+// Retain ownership until admission succeeds. An error leaves the current
+// automatic attempt in front of its peers, including its preparation and pin.
+fn retain_on_error<T>(
+    ready: &mut VecDeque<Entry>,
+    pending: &mut VecDeque<Job>,
+    result: Result<T>,
+) -> Result<T> {
+    result.inspect_err(|_| restore_pending(ready, std::mem::take(pending)))
 }
 
 enum ReadyRepair {
@@ -660,32 +676,27 @@ pub(super) async fn run(
             if refreshing || running.len() == WORKERS {
                 break;
             }
-            let Some(job) = pending.pop_front() else {
+            let Some(job) = pending.front() else {
                 break;
             };
-            let Job {
-                guard,
-                snapshot,
-                entry,
-                review,
-                respond,
-            } = job;
-            let id = snapshot.experience.id;
-            if review.is_none() && respond.as_ref().is_some_and(oneshot::Sender::is_closed) {
+            let id = job.snapshot.experience.id;
+            if job.review.is_none() && job.respond.as_ref().is_some_and(oneshot::Sender::is_closed)
+            {
+                pending.pop_front();
                 continue;
             }
-            if let Some(guard) = &guard {
+            if let Some(guard) = &job.guard {
                 if let Err(error) = guard.selection.check_current(&database).await {
-                    if let Some(respond) = respond {
+                    if let Some(respond) = pending.pop_front().and_then(|job| job.respond) {
                         let _ = respond.send(Reply::Refused(format!("{error:#}")));
                     }
                     continue;
                 }
             }
-            if respond.is_some() {
-                if let Some(current) = running.iter().find(|job| {
-                    job.ticket.pin().experience == id
-                        && job.ticket.pin().source_revision == snapshot.revision
+            if job.respond.is_some() {
+                if let Some(current) = running.iter().find(|current| {
+                    current.ticket.pin().experience == id
+                        && current.ticket.pin().source_revision == job.snapshot.revision
                 }) {
                     retire(
                         &mut coordinator,
@@ -694,29 +705,31 @@ pub(super) async fn run(
                         &current.ticket,
                         false,
                     );
-                    pending.push_back(Job {
-                        guard,
-                        snapshot,
-                        entry,
-                        review,
-                        respond,
-                    });
+                    pending.rotate_left(1);
                     continue;
                 }
             }
-            for old in coordinator
-                .observe(&snapshot)
-                .map_err(|_| anyhow::anyhow!("invalid source revisions"))?
-            {
+            let observed = coordinator
+                .observe(&job.snapshot)
+                .map_err(|_| anyhow::anyhow!("invalid source revisions"));
+            for old in retain_on_error(&mut session.ready, &mut pending, observed)? {
                 retire(&mut coordinator, &running, &mut retired, &old, true);
             }
-            if respond.is_none() {
-                // A queued scan can outlive the state it observed. Revalidate
-                // the durable case before allowing background publication.
-                if !lifecycle::automatic_allowed(&database, &snapshot).await? {
+            let current = pending.front().expect("current admission");
+            if current.respond.is_none() {
+                let allowed = lifecycle::automatic_allowed(&database, &current.snapshot).await;
+                if !retain_on_error(&mut session.ready, &mut pending, allowed)? {
+                    pending.pop_front();
                     continue;
                 }
             }
+            let Job {
+                guard,
+                snapshot,
+                entry,
+                review,
+                respond,
+            } = pending.pop_front().expect("checked admission");
             if guard.is_some() && respond.is_some() {
                 coordinator.retry_selected(&snapshot);
             }
@@ -834,7 +847,7 @@ pub(super) async fn run(
             }
             result = tasks.join_next(), if !tasks.is_empty() => {
                 let (ticket, WorkerReport { report: item, next: outcome, ready, transcripts, prepared }) =
-                    result.expect("task exists").context("judge worker failed to finish")?;
+                    retain_on_error(&mut session.ready, &mut pending, result.expect("task exists").context("judge worker failed to finish"))?;
                 if prepared.is_none() && outcome.is_ok()
                     && item.block_reason.as_deref() == Some("invalid_judge_reply") {
                     coordinator.retire_invalid(&ticket, item.failure_detail.clone().unwrap_or_default());
@@ -896,8 +909,8 @@ pub(super) async fn run(
                     Ok(scan) => {
                         scanned = true;
                         for snapshot in scan.observations {
-                            let old = coordinator.observe(&snapshot)
-                                .map_err(|_| anyhow::anyhow!("invalid corrected source revisions"))?;
+                            let old = retain_on_error(&mut session.ready, &mut pending, coordinator.observe(&snapshot)
+                                .map_err(|_| anyhow::anyhow!("invalid corrected source revisions")))?;
                             if !old.is_empty() {
                                 for ticket in old {
                                     retire(&mut coordinator, &running, &mut retired, &ticket, true);
@@ -937,7 +950,7 @@ pub(super) async fn run(
                 }
             },
             ready = repairs.join_next(), if !repairs.is_empty() => {
-                let (respond, result) = ready.expect("repair exists").context("judge repair preparation stopped")?;
+                let (respond, result) = retain_on_error(&mut session.ready, &mut pending, ready.expect("repair exists").context("judge repair preparation stopped"))?;
                 match result {
                     Ok(ReadyRepair::Complete(reply)) => { let _ = respond.send(reply); }
                     Ok(ReadyRepair::Answered { saved, reviewed }) => {
@@ -966,6 +979,7 @@ pub(super) async fn run(
             }
         }
     }
+    restore_pending(&mut session.ready, pending);
     if refreshing {
         next = Next::Reload;
     } else if report.selected == 0 && matches!(next, Next::Scan) && session.ready.is_empty() {
@@ -1047,4 +1061,61 @@ fn retire(
             let _ = job.stop.send(true);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn restores_original_queue_and_pins() {
+    use mimir_core::learning::{Experience, ObservationSource, Outcome};
+    let mut pending = VecDeque::new();
+    let mut ready = VecDeque::new();
+    for i in 1..=3 {
+        let row = ExperienceState {
+            experience: Experience {
+                id: Uuid::from_u128(i),
+                project: "queue".into(),
+                context: "test".into(),
+                action: "checked result".into(),
+                outcome: Outcome::Success,
+                source: ObservationSource::ToolResult,
+                evidence: vec!["receipt".into()],
+                belief_ids: vec![],
+                pattern_id: None,
+                learning_items: vec![],
+                source_records: vec![],
+            },
+            revision: i as i64,
+            review_revision: 0,
+            reviewed_revision: 0,
+            item_ids: Default::default(),
+            candidate_ids: Default::default(),
+        };
+        let entry = Entry::first(&row);
+        if i == 3 {
+            ready.push_back(entry);
+        } else {
+            pending.push_back(Job::pending(row, entry));
+        }
+    }
+    pending[0].entry.fresh = true;
+    let (tx, rx) = oneshot::channel();
+    pending[1].respond = Some(tx);
+    let manual = pending.pop_back().unwrap();
+    pending.push_back(Job::pending(
+        manual.snapshot.clone(),
+        Entry::first(&manual.snapshot),
+    ));
+    pending.push_back(manual);
+    let failed: Result<bool> = Err(anyhow::anyhow!("recheck disconnected"));
+    assert!(retain_on_error(&mut ready, &mut pending, failed).is_err());
+    assert!(pending.is_empty());
+    assert!(matches!(rx.blocking_recv(), Ok(Reply::Refused(_))));
+    assert!(ready[0].fresh);
+    assert_eq!(
+        ready
+            .iter()
+            .map(|entry| (entry.id.as_u128(), entry.revision))
+            .collect::<Vec<_>>(),
+        vec![(1, 1), (2, 2), (3, 3)]
+    );
 }
