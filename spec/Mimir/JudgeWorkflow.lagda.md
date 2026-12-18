@@ -52,6 +52,34 @@ open import Mimir.UUIDGroups using (UUID)
 
 module R = Records.Over UUID
 
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+-- A failed client start or case save keeps previously selected jobs
+-- ahead of the current pin. A completed turn goes to the tail.
+returnWork : List Recovery.Entry → Recovery.Entry → List Recovery.Entry → List Recovery.Entry
+returnWork earlier current later = earlier ++ (current ∷ later)
+
+keepsPin : ∀ earlier current later →
+  Data.List.drop (length earlier) (returnWork earlier current later) ≡ current ∷ later
+keepsPin [] current later = refl
+keepsPin (_ ∷ earlier) current later = keepsPin earlier current later
+
+data ReadDecision : Set where
+  queue : Recovery.Entry → ReadDecision
+  repairRead : Text → ReadDecision
+
+failedRead : Recovery.Entry → Text → ReadDecision
+failedRead (Recovery.job selectedPin turn Recovery.prepare) _ =
+  queue (Recovery.job selectedPin turn Recovery.verifySource)
+failedRead (Recovery.job selectedPin turn Recovery.verifySource) detail = repairRead detail
+failedRead (Recovery.job selectedPin turn (Recovery.verifyOutcome obstacle)) detail = repairRead detail
+
+onlyPreparationRequeues : ∀ item detail other → failedRead item detail ≡ queue other →
+  other ≡ Recovery.job (Recovery.Entry.selected item) (Recovery.Entry.turn item) Recovery.verifySource
+onlyPreparationRequeues (Recovery.job selectedPin turn Recovery.prepare) _ _ refl = refl
+onlyPreparationRequeues (Recovery.job selectedPin turn Recovery.verifySource) _ _ ()
+onlyPreparationRequeues (Recovery.job selectedPin turn (Recovery.verifyOutcome _)) _ _ ()
+
 module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   (display : Revision.Display) (contract model : ℕ) (batchLimit : Maybe ℕ)
   (project : Maybe Text) where
@@ -249,6 +277,15 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     turn = Recovery.Entry.turn item
 ```
 
+Serial and parallel owners use the same read transitions below. Keep
+the selected job at the head until a client has connected. If startup
+fails, leave it there. Once connected, a failed initial read queues
+verification of the same pin. A failed verification opens a read repair.
+A successful source verification schedules preparation for another
+turn so the scheduler can reconsider other work. A lost outcome reply
+requires a fresh read before publication. If keeping a repair fails,
+keep the job available to the owner for another check.
+
 A selection is a promise to account for those observations. Substituting a new
 pending query at the end would make completed items disappear from the very report
 meant to acknowledge them. Trace `finishTurn` and `runPending` into the readback
@@ -264,10 +301,10 @@ stage with the original selection in view.
       (record report { status = toList "partial" ; selectedIds = chosenID ∷ [] }) nothing
     finishTurn (shared next) = finalizeWith true next (record report { status = toList "blocked" }) nothing
     readProblem : Text → Script Host.Batch
-    readProblem detail with Recovery.Entry.task item
-    ... | Recovery.prepare = finishTurn (later (Recovery.job chosen turn Recovery.verifySource))
-    ... | _ = handle chosen turn (Recovery.toolStopped detail)
-        (Recovery.askOperator (Recovery.restoreReadAccess detail)) >>= finishTurn
+    readProblem detail with failedRead item detail
+    ... | queue queued = finishTurn (later queued)
+    ... | repairRead reason = handle chosen turn (Recovery.toolStopped reason)
+        (Recovery.askOperator (Recovery.restoreReadAccess reason)) >>= finishTurn
     runPending : Observation.Snapshot → Script Host.Batch
     runPending row with Recovery.Entry.task item
     ... | Recovery.verifyOutcome obstacle = handle chosen turn obstacle (Recovery.pending turn obstacle) >>= finishTurn

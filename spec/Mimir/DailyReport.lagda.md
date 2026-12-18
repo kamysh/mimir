@@ -90,7 +90,8 @@ For example, a scheduled 02:30 may be skipped when clocks advance to 03:00.
 Skipping that day would lose the report. Moving to 03:00 preserves it.
 During a backward clock change compare instants, since the second 01:10
 can be later than the first 01:30. The calendar supplies a finite ordered
-sequence of candidate minutes beginning at the requested time. A missing
+sequence of candidate minutes beginning at the requested time. Both the wake timer and the delivery gate use the resolved instant.
+Checking only the wall clock at the gate can delay a due report by a day. A missing
 schedule is distinct from a configured time that cannot be resolved.
 
 ```agda

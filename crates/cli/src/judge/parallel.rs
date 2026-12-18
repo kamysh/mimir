@@ -8,7 +8,7 @@ use super::{
     lifecycle::{self, Effect, Phase, Request},
     mailbox::{Command, Reply, RequestHandle, Selection},
     mcp::Client,
-    recovery::{Entry, Next, Preparation, Session, Task},
+    recovery::{Entry, Next, Preparation, Session},
     runner::{self, WorkerReport},
     state::{Report, State},
 };
@@ -88,6 +88,12 @@ impl Job {
             review: None,
             respond: None,
         }
+    }
+}
+
+fn restore_pending(ready: &mut VecDeque<Entry>, pending: VecDeque<Job>) {
+    for job in pending.into_iter().rev() {
+        ready.push_front(job.entry);
     }
 }
 
@@ -558,47 +564,56 @@ pub(super) async fn run(
 
     // Recovery turns must reread the stored pin before they can be admitted.
     // Keep the pre-existing policy for which turns can run a fresh model.
-    while let Some(entry) = session.ready.pop_front() {
-        let snapshot = {
-            let mut client = connect_mcp(&settings).await?;
-            let snapshot = row(&mut client, entry.id).await;
-            client.stop().await;
-            snapshot
-        };
-        match snapshot {
-            Ok(Some(row)) if entry.pending(&row) && in_scope(&settings, &row) => {
-                match &entry.task {
-                    Task::Prepare | Task::VerifySource => {
-                        pending.push_back(Job::pending(row, entry))
-                    }
-                    Task::VerifyOutcome(obstacle) => {
-                        use super::recovery::Resolution;
-                        match obstacle.clone().after_pending_read(entry.clone()) {
-                            Resolution::Requeue(retry) => {
-                                pending.push_back(Job::pending(row, retry))
-                            }
-                            Resolution::Shared(shared) => next = shared,
-                            Resolution::Repair(case) => {
-                                runner::retain_case(
-                                    &settings,
-                                    &state,
-                                    Some(&database),
-                                    &mut report,
-                                    &entry,
-                                    case,
-                                )
-                                .await?;
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(_) => {}
+    // Only process jobs present at the beginning of this pass. Verification
+    // work goes behind the existing queue and keeps the original pin.
+    for _ in 0..session.ready.len() {
+        use super::recovery::Resolution;
+        let entry = session
+            .ready
+            .front()
+            .expect("bounded by initial queue")
+            .clone();
+        let mut client = match connect_mcp(&settings).await {
+            Ok(client) => client,
             Err(error) => {
-                session.ready.push_front(entry);
+                restore_pending(&mut session.ready, pending);
                 return Err(error);
             }
+        };
+        let snapshot = row(&mut client, entry.id).await;
+        client.stop().await;
+        let resolution = match snapshot {
+            Ok(Some(row)) if entry.pending(&row) && in_scope(&settings, &row) => {
+                let resolution = entry.pending_resolution();
+                if resolution.is_none() {
+                    pending.push_back(Job::pending(row, entry.clone()));
+                }
+                resolution
+            }
+            Ok(_) => None,
+            Err(error) => Some(entry.failed_read(format!("{error:#}"))),
+        };
+        match resolution {
+            Some(Resolution::Requeue(turn)) => session.ready.push_back(turn),
+            Some(Resolution::Shared(shared)) => next = shared,
+            Some(Resolution::Repair(case)) => {
+                if let Err(error) = runner::retain_case(
+                    &settings,
+                    &state,
+                    Some(&database),
+                    &mut report,
+                    &entry,
+                    case,
+                )
+                .await
+                {
+                    restore_pending(&mut session.ready, pending);
+                    return Err(error);
+                }
+            }
+            None => {}
         }
+        session.ready.pop_front();
         if pending.len() >= PAGE {
             break;
         }
@@ -614,13 +629,12 @@ pub(super) async fn run(
             .map(|hold| hold.id)
             .chain(coordinator.cycle().exhausted().keys().copied())
             .chain(pending.iter().map(|job| job.entry.id))
+            .chain(session.ready.iter().map(|turn| turn.id))
             .collect();
         let scan = match scan(settings.clone(), Vec::new(), excluded, limit.min(PAGE)).await {
             Ok(scan) => scan,
             Err(error) => {
-                for job in pending.into_iter().rev() {
-                    session.ready.push_front(job.entry);
-                }
+                restore_pending(&mut session.ready, pending);
                 return Err(error);
             }
         };

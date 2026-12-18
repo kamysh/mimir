@@ -98,7 +98,7 @@ def verify():
         code = [
             m[1] for key in build.order for m in build.proof.finditer(build.src[key])
         ]
-        check(len(code) == text.count("AGDA/") == 581, "Listing count")
+        check(len(code) == text.count("AGDA/") == 583, "Listing count")
         cursor = 0
         for i, source in enumerate(code, 1):
             expected = f"AGDA/{i:03}" + compact(source)

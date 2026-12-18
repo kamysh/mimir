@@ -238,6 +238,14 @@ pub struct MimirService {
     retirement_grace_hours: Option<f64>,
 }
 
+struct SearchRows {
+    beliefs: Vec<Belief>,
+    embedding: EmbeddingReply,
+    superseded: std::collections::HashSet<Uuid>,
+}
+
+type EmbeddingReply = Option<std::result::Result<Vec<Vec<f32>>, String>>;
+
 impl MimirService {
     /// Supply the embedding implementation used by preparation and retrieval.
     pub fn with_embedding_provider(mut self, provider: Box<dyn EmbeddingProvider>) -> Self {
@@ -681,16 +689,81 @@ impl MimirService {
         project: Option<&str>,
         prefer_type: Option<MemoryType>,
     ) -> Result<RetrievalReport<Belief>> {
-        let (_, superseded) = self.store.learning_overlay().await?;
-        let all: Vec<Belief> = match project {
-            Some(p) => self.store.list_beliefs_by_project(p).await?,
-            None => self.store.list_beliefs().await?,
+        self.with_retrieval(query, project, async |client, rows| {
+            self.rank_snapshot(client, query, limit, project, prefer_type, rows)
+                .await
+        })
+        .await
+    }
+
+    // All database-dependent legs, including the caller's final projection,
+    // use a single repeatable-read view. Never retain a client guard or a
+    // transaction while a provider is running.
+    async fn with_retrieval<T>(
+        &self,
+        query: &str,
+        project: Option<&str>,
+        finish: impl AsyncFnOnce(&tokio_postgres::Client, SearchRows) -> Result<T>,
+    ) -> Result<T> {
+        let mut embedding = None;
+        loop {
+            let mut client = self.store.retrieval_client().await;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+                .start()
+                .await?;
+            let superseded = AgeStore::superseded_in(&tx).await?;
+            let mut beliefs = match project {
+                Some(p) => {
+                    self.store
+                        .list_beliefs_by_project_on(tx.client(), p)
+                        .await?
+                }
+                None => self.store.list_beliefs_on(tx.client()).await?,
+            };
+            beliefs.retain(|b| b.memory_type != MemoryType::Working && !superseded.contains(&b.id));
+            if let Some(provider) = &self.embeddings {
+                if embedding.is_none() && !query.trim().is_empty() && !beliefs.is_empty() {
+                    tx.commit().await?;
+                    drop(client);
+                    drop(beliefs);
+                    drop(superseded);
+                    embedding = Some(
+                        provider
+                            .embed(&[query.to_owned()])
+                            .await
+                            .map_err(|e| e.to_string()),
+                    );
+                    continue;
+                }
+            }
+            let rows = SearchRows {
+                beliefs,
+                superseded,
+                embedding,
+            };
+            let answer = finish(tx.client(), rows).await?;
+            tx.commit().await?;
+            return Ok(answer);
         }
-        .into_iter()
-        // Working memory is task-local scratch, excluded from cross-session
-        // retrieval entirely (see the `MemoryType` doc comment).
-        .filter(|b| b.memory_type != MemoryType::Working && !superseded.contains(&b.id))
-        .collect();
+    }
+
+    async fn rank_snapshot(
+        &self,
+        client: &tokio_postgres::Client,
+        query: &str,
+        limit: usize,
+        project: Option<&str>,
+        prefer_type: Option<MemoryType>,
+        rows: SearchRows,
+    ) -> Result<RetrievalReport<Belief>> {
+        let SearchRows {
+            beliefs: all,
+            superseded,
+            embedding,
+        } = rows;
         if all.is_empty() {
             return Ok(RetrievalReport {
                 context: query.to_string(),
@@ -739,35 +812,31 @@ impl MimirService {
 
         // Rank all eligible embeddings before the response limit is applied.
         // An unusable provider response leaves lexical and graph retrieval available.
-        let (vector_ranked, semantic_search): (Vec<Uuid>, SemanticSearchStatus) =
-            match &self.embeddings {
-                _ if terms.is_empty() => (Vec::new(), SemanticSearchStatus::unsupported_query()),
-                None => (Vec::new(), SemanticSearchStatus::not_configured()),
-                Some(embedder) => match embedder.embed(&[query.to_string()]).await {
-                    Ok(vectors) => match vectors.as_slice() {
-                        [vector] if usable_cosine_vector(vector) => {
-                            let ids: Vec<_> = all.iter().map(|belief| belief.id).collect();
-                            let ranked = self
-                                .store
-                                .rank_eligible_belief_vectors(vector, &ids)
-                                .await?;
-                            (ranked, SemanticSearchStatus::Performed)
-                        }
-                        _ => (Vec::new(), SemanticSearchStatus::invalid_provider_reply()),
-                    },
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            "embedder failed for query — using lexical and graph retrieval. \
-                             Verify [embeddings] config and that the model is reachable."
-                        );
-                        (
-                            Vec::new(),
-                            SemanticSearchStatus::provider_failure(&e.to_string()),
-                        )
+        let (vector_ranked, semantic_search): (Vec<Uuid>, SemanticSearchStatus) = match embedding {
+            _ if terms.is_empty() => (Vec::new(), SemanticSearchStatus::unsupported_query()),
+            None => (Vec::new(), SemanticSearchStatus::not_configured()),
+            Some(reply) => match reply {
+                Ok(vectors) => match vectors.as_slice() {
+                    [vector] if usable_cosine_vector(vector) => {
+                        let ids: Vec<_> = all.iter().map(|belief| belief.id).collect();
+                        let ranked = self
+                            .store
+                            .rank_eligible_belief_vectors_on(client, vector, &ids)
+                            .await?;
+                        (ranked, SemanticSearchStatus::Performed)
                     }
+                    _ => (Vec::new(), SemanticSearchStatus::invalid_provider_reply()),
                 },
-            };
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "embedder failed for query — using lexical and graph retrieval. \
+                         Verify [embeddings] config and that the model is reachable."
+                    );
+                    (Vec::new(), SemanticSearchStatus::provider_failure(&e))
+                }
+            },
+        };
 
         // ── Candidate seed set: the deduplicated union of the token and vector
         //    lists (final order is decided later by weighted RRF, so only
@@ -800,7 +869,7 @@ impl MimirService {
             let matched_ids: Vec<Uuid> = matched.iter().map(|b| b.id).collect();
             let mut prefetched = self
                 .store
-                .get_direct_downstream_batch_by_project(&matched_ids, p)
+                .get_direct_downstream_batch_by_project_on(client, &matched_ids, p)
                 .await?;
             for id in matched_ids {
                 // Hop-by-hop BFS through in-scope nodes only, so a node
@@ -816,7 +885,11 @@ impl MimirService {
                     for fid in frontier {
                         let neighbors = match prefetched.remove(&fid) {
                             Some(rows) => rows,
-                            None => self.store.get_direct_downstream_by_project(fid, p).await?,
+                            None => {
+                                self.store
+                                    .get_direct_downstream_by_project_on(client, fid, p)
+                                    .await?
+                            }
                         };
                         for b in neighbors {
                             if b.memory_type == MemoryType::Working || superseded.contains(&b.id) {
@@ -836,7 +909,7 @@ impl MimirService {
         } else if matched.len() < by_id.len() {
             // The eligible pool already excludes working and superseded rows.
             // They can still connect visible endpoints in an unscoped search.
-            let links = self.store.retrieval_links().await?;
+            let links = self.store.retrieval_links_on(client).await?;
             let extra = unscoped_descendants(&seed_ids, links);
             matched.extend(
                 extra
@@ -1065,24 +1138,30 @@ impl MimirService {
         project: Option<&str>,
         prefer_type: Option<MemoryType>,
     ) -> Result<RetrievalReport<GroundedBelief>> {
-        let report = self
-            .query_relevant(query, limit, project, prefer_type)
-            .await?;
-        let ids: Vec<_> = report.beliefs.iter().map(|belief| belief.id).collect();
-        let mut evidence = self.store.read_evidence(&ids, evidence_per_belief).await?;
-        let beliefs = report
-            .beliefs
-            .into_iter()
-            .map(|belief| GroundedBelief {
-                evidence: evidence.remove(&belief.id).unwrap_or_default(),
-                belief,
+        self.with_retrieval(query, project, async |client, rows| {
+            let report = self
+                .rank_snapshot(client, query, limit, project, prefer_type, rows)
+                .await?;
+            let ids: Vec<_> = report.beliefs.iter().map(|belief| belief.id).collect();
+            let mut evidence = self
+                .store
+                .read_evidence_on(client, &ids, evidence_per_belief)
+                .await?;
+            let beliefs = report
+                .beliefs
+                .into_iter()
+                .map(|belief| GroundedBelief {
+                    evidence: evidence.remove(&belief.id).unwrap_or_default(),
+                    belief,
+                })
+                .collect();
+            Ok(RetrievalReport {
+                context: report.context,
+                beliefs,
+                semantic_search: report.semantic_search,
             })
-            .collect();
-        Ok(RetrievalReport {
-            context: report.context,
-            beliefs,
-            semantic_search: report.semantic_search,
         })
+        .await
     }
 
     /// Collect graph statistics.

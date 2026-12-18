@@ -170,6 +170,18 @@ pub fn upgrade_checked(
     result.context("configuration upgrade failed; inspect `mimir config check` before retrying")
 }
 
+fn append_entry<W: Write>(
+    file: &mut W,
+    bytes: &[u8],
+    restore: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Err(error) = file.write_all(bytes) {
+        restore(file).map_err(|cleanup| io::Error::other(format!("Log append failed: {error}. Restoring the original log length also failed: {cleanup}")))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl Logging {
     pub fn prepare(&self) -> Result<()> {
         let mut builder = fs::DirBuilder::new();
@@ -204,11 +216,7 @@ impl Logging {
         let current = self.directory.join("mimir.log");
         let mut file = self.open(&current, true)?;
         let original_length = file.metadata()?.len();
-        if let Err(error) = file.write_all(bytes) {
-            file.set_len(original_length).map_err(|cleanup| io::Error::other(format!("Log append failed: {error}; restoring the original log length also failed: {cleanup}")))?;
-            return Err(error);
-        }
-        Ok(())
+        append_entry(&mut file, bytes, |file| file.set_len(original_length))
     }
     pub fn event(&self, component: &str, message: &str) -> Result<()> {
         self.write(
@@ -243,8 +251,11 @@ impl Write for LogWriter {
     }
     fn flush(&mut self) -> io::Result<()> {
         if !self.buffer.is_empty() {
-            self.logging.write(&self.buffer)?;
+            // A failed restoration can leave a prefix behind. Drop must
+            // never replay the entry when an explicit flush returns an error.
+            let result = self.logging.write(&self.buffer);
             self.buffer.clear();
+            result?;
         }
         Ok(())
     }
@@ -351,6 +362,32 @@ mod tests {
             assert!(Operations::decode(&toml::from_str::<toml::Value>(metadata).unwrap()).is_err());
         }
     }
+    #[test]
+    fn failed_restoration_reports_both_errors_and_never_replays() {
+        let mut buf = [0u8; 2];
+        let error = append_entry(&mut &mut buf[..], b"long", |_| {
+            Err(io::Error::other("restore denied"))
+        })
+        .unwrap_err();
+        assert_eq!(&buf, b"lo");
+        assert!(error.to_string().contains("Log append failed"));
+        assert!(error.to_string().contains("restore denied"));
+
+        let dir = directory();
+        let logging = Logging {
+            directory: dir.clone(),
+        };
+        fs::remove_dir(&dir).unwrap();
+        let mut writer = LogWriter::new(logging.clone());
+        writer.write_all(b"first").unwrap();
+        assert!(writer.flush().is_err());
+        logging.prepare().unwrap();
+        writer.write_all(b"second").unwrap();
+        drop(writer);
+        assert_eq!(fs::read(dir.join("mimir.log")).unwrap(), b"second");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn concurrent_repeated_errors_retain_complete_entries() {
         let dir = directory();

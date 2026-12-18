@@ -292,6 +292,9 @@ execute. A successful decode still needs the application’s state and authority
 checks.
 
 ```agda
+  -- After duplicate detection, check all names before required values.
+  -- Even during a database outage a blank learning project is a field
+  -- correction. A zero count is an invalid number at that field.
   readTool : Tools.Tool → V.Value → Fault ⊎ Request
   readTool tool (V.object fields) with duplicateField fields
   ... | just name = inj₁ (Validation.fault (Validation.fieldKey name ∷ []) Validation.duplicate "field is repeated")

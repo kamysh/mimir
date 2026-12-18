@@ -165,3 +165,47 @@ module Walk (unicode : R.Unicode) (P : ℕ → State → Set)
       { (inj₁ msg) k _ → error k msg
       ; (inj₂ bs) k _ → loadRows k r rs (filterᵇ (R.eligible (Request.project r) rs) bs) } }
 ```
+
+## One observation boundary for the whole answer
+
+A review can supersede A and introduce B while search is waiting for
+an embedding. Reading the old overlay and then the new beliefs can
+return both. Every result uses a single snapshot for eligibility,
+ranking, neighbors, citations, procedures, provenance and assessments.
+A lock across a network call would stall other work. Instead a first
+read may decide whether the query needs an embedding. If it does,
+close the read before contacting the provider. Keep only the provider
+reply, which depends on the query. Reopen a snapshot and recompute
+eligibility from scratch, even on provider failure. When no embedding
+is needed the first read can serve as the final snapshot.
+
+The state index below is the database observation. Every answer component
+must have this index. No preflight rows pass through the provider state.
+`consistent` applies to an arbitrary number of reads, including late
+graph and evidence lookups. A failed read aborts that answer.
+
+```agda
+import Data.Empty
+
+module Snapshot (World : Set) where
+  data Stage : Set where
+    examining : World → Stage
+    awaitingProvider : Stage
+    selecting : World → Stage
+
+  data Step : Stage → Stage → Set where
+    reuse : ∀ w → Step (examining w) (selecting w)
+    release : ∀ w → Step (examining w) awaitingProvider
+    reopen : ∀ w → Step awaitingProvider (selecting w)
+
+  data Reads : Stage → List World → Set where
+    ready : ∀ w → Reads (selecting w) []
+    observe : ∀ w {ws} → Reads (selecting w) ws → Reads (selecting w) (w ∷ ws)
+
+  consistent : ∀ w first rest → Reads (selecting w) (first ∷ rest) →
+    Data.Product._×_ (first ≡ w) (Reads (selecting w) rest)
+  consistent w .w rest (observe .w tail) = refl , tail
+
+  providerHasNoRows : ∀ ws → Reads awaitingProvider ws → Data.Empty.⊥
+  providerHasNoRows ws ()
+```
