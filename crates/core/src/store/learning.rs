@@ -429,9 +429,7 @@ impl AgeStore {
     pub async fn create_experience(&self, input: &NewExperience) -> Result<ExperienceState> {
         input.validate()?;
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let id = tx
             .query_one(
                 "INSERT INTO mimir_experiences(project,revision) VALUES($1,1) RETURNING id",
@@ -457,9 +455,7 @@ impl AgeStore {
             ).into());
         }
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let row = tx
             .query_opt(&format!("{CURRENT} WHERE e.id=$1"), &[&experience.id])
             .await?
@@ -609,9 +605,7 @@ impl AgeStore {
             "expected_review_revision must be nonnegative"
         );
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let current = state(
             &tx.query_opt(
                 &format!("{CURRENT} WHERE e.id=$1"),
@@ -1060,9 +1054,7 @@ impl AgeStore {
     }
     pub async fn delete_learning_project(&self, project: &str) -> Result<()> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         tx.execute(
             "DELETE FROM mimir_experiences WHERE project=$1",
             &[&project],

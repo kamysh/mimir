@@ -116,7 +116,19 @@ module Parser where
   trimmed : ∀ text → BodyOutcome text
   trimmed [] = blank refl
   trimmed text@(_ ∷ _) = fromJSON
-    (Library.Contract.jsonValue library (Library.Contract.encodeUTF8 library text))
+    (Library.Contract.requestJSON library (Library.Contract.encodeUTF8 library text))
+
+  acceptedInput : ∀ input value → trimmed input ≡ accepted value →
+    (Library.Contract.requestJSON library (Library.Contract.encodeUTF8 library input) ≡ Library.parsed value) ×
+    (unique value ≡ true)
+  acceptedInput [] value ()
+  acceptedInput input@(_ ∷ _) value proof
+    with Library.Contract.requestJSON library (Library.Contract.encodeUTF8 library input) | proof
+  ... | Library.rejected _ | ()
+  ... | Library.panicked _ | ()
+  ... | Library.parsed raw | same with unique raw in distinctKeys | same
+  ...   | false | ()
+  ...   | true | refl = refl , distinctKeys
 
   readBody : ∀ text → BodyOutcome (body text)
   readBody text = trimmed (body text)

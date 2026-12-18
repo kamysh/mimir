@@ -193,6 +193,7 @@ pub(super) fn model_review(
         args["expected_review_revision"].as_i64() == Some(selected.review_revision),
         "stale review token"
     );
+    mimir_core::json_input::require_named_records("review", &args["review"])?;
     let mut review: Review = serde_json::from_value(args["review"].clone()).map_err(|error| {
         state::SourceFailure::json(
             "invalid review arguments",

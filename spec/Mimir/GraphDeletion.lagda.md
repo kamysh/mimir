@@ -21,6 +21,8 @@ actually removed.
 -- are one proposed publication. Historical observations are not rewritten.
 module Mimir.GraphDeletion where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.Bool using (Bool; true; false)
 open import Data.List using (List; []; _∷_; map; filterᵇ)
 open import Data.Maybe using (Maybe; just; nothing)
@@ -59,7 +61,7 @@ data Failure : Set where
   foreignTarget invalidNumericInput invalidNumericWrite : Failure
 
 module Operation (database : ℕ) (calculation : Posterior.Calculation) where
-  module T = Transaction.Over Store.World Bool Failure database 671942183
+  module T = Transaction.Over Store.World Bool Failure database SharedLock.learningKey
 
   finish : Store.World → Recompute.Result → T.Decision
   finish state (Recompute.recomputed nodes warning) = T.replace (Store.setNodes nodes state) true
@@ -92,7 +94,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
   -- A sweep prepares every deletion privately, then publishes once. A
   -- rejection anywhere discards the whole proposed batch.
   module Batch where
-    module S = Transaction.Over Store.World ℕ Failure database 671942183
+    module S = Transaction.Over Store.World ℕ Failure database SharedLock.learningKey
 
     counted : S.Decision → S.Decision
     counted (S.reject failure) = S.reject failure

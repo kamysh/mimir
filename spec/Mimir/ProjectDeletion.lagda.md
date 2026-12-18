@@ -34,6 +34,8 @@ relationship and preserve the other endpoint.
 -- patterns are removed but do not contribute to that count.
 module Mimir.ProjectDeletion where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.Bool using (Bool; true; false; not; _∧_)
 open import Data.Float.Base using (_<ᵇ_)
 open import Data.List using (List; []; _∷_; _++_; filterᵇ; map; length)
@@ -678,7 +680,7 @@ provides atomic commit.
 
 ```agda
 module Operation (database : ℕ) (calculation : Posterior.Calculation) where
-  module T = Transaction.Over Store.World ℕ Text database 671942183
+  module T = Transaction.Over Store.World ℕ Text database SharedLock.learningKey
 
   outcome : Text → Store.World → Store.World
   outcome = published calculation
@@ -717,7 +719,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
     Σ ℕ (λ tx → Σ Store.World (λ before →
       events ≡
         (learning (T.begin database) , inj₂ tx) ∷
-        (learning (T.acquire tx 671942183) , inj₂ tt) ∷
+        (learning (T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
         (learning (T.read tx) , inj₂ before) ∷
         (learning (T.write tx (outcome project before)) , inj₂ tt) ∷
         (learning (T.commit tx) , T.committed) ∷ [] ×
@@ -742,7 +744,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
   possibleSuccess : ∀ project tx before →
     Runs (start project)
       ((learning (T.begin database) , inj₂ tx) ∷
-       (learning (T.acquire tx 671942183) , inj₂ tt) ∷
+       (learning (T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (learning (T.read tx) , inj₂ before) ∷
        (learning (T.write tx (outcome project before)) , inj₂ tt) ∷
        (learning (T.commit tx) , T.committed) ∷ [])
@@ -778,7 +780,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
     completed : ∀ tx →
       Runs (start project)
         ((learning (T.begin database) , inj₂ tx) ∷
-         (learning (T.acquire tx 671942183) , inj₂ tt) ∷
+         (learning (T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
          (learning (T.read tx) , inj₂ before) ∷
          (learning (T.write tx (outcome project before)) , inj₂ tt) ∷
          (learning (T.commit tx) , T.committed) ∷ [])
@@ -1132,7 +1134,7 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
   committedEvents : ∀ before after tx snapshot →
     R.Applied
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) before after →
@@ -1145,7 +1147,7 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
   committedSnapshot : ∀ before after tx snapshot →
     R.Applied
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) before after →
@@ -1158,13 +1160,13 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
     count ≡ deletedCount project snapshot →
     P.E.Runs (P.start project)
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) (P.deleted count) →
     R.Applied
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) before after →

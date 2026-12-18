@@ -183,28 +183,24 @@ compares histories at every queried identity, including the one being corrected.
   -- Apply a completed native transaction only through its whole-write-set
   -- obligation. No partial publication of history versus active evidence is
   -- admitted by this boundary.
-  module Native (database : Database.Contract World) where
-    module D = Database.Contract database
+  module Native where
+    publicationConsistent : ∀ identity submitted
+      (event : Database.Completion (λ before → proposed identity before submitted)) →
+      Consistent (Database.Completion.before event) →
+      Consistent (Database.Completion.published event)
+    publicationConsistent identity submitted event consistent =
+      Database.invariantPreserved Consistent (Database.Completion.atomicity event) consistent
+        (applyConsistent identity (Database.Completion.before event)
+          (C.Request.payload submitted)
+          (classify identity (Database.Completion.before event) submitted) consistent)
 
-    publicationConsistent : ∀ (event : D.Completion) identity submitted →
-      Consistent (D.before event) →
-      D.proposed event ≡ proposed identity (D.before event) submitted →
-      Consistent (D.published event)
-    publicationConsistent event identity submitted consistent writes = Database.invariantPreserved Consistent (D.atomicity event)
-      consistent
-      (subst Consistent
-       (Relation.Binary.PropositionalEquality.sym writes)
-       (applyConsistent identity (D.before event)
-        (C.Request.payload submitted)
-        (classify identity (D.before event) submitted) consistent))
-
-    exactRetryPreserves : ∀ (event : D.Completion) identity original payload valid →
-      current (D.before event) identity ≡ R.commit original payload →
-      D.proposed event ≡ proposed identity (D.before event) (C.originalRequest original payload valid) →
-      D.published event ≡ D.before event
-    exactRetryPreserves event identity original payload valid committed writes = Database.invariantPreserved (λ state → state ≡ D.before event)
-      (D.atomicity event) refl
-      (trans writes
-       (exactRetryUnchanged identity (D.before event) original payload
-        valid committed))
+    exactRetryPreserves : ∀ identity original payload valid
+      (event : Database.Completion (λ before →
+        proposed identity before (C.originalRequest original payload valid))) →
+      current (Database.Completion.before event) identity ≡ R.commit original payload →
+      Database.Completion.published event ≡ Database.Completion.before event
+    exactRetryPreserves identity original payload valid event committed =
+      Database.invariantPreserved (λ state → state ≡ Database.Completion.before event)
+        (Database.Completion.atomicity event) refl
+        (exactRetryUnchanged identity (Database.Completion.before event) original payload valid committed)
 ```

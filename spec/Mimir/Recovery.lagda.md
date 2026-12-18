@@ -440,29 +440,14 @@ module FinalPublication {Input : Set} (call : FinalCall Input) where
   finalPublication : Recoverable Input
   finalPublication = Certified.transactional
 
--- Losing an optional feature must still deliver the essential observation.
--- This cannot be used for a prerequisite of the operation's core goal.
-record Degradable {Input : Set} (operation : Recoverable Input)
-  (Feature Core : Set) : Set where
-  open Recoverable operation
-  field
-    core : ∀ initial index → Observation initial index → Core
-    without : Feature → Input → Script Result
-    preservesCore : ∀ feature input before middle after →
-      Runs.AttemptedRuns (initial input) before middle → Completed (without feature input) middle after →
-      ∀ index → core before index (observe before index after) ≡
-        core before index (expected input before index)
-
--- A fatal disposition is available only with evidence of a violated store
--- invariant. A retry remains tied to the operation's recovery certificate.
-data Disposition {Input : Set} (operation : Recoverable Input)
-  (Feature : Set) (world : World) : Set₁ where
-  done : (result : Result) → Succeeded result → Disposition operation Feature world
-  retry : Disposition operation Feature world
-  degraded : ∀ {Core} → Degradable operation Feature Core → Feature → Disposition operation Feature world
-  fatal : ¬ Integrity world → Disposition operation Feature world
-
 ```
+
+The caller cannot choose which observations count as essential. For
+example, projecting all outcomes to a single value would make a failed
+publication indistinguishable from a successful one. `Goal` compares every
+specified observation. Optional failures have their own transitions. In
+`OperationalLifecycle` a failed log write must still lead to review with
+the exact configuration that entered logging.
 
 A saved program counter would be cheap to store but could point into another
 request. The index here fixes the operation and input. `advance` extends a witnessed

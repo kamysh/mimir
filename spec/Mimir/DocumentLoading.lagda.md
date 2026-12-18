@@ -30,6 +30,8 @@ explicit.
 -- after publication; it never attaches sources to beliefs automatically.
 module Mimir.DocumentLoading where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.Bool using (Bool; true; false; _∧_)
 open import Data.Float.Base using (_<ᵇ_)
 open import Data.List using (List; []; _∷_; map; length; filterᵇ)
@@ -83,7 +85,7 @@ data Failure : Set where
 
 module Operations (database dimension : ℕ) (calculation : Posterior.Calculation) where
   module P = Publication.Publication dimension
-  module T = Transaction.Over Store.World (ℕ × P.D.Store) Failure database 671942183
+  module T = Transaction.Over Store.World (ℕ × P.D.Store) Failure database SharedLock.learningKey
 
   affectedBeliefs : Text → Store.World → List UUID
   affectedBeliefs path before = map Store.Ground.belief

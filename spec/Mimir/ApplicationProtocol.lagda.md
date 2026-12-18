@@ -31,6 +31,8 @@ ordering and numerical operations.
 -- system because concurrent data can grow; no arbitrary traversal fuel is used.
 module Mimir.ApplicationProtocol where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.Bool using (Bool; true; false)
 open import Data.Float.Base using (Float)
 open import Data.Integer using (ℤ)
@@ -1863,7 +1865,7 @@ rollback after work has started.
     committedCertifiedDeletion : ∀ {project events tx continuation prefix reply before after} →
       events ≡
         (Forget.learning (Forget.T.begin database) , inj₂ tx) ∷
-        (Forget.learning (Forget.T.acquire tx 671942183) , inj₂ tt) ∷
+        (Forget.learning (Forget.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
         (Forget.learning (Forget.T.read tx) , inj₂ before) ∷
         (Forget.learning (Forget.T.write tx (Forget.outcome project before)) , inj₂ tt) ∷ [] →
       Forget.Commit project before (Forget.T.receipt reply) after →
@@ -1873,7 +1875,7 @@ rollback after work has started.
     committedCertifiedRequestDeletion : ∀ {identityValue project events tx continuation prefix reply before after} →
       events ≡
         (Forget.learning (Forget.T.begin database) , inj₂ tx) ∷
-        (Forget.learning (Forget.T.acquire tx 671942183) , inj₂ tt) ∷
+        (Forget.learning (Forget.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
         (Forget.learning (Forget.T.read tx) , inj₂ before) ∷
         (Forget.learning (Forget.T.write tx (Forget.outcome project before)) , inj₂ tt) ∷ [] →
       Forget.Commit project before (Forget.T.receipt reply) after →

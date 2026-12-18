@@ -11,8 +11,15 @@ of a formatter or proof about its internal algorithm.
 
 At this boundary the application asks a library to parse, encode or format data. A
 syntax error and a schema error call for different repairs. A panic is a third
-outcome that should not be reported as a user typo. `JSONResult` and `ReadResult`
-expose these distinctions. The fields of `Contract` are assumptions about the
+outcome that should not be reported as a user typo. `JSONResult` separates syntax errors and panics from a parsed value.
+Only the application decoder decides whether that value fits the schema.
+The MCP request reader preserves repeated keys until validation or
+rejects them. For example, two different `id` fields must never collapse
+to the last value. Generic JSON conversion can normalize objects and
+therefore cannot substitute for this reader. A second typed reader could report a different object for the same input.
+For example, the MCP parser feeds the parsed line into key validation and
+the request decoder must then use those arguments. An independently supplied
+successful decode would lose that link. The fields of `Contract` are assumptions about the
 library interface. Checking this module cannot certify an external parser.
 
 ```agda
@@ -45,22 +52,13 @@ data JSONResult : Set where
   rejected : JSONError → JSONResult
   panicked : Text → JSONResult
 
--- Typed deserialization is a library boundary too. Its token view belongs
--- to that schema's visitor: unknown values need not be materialized as a
--- generic serde_json::Value. A success must retain Mimir's field-decoding
--- equation. There is no locally constructed library implementation.
-data ReadResult {A : Set} (decode : Value.Value → Validation.Fault ⊎ A) : Set where
-  decoded : ∀ raw value → decode raw ≡ inj₂ value → ReadResult decode
-  syntaxError : JSONError → ReadResult decode
-  schemaError : Validation.Fault → ReadResult decode
-  decodePanicked : Text → ReadResult decode
-
-record Contract : Set₁ where
+record Contract : Set where
   field
     cast : Fin (power 64) → Float.Number
-    -- Generic Value parsing uses library object normalization.
+    -- Generic parsing normalizes objects. The request reader must instead
+    -- expose repeated members or reject them before normalization.
+    requestJSON : List Byte → JSONResult
     jsonValue : List Byte → JSONResult
-    readTyped : ∀ {A : Set} (decode : Value.Value → Validation.Fault ⊎ A) → List Byte → ReadResult decode
     compactJSON : Value.Value → List Byte
     prettyJSON : Value.Value → Text ⊎ List Byte
     decodeUTF8 : List Byte → Text ⊎ Text
@@ -68,8 +66,4 @@ record Contract : Set₁ where
     lossyUTF8 : List Byte → Text
     parseUUID : Text → Maybe UUID.UUID
     formatUUID : UUID.UUID → Text
-
-readRecord : ∀ {A : Set} (library : Contract) (decode : Value.Value → Validation.Fault ⊎ A) →
-  List Byte → ReadResult decode
-readRecord library decode input = Contract.readTyped library decode input
 ```

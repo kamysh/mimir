@@ -130,7 +130,7 @@ pub(super) struct Session {
     pub transcripts: super::transcript::Pending,
     pub ready: VecDeque<Entry>,
     pub retry_yielded: bool,
-    pub invalid_replies: std::collections::HashMap<Uuid, (i64, String)>,
+    pub cycle: mimir_core::judge_coordination::ReviewCycle,
     scope: Option<(String, u16, String, String, Option<String>)>,
 }
 
@@ -146,7 +146,7 @@ impl Session {
         );
         if self.scope.as_ref() != Some(&scope) {
             self.ready.clear();
-            self.invalid_replies.clear();
+            self.cycle.clear();
             self.retry_yielded = false;
             self.scope = Some(scope);
         }

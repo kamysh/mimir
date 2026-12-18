@@ -34,6 +34,19 @@ look at the same failed revision. Making every wake forget prior failure would s
 a new attempt on each unrelated arrival. The cycle records which work to skip and
 the conditions under which to reconsider it.
 
+An arbitrary predicate could label every revision exhausted without
+recording a single failure. Instead the pool starts with `empty`. Retirement
+uses `settle` with the observed obstacle for that ticket. `Skipped` needs
+a matching entry in that finite history. The coordinator checks this
+at dispatch even if a scan supplies an empty exclusion list. A history
+keeps the proof independent of the hash table used to look up revisions.
+Stale entries cannot match a corrected revision.
+
+An operator who explicitly repairs A has authority over A alone. `release`
+removes just that identity and source revision after validation. It cannot
+act as a global reload and silently retry B. Ordinary scans have no such
+authority. The separate watcher-wide retry signal resets the session.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.WatchDecisions where
@@ -44,70 +57,114 @@ open import Data.Nat using (ℕ)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Product using (_×_; _,_)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; trans)
 open import Relation.Nullary using (Dec; yes; no)
 import Mimir.ReviewObservation as O
-import Mimir.JudgeCoordinator as C
+open import Mimir.UUIDGroups using (_≟UUID_)
+import Data.Integer.Properties as Int
 import Mimir.JudgeRevisionPolicy as Policy
 import Mimir.PendingSelection as Pending
 
 data Wake : Set where
   rescan newWork configurationChanged operatorRetry restarted : Wake
 
--- Membership is a predicate on current revision identities. No reply text
--- is stored, and no database-facing constructor belongs to this interface.
-Cycle : Set₁
-Cycle = O.Pin → Set
+-- The history contains only rejected experience revisions. The same
+-- revision may occur more than once without changing the membership rule.
+Cycle : Set
+Cycle = List O.Pin
 
 empty : Cycle
-empty _ = ⊥
+empty = []
 
 wake : Wake → Cycle → Cycle
 wake rescan old = old
 wake newWork old = old
 wake _ _ = empty
 
-data Skipped (old : Cycle) (selected candidate : O.Pin) : Set where
-  priorSkip : old candidate → Skipped old selected candidate
-  exhausted : O.Pin.identity selected ≡ O.Pin.identity candidate →
+data Skipped : Cycle → O.Pin → Set where
+  priorSkip : ∀ {old selected candidate} → Skipped old candidate →
+    Skipped (selected ∷ old) candidate
+  exhausted : ∀ {old selected candidate} →
+    O.Pin.identity selected ≡ O.Pin.identity candidate →
     O.Pin.sourceRevision selected ≡ O.Pin.sourceRevision candidate →
-    Skipped old selected candidate
+    Skipped (selected ∷ old) candidate
 
 after : Cycle → O.Pin → Policy.Obstacle → Cycle
-after old selected (Policy.invalidReply _) = Skipped old selected
+after old selected (Policy.invalidReply _) = selected ∷ old
 after old _ _ = old
 
-record Permitted (capacity : ℕ) (cycle : Cycle)
-  (poolState : C.Pool.State capacity) (claimTicket : C.Pool.Ticket capacity) : Set where
-  module Pool = C.Pool capacity
-  field admission : Pool.Admission poolState claimTicket
-        availableThisCycle : cycle (Pool.Ticket.pin claimTicket) → ⊥
+settle : Cycle → O.Pin → Maybe Policy.Obstacle → Cycle
+settle old selected nothing = old
+settle old selected (just reason) = after old selected reason
 
-noImmediateRepeat : ∀ capacity cycle poolState claimTicket reason →
-  Permitted capacity
-    (wake rescan (after cycle (C.Pool.Ticket.pin {capacity} claimTicket) (Policy.invalidReply reason)))
-    poolState claimTicket → ⊥
-noImmediateRepeat capacity cycle poolState claimTicket reason permit =
-  Permitted.availableThisCycle permit (exhausted refl refl)
+release : O.Pin → Cycle → Cycle
+release target [] = []
+release target (p ∷ ps) with O.Pin.identity target ≟UUID O.Pin.identity p
+... | no _ = p ∷ release target ps
+... | yes _ with O.Pin.sourceRevision target Int.≟ O.Pin.sourceRevision p
+...   | no _ = p ∷ release target ps
+...   | yes _ = release target ps
+
+releaseClearsTarget : ∀ target old → Skipped (release target old) target → ⊥
+releaseClearsTarget target [] ()
+releaseClearsTarget target (p ∷ ps) proof with O.Pin.identity target ≟UUID O.Pin.identity p
+... | no different with proof
+...   | priorSkip prior = releaseClearsTarget target ps prior
+...   | exhausted same _ = different (Relation.Binary.PropositionalEquality.sym same)
+releaseClearsTarget target (p ∷ ps) proof | yes _ with O.Pin.sourceRevision target Int.≟ O.Pin.sourceRevision p
+... | yes _ = releaseClearsTarget target ps proof
+... | no different with proof
+...   | priorSkip prior = releaseClearsTarget target ps prior
+...   | exhausted _ same = different (Relation.Binary.PropositionalEquality.sym same)
+
+releaseAddsNothing : ∀ target old candidate →
+  Skipped (release target old) candidate → Skipped old candidate
+releaseAddsNothing target [] candidate ()
+releaseAddsNothing target (p ∷ ps) candidate proof with O.Pin.identity target ≟UUID O.Pin.identity p
+... | no _ with proof
+...   | priorSkip prior = priorSkip (releaseAddsNothing target ps candidate prior)
+...   | exhausted same rev = exhausted same rev
+releaseAddsNothing target (p ∷ ps) candidate proof | yes _ with O.Pin.sourceRevision target Int.≟ O.Pin.sourceRevision p
+... | yes _ = priorSkip (releaseAddsNothing target ps candidate proof)
+... | no _ with proof
+...   | priorSkip prior = priorSkip (releaseAddsNothing target ps candidate prior)
+...   | exhausted same rev = exhausted same rev
+
+releaseKeepsOthers : ∀ target old candidate →
+  (O.Pin.identity target ≡ O.Pin.identity candidate ×
+   O.Pin.sourceRevision target ≡ O.Pin.sourceRevision candidate → ⊥) →
+  Skipped old candidate → Skipped (release target old) candidate
+releaseKeepsOthers target (p ∷ ps) candidate different (priorSkip prior)
+  with O.Pin.identity target ≟UUID O.Pin.identity p
+... | no _ = priorSkip (releaseKeepsOthers target ps candidate different prior)
+... | yes _ with O.Pin.sourceRevision target Int.≟ O.Pin.sourceRevision p
+...   | no _ = priorSkip (releaseKeepsOthers target ps candidate different prior)
+...   | yes _ = releaseKeepsOthers target ps candidate different prior
+releaseKeepsOthers target (p ∷ ps) candidate different (exhausted same rev)
+  with O.Pin.identity target ≟UUID O.Pin.identity p
+... | no _ = exhausted same rev
+... | yes idMatch with O.Pin.sourceRevision target Int.≟ O.Pin.sourceRevision p
+...   | no _ = exhausted same rev
+...   | yes revMatch = ⊥-elim (different (trans idMatch same , trans revMatch rev))
 
 unrelatedRemainsAvailable : ∀ (cycle : Cycle) selected candidate reason →
   O.Pin.identity selected ≢ O.Pin.identity candidate →
-  (cycle candidate → ⊥) → after cycle selected (Policy.invalidReply reason) candidate → ⊥
+  (Skipped cycle candidate → ⊥) → Skipped (after cycle selected (Policy.invalidReply reason)) candidate → ⊥
 unrelatedRemainsAvailable _ _ _ _ different available (priorSkip old) = available old
 unrelatedRemainsAvailable _ _ _ _ different available (exhausted same _) = different same
 
 correctionRemainsAvailable : ∀ (cycle : Cycle) selected candidate reason →
   O.Pin.sourceRevision selected ≢ O.Pin.sourceRevision candidate →
-  (cycle candidate → ⊥) → after cycle selected (Policy.invalidReply reason) candidate → ⊥
+  (Skipped cycle candidate → ⊥) → Skipped (after cycle selected (Policy.invalidReply reason)) candidate → ⊥
 correctionRemainsAvailable _ _ _ _ newer available (priorSkip old) = available old
 correctionRemainsAvailable _ _ _ _ newer available (exhausted _ same) = newer same
 
 arrivalKeepsExhaustion : ∀ (cycle : Cycle) pin →
-  cycle pin → wake newWork cycle pin
+  Skipped cycle pin → Skipped (wake newWork cycle) pin
 arrivalKeepsExhaustion cycle selected skipped = skipped
 
 resetClearsOnlyTransient : ∀ event cycle pin →
-  event ≢ rescan → event ≢ newWork → wake event cycle pin → ⊥
+  event ≢ rescan → event ≢ newWork → Skipped (wake event cycle) pin → ⊥
 resetClearsOnlyTransient rescan _ _ external _ _ = external refl
 resetClearsOnlyTransient newWork _ _ _ reset _ = reset refl
 resetClearsOnlyTransient configurationChanged _ _ _ _ ()

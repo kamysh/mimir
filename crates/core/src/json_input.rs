@@ -65,6 +65,46 @@ pub fn value(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<RequestJson>(bytes).map(|RequestJson(value)| value)
 }
 
+/// Mimir.LearningWire admits records by name, even inside repeated fields.
+/// Serde can otherwise interpret a JSON array as a struct in field order.
+pub fn require_named_records(root: &str, value: &Value) -> Result<(), crate::validation::Refusal> {
+    use crate::validation::{Code, Refusal, Segment};
+    fn record(raw: &Value, path: &mut Vec<Segment>) -> Result<(), Refusal> {
+        let Some(fields) = raw.as_object() else {
+            return Err(Refusal::invalid(
+                Code::MalformedInput,
+                path.clone(),
+                "expected an object",
+            ));
+        };
+        for (name, field) in fields {
+            match name.as_str() {
+                "learning_items" | "source_records" | "predictions" | "feedback" | "links"
+                | "candidates" | "candidate_feedback" | "candidate_links" | "assessments"
+                | "extracted_items" | "source_coverage" => {
+                    if let Some(items) = field.as_array() {
+                        path.push(Segment::Key(name.clone()));
+                        for (index, item) in items.iter().enumerate() {
+                            path.push(Segment::Index(index));
+                            record(item, path)?;
+                            path.pop();
+                        }
+                        path.pop();
+                    }
+                }
+                "target" | "from" | "to" | "correctness" | "usefulness" => {
+                    path.push(Segment::Key(name.clone()));
+                    record(field, path)?;
+                    path.pop();
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    record(value, &mut vec![Segment::Key(root.to_owned())])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

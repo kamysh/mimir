@@ -21,6 +21,8 @@ for that particular input.
 -- assessments, edges and numerical graph writes in its one proposed world.
 module Mimir.LearningOperations where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.Bool using (true; false; _∧_)
 open import Data.List using (List; []; _∷_; map; length)
 open import Data.List.Relation.Unary.Any using (Any; here; there)
@@ -90,8 +92,8 @@ module Protocol (database : ℕ) (request : Request)
   (clock : Candidate → ℤ) (now : ℤ) (identities : Candidate → UUID)
   (calculation : Posterior.Calculation) where
 
-  module T = Transaction.Over Store.World Observation.Snapshot Failure database 671942183
-  module Receipts = Receipt.Over Store.World Observation.Snapshot Failure database 671942183
+  module T = Transaction.Over Store.World Observation.Snapshot Failure database SharedLock.learningKey
+  module Receipts = Receipt.Over Store.World Observation.Snapshot Failure database SharedLock.learningKey
   module Normalize = Normalization.For Failure allocationFailure database
 
   recorded : Recording.Decision → T.Decision

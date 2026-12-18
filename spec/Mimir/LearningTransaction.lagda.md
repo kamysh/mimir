@@ -34,6 +34,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)
 open import Mimir.Text using (Text)
 open import Mimir.UUIDGroups using (UUID)
 import Mimir.Effects as Effects
+import Mimir.DatabaseAdvisoryLock as Lock
 import Mimir.DatabaseTransaction as Database
 import Mimir.Recovery as Recovery
 
@@ -337,9 +338,8 @@ and ending authority.
 | Opened or held | Rollback reply | Finished |
 
 ```agda
-  data Scope : Set where
-    outside finished : Scope
-    opened held : Transaction → Scope
+  module Ownership = Lock.For database key
+  open Ownership public using (Scope; outside; finished; opened; held)
 
   data Allowed : Scope → E.Event → Scope → Set where
     beginFailed : ∀ detail → Allowed outside (begin database , inj₁ detail) finished
@@ -353,6 +353,23 @@ and ending authority.
     commitHeld : ∀ tx reply → Allowed (held tx) (commit tx , reply) finished
     rollbackOpened : ∀ tx reply → Allowed (opened tx) (rollback tx , reply) finished
     rollbackHeld : ∀ tx reply → Allowed (held tx) (rollback tx , reply) finished
+
+  readRequiresOwner : ∀ scope tx reply next → Allowed scope (read tx , reply) next →
+    Ownership.owner scope ≡ just tx
+  readRequiresOwner _ _ _ _ (readHeld _ _) = refl
+
+  writeRequiresOwner : ∀ scope tx proposed reply next → Allowed scope (write tx proposed , reply) next →
+    Ownership.owner scope ≡ just tx
+  writeRequiresOwner _ _ _ _ _ (writeHeld _ _ _) = refl
+
+  commitReleases : ∀ scope tx reply next → Allowed scope (commit tx , reply) next →
+    (Ownership.owner scope ≡ just tx) × (Ownership.owner next ≡ nothing)
+  commitReleases _ _ _ _ (commitHeld _ _) = refl , refl
+
+  rollbackReleases : ∀ scope tx reply next → Allowed scope (rollback tx , reply) next →
+    Ownership.owner next ≡ nothing
+  rollbackReleases _ _ _ _ (rollbackOpened _ _) = refl
+  rollbackReleases _ _ _ _ (rollbackHeld _ _) = refl
 
   data Trace : Scope → List E.Event → Scope → Set where
     empty : ∀ scope → Trace scope [] scope

@@ -212,6 +212,25 @@ mod admission_tests {
     }
 
     #[test]
+    fn positional_feedback_is_refused_at_its_original_index() {
+        use mimir_core::validation::{Refusal, Segment};
+        let id = "00000000-0000-4000-8000-000000000001";
+        let args = json!({"expected_review_revision":0, "review":{
+            "experience_id":id,"experience_revision":1,"reviewer":"reader","rationale":"observed",
+            "feedback":[{"belief_id":id,"verdict":"support","weight":1.0},[id,"support",1.0]]
+        }});
+        let error = admit_tool_arguments("review_experience", &args).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Refusal>().unwrap().fault.path,
+            vec![
+                Segment::Key("review".into()),
+                Segment::Key("feedback".into()),
+                Segment::Index(1)
+            ]
+        );
+    }
+
+    #[test]
     fn registered_operations_match_the_advertised_tools() {
         let advertised = tools_list();
         let names = advertised
@@ -721,11 +740,13 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                 .map_err(|e| reject("exclude_ids", e.to_string()))?;
         }
         "review_experience" => {
+            mimir_core::json_input::require_named_records("review", &args["review"])?;
             let review: Review = serde_json::from_value(args["review"].clone())
                 .map_err(|e| reject("review", e.to_string()))?;
             checked("review", review.validate())?;
         }
         "record_experience" => {
+            mimir_core::json_input::require_named_records("experience", &args["experience"])?;
             let mut raw = args["experience"].clone();
             if args["expected_revision"] == 0 {
                 if raw.get("id").is_some() {

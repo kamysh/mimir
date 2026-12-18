@@ -22,6 +22,8 @@ by which an abandoned plan could leak an assignment.
 -- as source/review writes; a failed plan never returns a partial new world.
 module Mimir.LearningNormalization where
 
+import Mimir.DatabaseAdvisoryLock as SharedLock
+
 open import Data.List using (List; []; _∷_)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Nat using (ℕ)
@@ -69,7 +71,7 @@ abortedPlanKeepsOwners : ∀ before proposed actual → Database.Atomic before p
 abortedPlanKeepsOwners before proposed actual Database.abortedNone = refl
 
 module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
-  module T = Transaction.Over Store.World Observation.Snapshot Failure database 671942183
+  module T = Transaction.Over Store.World Observation.Snapshot Failure database SharedLock.learningKey
 
   continue : ∀ {A B : Set} → (A → T.Allocation (Failure ⊎ B)) → Failure ⊎ A → T.Allocation (Failure ⊎ B)
   continue next (inj₁ failure) = T.resolved (inj₁ failure)

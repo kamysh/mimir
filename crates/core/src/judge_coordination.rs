@@ -5,6 +5,7 @@
 
 use crate::{learning::ExperienceState, validation::Fault};
 use std::{
+    borrow::BorrowMut,
     collections::{HashMap, HashSet},
     num::NonZeroUsize,
 };
@@ -105,17 +106,78 @@ pub enum Recovery {
     VerifyRead,
 }
 
-pub struct Coordinator {
+/// Invalid responses are local to the watcher session, spanning worker batches.
+#[derive(Default)]
+pub struct ReviewCycle {
+    exhausted: HashMap<Uuid, (i64, String)>,
+}
+
+impl ReviewCycle {
+    pub fn clear(&mut self) {
+        self.exhausted.clear();
+    }
+
+    pub fn exhausted(&self) -> &HashMap<Uuid, (i64, String)> {
+        &self.exhausted
+    }
+
+    pub fn retain_pending(&mut self, pending: &HashMap<Uuid, i64>) {
+        self.exhausted
+            .retain(|id, (revision, _)| pending.get(id) == Some(revision));
+    }
+}
+
+pub struct Coordinator<C = ReviewCycle> {
+    cycle: C,
     source: HashMap<Uuid, i64>,
     slots: Vec<Slot>,
 }
 
 impl Coordinator {
     pub fn new(capacity: NonZeroUsize) -> Self {
+        Self::with_cycle(capacity, ReviewCycle::default())
+    }
+}
+
+impl<C: BorrowMut<ReviewCycle>> Coordinator<C> {
+    pub fn with_cycle(capacity: NonZeroUsize, cycle: C) -> Self {
         Self {
+            cycle,
             source: HashMap::new(),
             slots: (0..capacity.get()).map(|_| Slot::default()).collect(),
         }
+    }
+
+    pub fn cycle(&self) -> &ReviewCycle {
+        self.cycle.borrow()
+    }
+
+    pub fn retain_pending(&mut self, pending: &HashMap<Uuid, i64>) {
+        self.cycle.borrow_mut().retain_pending(pending);
+    }
+
+    /// The host validated a repair for this exact pending revision.
+    pub fn retry_selected(&mut self, row: &ExperienceState) {
+        let id = row.experience.id;
+        if self.source.get(&id) == Some(&row.revision)
+            && self
+                .cycle()
+                .exhausted
+                .get(&id)
+                .is_some_and(|(rev, _)| *rev == row.revision)
+        {
+            self.cycle.borrow_mut().exhausted.remove(&id);
+        }
+    }
+
+    /// Record only an owned worker's terminal invalid response, before cleanup.
+    pub fn retire_invalid(&mut self, ticket: &Ticket, detail: String) -> Option<Retirement> {
+        let retirement = self.retire(ticket)?;
+        self.cycle
+            .borrow_mut()
+            .exhausted
+            .insert(ticket.pin.experience, (ticket.pin.source_revision, detail));
+        Some(retirement)
     }
 
     /// Observe a validated database snapshot independently of worker capacity.
@@ -155,7 +217,14 @@ impl Coordinator {
     ) -> Result<Ticket, DispatchError> {
         validate(row).map_err(|_| DispatchError::InvalidSnapshot)?;
         let id = row.experience.id;
-        if row.reviewed_revision == row.revision || excluded.contains(&id) {
+        if row.reviewed_revision == row.revision
+            || excluded.contains(&id)
+            || self
+                .cycle()
+                .exhausted
+                .get(&id)
+                .is_some_and(|(rev, _)| *rev == row.revision)
+        {
             return Err(DispatchError::Ineligible);
         }
         if self.source.get(&id) != Some(&row.revision) {
