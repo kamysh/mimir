@@ -38,8 +38,8 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
   module C = Composition.Compose environment format conversion
 
   module WithDiagnostic (render : C.H.Diagnostic → Text)
-    (serializedBytes : JSON.Value → ℕ) where
-    module Bound = C.WithDiagnostic render serializedBytes
+    where
+    module Bound = C.WithDiagnostic render
 
     -- The transport can accept tool discovery before any database attempt.
     initialDatabase : Composition.Database

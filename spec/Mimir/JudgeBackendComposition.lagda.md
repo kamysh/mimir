@@ -73,7 +73,6 @@ module Bound (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   data Ordinary : T.Effect → Set where
     clock : Ordinary T.clock
-    correction : ∀ rejected → Ordinary (T.prepareCorrection rejected)
     question : ∀ recipient question context → Ordinary (T.answerQuestion recipient question context)
     explanation : ∀ reasoning → Ordinary (T.deliverExplanation reasoning)
 
@@ -84,17 +83,28 @@ module Bound (conversion : Conversion.Contract) (format : Encoding.Formatting)
   ... | inj₁ failure = inj₁ (T.scopedError failure)
   ... | inj₂ selected = inj₂ (just selected)
 
-  -- External receipts for the owned model invocation. An HTTP request has
-  -- released its local resources; an owned process has exited and been
-  -- reaped. An adapter that never acquired a process has nothing to stop.
+```
+
+An invocation can fail before spawn. Once a child exists, a response
+or a failure can advance the harness only after that child's cleanup.
+For instance an exit with unread output cannot double as a review.
+Attaching cleanup to the invocation avoids guessing at shutdown whether
+there was a process. API calls have no local child to reap.
+
+```agda
+  data Invocation : ProviderResponse → Set where
+    failedToStart : ∀ failure → Invocation (requestFailed failure)
+    noAdapter : ∀ failure → Invocation (adapterUnavailable failure)
+    reaped : ∀ response child events →
+      Client.Runs (Client.dropChild child) events (inj₂ tt) → Invocation response
+
   data Released : BackendState → Set where
-    processAbsent : Released harness
-    processStopped : ∀ child events → Client.Runs (Client.dropChild child) events (inj₂ tt) → Released harness
+    betweenInvocations : Released harness
     requestReleased : ∀ provider → Released (api provider)
     absentAdapter : Released unavailable
 
   data Receipt : BackendState → (effect : T.Effect) → T.Reply effect → BackendState → Set where
-    harnessResult : ∀ last observed → Receipt harness
+    harnessResult : ∀ last observed → Invocation observed → Receipt harness
       (T.nextModel T.interactionPrompt last) (interpret observed) harness
     apiResult : ∀ provider last observed → Receipt (api provider)
       (T.nextModel T.interactionPrompt last) (interpret observed) (api provider)
@@ -134,7 +144,7 @@ response supplied to it.
   issued (serviceObservation before id reply receipt) = S.issued receipt ∷ []
   issued (backendReleased _ _) = []
   issued (toolStopped before ownedClient events proof) = Client.stoppedClient ownedClient events proof ∷ []
-  issued (harnessResult _ _) = []
+  issued (harnessResult _ _ _) = []
   issued (apiResult _ _ _) = []
   issued (unavailableResult _) = []
   issued (ordinary _ _ _ _) = []

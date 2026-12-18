@@ -104,6 +104,8 @@ import Mimir.StructuredValue as V
 import Mimir.PublicEncoding as Encoding
 import Mimir.StandardLibrary as Conversion
 import Mimir.Validation as Validation
+import Mimir.FaultWire as FaultWire
+import Data.Nat as Natural
 import Mimir.ExperienceSchema as Experience
 import Mimir.AgentInteraction as Interaction
 import Mimir.ReviewEvidence as EvidenceIndex
@@ -132,9 +134,29 @@ data Answer : Set where
   backendUnavailable : Error → Answer
   providerWaiting : Error → Policy.Signal → Answer
 
+data CorrectionKey : Set where
+  plain : Text → CorrectionKey
+  structured : Validation.Fault → CorrectionKey
+
+samePath : List Validation.Segment → List Validation.Segment → Bool
+samePath [] [] = true
+samePath (Validation.fieldKey a ∷ xs) (Validation.fieldKey b ∷ ys) =
+  does (a ≟Text b) ∧ samePath xs ys
+samePath (Validation.index a ∷ xs) (Validation.index b ∷ ys) = (a Natural.≡ᵇ b) ∧ samePath xs ys
+samePath _ _ = false
+
+sameKey : CorrectionKey → CorrectionKey → Bool
+sameKey (plain a) (plain b) = does (a ≟Text b)
+sameKey (structured a) (structured b) =
+  samePath (Validation.path a) (Validation.path b) ∧
+  does (FaultWire.codeName (Validation.code a) ≟Text FaultWire.codeName (Validation.code b)) ∧
+  does (Validation.explanation a ≟Text Validation.explanation b)
+sameKey _ _ = false
+
 record Rejection : Set where
   constructor rejection
   field name detail : Text; source : Maybe Source.Failure
+        attempted : Maybe (V.Value × Validation.Fault)
 
 -- The answer belongs to the exact recipient, question and context that were
 -- issued. It supplies information; it is never evidence of task completion.
@@ -170,7 +192,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   record Work : Set where
     constructor work
-    field report : R.Report; sentCorrections : List (Text × Text); last : Maybe V.Value; lastRejection : Maybe Rejection
+    field report : R.Report; sentCorrections : List (Text × CorrectionKey); last : Maybe V.Value; lastRejection : Maybe Rejection
           submissionRequested concluding : Bool
           lastCompletionClaim : Maybe Text
           pendingMessages : List Interaction.Message
@@ -196,7 +218,6 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   data Effect : Set where
     nextModel : Interaction.Prompt → Maybe V.Value → Effect
-    prepareCorrection : Maybe Rejection → Effect
     answerQuestion : Interaction.Audience → Text → Text → Effect
     deliverExplanation : Text → Effect
     hostTool : Scoped.Effect → Effect
@@ -206,7 +227,6 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   Reply : Effect → Set
   Reply (nextModel prompt last) = Answer
-  Reply (prepareCorrection rejected) = Maybe V.Value
   Reply (answerQuestion recipient question context) = Error ⊎ Maybe (Information pin recipient question context)
   Reply (deliverExplanation reasoning) = Error ⊎ ⊤
   Reply (hostTool request) = Scoped.Reply request
@@ -282,6 +302,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   scopedError (Scoped.candidateConflict detail) = error detail nothing
   scopedError (Scoped.malformedReview value failure) = sourceError "invalid review arguments" value failure
   scopedError (Scoped.malformedState value failure) = sourceError "invalid experience state" value failure
+  scopedError (Scoped.undeclared args fault) = error (Display.fault display fault) nothing
   scopedError (Scoped.invalidReviewSchema failure) = error (Display.fault display failure ++ toList ". " ++
     Display.evidenceGuidance display (EvidenceIndex.entries (Observation.Snapshot.experience selected))) nothing
 
@@ -290,6 +311,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   -- An application error does not prove that the arguments were invalid.
   rejectionMessage (Scoped.application _) = nothing
   rejectionMessage (Scoped.malformedReview value failure) = just (Display.fault display failure)
+  rejectionMessage (Scoped.undeclared args fault) = just (Display.fault display fault)
   rejectionMessage (Scoped.invalidReviewSchema failure) = just (Error.detail (scopedError (Scoped.invalidReviewSchema failure)))
   rejectionMessage _ = nothing
 
@@ -324,6 +346,101 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   noPriorRejection nothing = true
   noPriorRejection (just _) = false
 
+```
+
+## When may Mimir edit a rejected review?
+
+A second completion claim cannot supply missing evidence. Only the actual
+arguments of a refused review and its structured undeclared-candidate
+fault can authorize a correction. A pattern describes a procedure. An
+assessment of that pattern as a belief is invalid. If the fault points
+to such an assessment, remove all such assessments in the same draft.
+If an extracted item loses its last assessment, mark its complete source
+unresolved. Otherwise the review would falsely claim complete coverage.
+
+For example, a valid assessment of a different belief survives, even if
+it shares the source. An unrelated error or an out-of-range index leaves
+no automatic edit. Asking the backend to invent a replacement would lose
+this distinction. The new arguments return through normal submission
+and readback, with no direct publication permission.
+
+```agda
+  open import Data.Bool using (not; _∨_)
+  open import Data.List using (filterᵇ)
+  open Scoped using (get; put)
+
+  itemsOf : String → V.Value → List V.Value
+  itemsOf key value with get key value
+  ... | V.array rows = rows
+  ... | _ = []
+
+  sameString : V.Value → V.Value → Bool
+  sameString (V.string x) (V.string y) = does (x ≟Text y)
+  sameString _ _ = false
+
+  usesPattern : V.Value → V.Value → Bool
+  usesPattern review a = any (λ c →
+    sameString (get "kind" c) (V.string (toList "pattern")) ∧
+    sameString (get "key" c) (get "candidate_key" (get "target" a))) (itemsOf "candidates" review)
+
+  refers : V.Value → V.Value → Bool
+  refers item a = any (sameString (get "id" item)) (itemsOf "item_ids" a) ∨
+    any (sameString (get "key" item)) (itemsOf "item_keys" a)
+
+  repairSource : V.Value → List V.Value → List V.Value → V.Value → V.Value
+  repairSource review removed kept row with
+    sameString (get "status" row) (V.string (toList "complete")) ∧
+    any (λ item → sameString (get "source_ref" item) (get "source_ref" row) ∧
+      any (refers item) removed ∧ not (any (refers item) kept)) (itemsOf "extracted_items" review)
+    | get "reason" row
+  ... | true | V.string reason = put "status" (V.string (toList "unresolved"))
+    (put "reason" (V.string (reason ++ toList
+      " An assessment with an invalid target was removed. Extracted statements still need assessment.")) row)
+  ... | _ | _ = row
+
+  pointsToPattern : V.Value → ℕ → List V.Value → Bool
+  pointsToPattern review _ [] = false
+  pointsToPattern review zero (a ∷ _) = usesPattern review a
+  pointsToPattern review (suc i) (_ ∷ as) = pointsToPattern review i as
+
+  corrected : V.Value → V.Value → ℕ → Maybe V.Value
+  corrected args review i with Scope.W.reviewInput review | pointsToPattern review i (itemsOf "assessments" review)
+  ... | inj₂ _ | true = just (put "review" revised args)
+    where
+    rows = itemsOf "assessments" review
+    kept = filterᵇ (λ a → not (usesPattern review a)) rows
+    removed = filterᵇ (usesPattern review) rows
+    revised = put "assessments" (V.array kept) (put "source_coverage"
+      (V.array (map (repairSource review removed kept) (itemsOf "source_coverage" review))) review)
+  ... | _ | _ = nothing
+
+  repair : V.Value → Validation.Fault → Maybe V.Value
+  repair args (Validation.problem (Validation.fieldKey r ∷ Validation.fieldKey a ∷ Validation.index i ∷
+    Validation.fieldKey t ∷ Validation.fieldKey k ∷ []) Validation.missingReference _) with
+    does (r ≟Text toList "review") ∧ does (a ≟Text toList "assessments") ∧
+    does (t ≟Text toList "target") ∧ does (k ≟Text toList "candidate_key")
+  ... | true = corrected args (get "review" args) i
+  ... | false = nothing
+  repair _ _ = nothing
+
+  correction : Maybe Rejection → Maybe V.Value
+  correction nothing = nothing
+  correction (just r) with Rejection.attempted r
+  ... | nothing = nothing
+  ... | just (args , fault) = repair args fault
+
+  correctionHasSource : ∀ rejected draft → correction rejected ≡ just draft →
+    Σ Rejection (λ r → (rejected ≡ just r) ×
+      Σ V.Value (λ args → Σ Validation.Fault (λ fault →
+        (Rejection.attempted r ≡ just (args , fault)) × (repair args fault ≡ just draft))))
+  correctionHasSource nothing draft ()
+  correctionHasSource (just r) draft proof with Rejection.attempted r in attempted
+  ... | just (args , fault) = r , refl , args , fault , attempted , proof
+  ... | nothing = Data.Empty.⊥-elim (impossible proof)
+    where
+    impossible : ∀ {A : Set} {a : A} → nothing ≡ just a → Data.Empty.⊥
+    impossible ()
+
   missingSubmission : Work → Script State
   missingSubmission w with Work.submissionRequested w
   ... | false = done (loop (record w
@@ -332,9 +449,9 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     ; last = just (feedback "review_not_saved"
         (submissionDetail w)
         "Finish the review now using the source, evidence, and tool results already available. Return a review message for the selected experience. Mimir supplies the revisions and saves it. Correct any rejected fields. Omit unsupported belief candidates. Ask a specific question only if a human decision or unavailable fact is required.") }))
-  ... | true = ask (prepareCorrection (Work.lastRejection w)) λ where
-    (just draft) → done (correcting w draft)
-    nothing → firstDiagnostic w (toList "review_experience")
+  ... | true with correction (Work.lastRejection w)
+  ...   | just draft = done (correcting (record w { lastRejection = nothing }) draft)
+  ...   | nothing = firstDiagnostic w (toList "review_experience")
       (submissionDetail w) nothing >>= λ recorded →
       interrupted recorded (Policy.noSubmission (submissionDetail w)) "review_requires_repair"
         (error (submissionDetail w) nothing)
@@ -368,20 +485,32 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     firstDiagnostic w name (Error.detail failure) (Error.source failure) >>= λ recorded →
     afterCleanup recorded (Policy.toolStopped (Error.detail failure)) "tool_error" failure)
 
-  alreadyExplained : Work → Text → Text → Bool
+  alreadyExplained : Work → Text → CorrectionKey → Bool
   alreadyExplained w name detail = any (λ { (previousName , previousDetail) →
-    does (name ≟Text previousName) ∧ does (detail ≟Text previousDetail) }) (Work.sentCorrections w)
+    does (name ≟Text previousName) ∧ sameKey detail previousDetail }) (Work.sentCorrections w)
 
-  correct : Work → Text → Error → V.Value → Script State
-  correct w name problem guidance with alreadyExplained w name (Error.detail problem)
-  ... | true = interrupted w (Policy.noSubmission (Error.detail problem)) "tool_rejected" problem
-  ... | false = done (loop (record w
-      { sentCorrections = (name , Error.detail problem) ∷ Work.sentCorrections w
+  retryDraft : Maybe (V.Value × Validation.Fault) → Maybe V.Value
+  retryDraft nothing = nothing
+  retryDraft (just (args , fault)) = repair args fault
+
+  remember : CorrectionKey → Maybe (V.Value × Validation.Fault) → Work → Text → Error → V.Value → Script State
+  remember key attempted w name problem guidance with alreadyExplained w name key
+  ... | true with retryDraft attempted
+  ...   | just draft = done (correcting (record w { lastRejection = nothing }) draft)
+  ...   | nothing = interrupted w (Policy.noSubmission (Error.detail problem)) "tool_rejected" problem
+  remember key attempted w name problem guidance | false = done (loop (record w
+      { sentCorrections = (name , key) ∷ Work.sentCorrections w
       ; last = just guidance
-      ; lastRejection = just (rejection name (Error.detail problem) (Error.source problem))
+      ; lastRejection = just (rejection name (Error.detail problem) (Error.source problem) attempted)
       ; submissionRequested = false ; pendingMessages = [] }))
 
 ```
+
+A change in display wording cannot create another opportunity. Compare
+the tool, path, code and explanation of structured failures. Different
+indices can require different corrections even when the message is
+identical. A repeated eligible fault uses the same draft repair as a
+missing submission. Otherwise the attempt stops.
 
 A correction consumes a scarce opportunity. Giving each adapter its own allowance
 would make the number of attempts depend on how many layers noticed the fault. The
@@ -389,6 +518,15 @@ work record carries the state through feedback. `exhaustionEndsAttempt` states w
 happens when the evaluator fails again, even if the new explanation differs.
 
 ```agda
+  correct : Work → Text → Error → V.Value → Script State
+  correct w name problem = remember (plain (Error.detail problem)) nothing w name problem
+
+  eligibleDraft : Text → Scoped.Failure → Maybe (V.Value × Validation.Fault)
+  eligibleDraft name (Scoped.undeclared args fault) with conclusionTool name
+  ... | true = just (args , fault)
+  ... | false = nothing
+  eligibleDraft _ _ = nothing
+
   correctProtocol : Work → Error → V.Value → Script State
   correctProtocol w problem guidance with Work.correctingReply w
   ... | true = interrupted w (Policy.invalidReply (Error.detail problem)) "invalid_judge_reply" problem
@@ -399,22 +537,33 @@ happens when the evaluator fails again, even if the new explanation differs.
       interrupted w (Policy.invalidReply (Error.detail problem)) "invalid_judge_reply" problem
   exhaustionEndsAttempt w problem guidance exhausted rewrite exhausted = refl
 
+  correctionKey : Scoped.Failure → CorrectionKey
+  correctionKey (Scoped.undeclared args fault) = structured fault
+  correctionKey (Scoped.invalidReviewSchema fault) = structured fault
+  correctionKey (Scoped.malformedReview value fault) = structured fault
+  correctionKey failure = plain (Error.detail (scopedError failure))
+
   inputRejected : Work → Text → Scoped.Failure → Text → Script State
-  inputRejected w name failure message = correct w name (scopedError failure)
+  inputRejected w name failure message = remember (correctionKey failure) (eligibleDraft name failure) w name (scopedError failure)
     (feedback "invalid_tool_arguments" message
       "Correct the indicated arguments and resubmit. If the intended value is unclear, ask the user.")
 
   data Continues : State → Set where
     continue : ∀ work → Continues (loop work)
+    resubmit : ∀ work draft → Continues (correcting work draft)
     restartFromSource : ∀ report detail → Continues (finished (outcome report (inj₂ (Policy.noSubmission detail))))
 
   correctionContinues : ∀ w name failure message events result →
     Runs (inputRejected w name failure message) events result → Continues result
   correctionContinues w name failure message events result execution
-    with alreadyExplained w name (Error.detail (scopedError failure))
+    with alreadyExplained w name (correctionKey failure)
   ... | false with execution
   ...   | returned _ = continue _
-  correctionContinues w name failure message events result execution | true with execution
+  correctionContinues w name failure message events result execution | true
+    with retryDraft (eligibleDraft name failure)
+  ... | just draft with execution
+  ...   | returned _ = resubmit _ _
+  correctionContinues w name failure message events result execution | true | nothing with execution
   ... | replied _ _ tt (replied _ _ tt (returned _)) = restartFromSource _ _
 
   ordinaryFailure : Work → Text → Scoped.Failure → Script State
@@ -478,11 +627,11 @@ from serving as the final database receipt.
   correctedRejectionContinues w = correctionContinues w (toList "review_experience")
 
   newRejectionReplacesExplanation : ∀ w name problem guidance →
-    alreadyExplained w name (Error.detail problem) ≡ false →
+    alreadyExplained w name (plain (Error.detail problem)) ≡ false →
     Σ Work (λ updated →
       correct w name problem guidance ≡ done (loop updated) ×
       Work.lastRejection updated ≡
-        just (rejection name (Error.detail problem) (Error.source problem)) ×
+        just (rejection name (Error.detail problem) (Error.source problem) nothing) ×
       Work.submissionRequested updated ≡ false)
   newRejectionReplacesExplanation w name problem guidance fresh rewrite fresh =
     _ , refl , refl , refl

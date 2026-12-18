@@ -35,10 +35,39 @@ import Mimir.CandidateGraph as Graph
 import Mimir.LearningCandidates as Candidates
 open import Mimir.Collections using (limitResults; validSelection) public
 
+```
+
+## Who decides whether a query has terms?
+
+A case conversion cannot erase a word. Mimir uses standard lowercase
+conversion. For ASCII, mapping each scalar suffices. Outside ASCII
+a lowercase mapping can expand a character or depend on the surrounding
+word, so a one-character table would lose information. Keep that whole
+word operation and Unicode property lookup in the trusted library.
+A nonempty word has a first output character. The application chooses
+the separators, the match rule and the score. For example an underscore
+splits pattern terms, while a space separates belief query words.
+
+```agda
+import Agda.Builtin.Char as Scalar
+import Data.Bool.ListAction as Characters
+
 record Unicode : Set where
   field
-    lowercase : Text → Text
-    alphanumeric : Char → Bool
+    fullLowercase : Char → Text → Char × Text
+    unicodeAlphanumeric : Char → Bool
+
+  lowercase : Text → Text
+  lowercase [] = []
+  lowercase word@(c ∷ cs) with Characters.all Scalar.primIsAscii word
+  ... | true = map Scalar.primToLower word
+  ... | false with fullLowercase c cs
+  ...   | first , rest = first ∷ rest
+
+  alphanumeric : Char → Bool
+  alphanumeric c with Scalar.primIsAscii c
+  ... | true = Scalar.primIsAlpha c ∨ Scalar.primIsDigit c
+  ... | false = unicodeAlphanumeric c
 
 member : UUID → List UUID → Bool
 member id [] = false

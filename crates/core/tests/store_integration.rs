@@ -1651,3 +1651,31 @@ async fn test_backfill_skips_belief_deleted_during_embedding() {
     );
     ctx.cleanup().await;
 }
+
+#[ignore = "requires serial execution in the disposable MIMIR_TEST_ROOT database"]
+#[tokio::test]
+async fn publishing_a_pattern_preserves_documents_and_changes_only_the_pattern_count() {
+    let ctx = TestCtx::new().await;
+    let svc = service().await;
+    let chunk = ctx.chunk("evidence.md", "independent observation");
+    let stored = ctx.store.insert_document_chunk(&chunk).await.unwrap();
+    let before = svc.stats().await.unwrap();
+    let draft = ctx.pattern("repair".into(), "recheck".into(), 0.8);
+    let published = ctx.store.insert_pattern(&draft).await.unwrap();
+    let after = svc.stats().await.unwrap();
+    let retained = ctx
+        .store
+        .get_chunk_ids_by_project(&ctx.project)
+        .await
+        .unwrap();
+    ctx.cleanup().await;
+
+    assert_eq!(retained, vec![stored.id]);
+    assert_eq!(published.activation_count, 0);
+    assert_eq!(after.patterns, before.patterns + 1);
+    assert_eq!(after.beliefs, before.beliefs);
+    assert_eq!(after.supports, before.supports);
+    assert_eq!(after.causes, before.causes);
+    assert_eq!(after.defeats, before.defeats);
+    assert_eq!(after.contradicts, before.contradicts);
+}

@@ -1088,17 +1088,7 @@ impl MimirService {
 
     /// Collect graph statistics.
     pub async fn stats(&self) -> Result<MimirStats> {
-        let beliefs = self.store.count_beliefs().await?;
-        let patterns = self.store.count_patterns().await?;
-        let (supports, defeats, causes, contradicts) = self.store.count_edges().await?;
-        Ok(MimirStats {
-            beliefs,
-            patterns,
-            supports,
-            defeats,
-            causes,
-            contradicts,
-        })
+        self.store.stats().await
     }
 }
 

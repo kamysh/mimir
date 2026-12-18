@@ -65,11 +65,48 @@ module Runtime (NativeProblem PlanProblem : Set) where
 
   module D = Driver.Driver Problem Ledger.Migration ImportValues.Receipt Rows.Checksums.Table (List Text)
 
+```
+
+## Which plans may start an upgrade?
+
+If B requires A, applying B alone would skip the very checksum check
+that protects A. A successful plan therefore permutes the full parsed
+scripts, including their payloads. Each prerequisite must already occur
+in the prefix. Independent scripts may commute. Fixing a second sort
+order in Mimir would conflict with the library's freedom on ties.
+A cycle or missing prerequisite admits no order. The error carries that
+obligation so a valid upgrade cannot be refused by the planner at will.
+The earlier duplicate check still runs first.
+
+```agda
+  open import Data.List using ([]; _∷_)
+  open import Data.List.Relation.Binary.Permutation.Propositional using (_↭_)
+  open import Data.List.Relation.Unary.All using (All)
+  open import Data.List.Membership.Propositional using (_∈_)
+  open import Data.Product using (Σ; _×_; _,_)
+  open import Data.Empty using (⊥)
+
+  Ordered : List Text → List Ledger.Migration → Set
+  Ordered seen [] = ⊤
+  Ordered seen (m ∷ ms) =
+    All (_∈ seen) (Ledger.Metadata.requires (Ledger.Migration.payload m)) ×
+    Ordered (Ledger.Migration.name m ∷ seen) ms
+
+  Plan : List Ledger.Migration → Set
+  Plan ms = Σ (List Ledger.Migration) (λ order → (ms ↭ order) × Ordered [] order)
+
+  Decision : List Ledger.Migration → Set
+  Decision ms = (PlanProblem × (Plan ms → ⊥)) ⊎ Plan ms
+
+  outcome : ∀ {ms} → Decision ms → Problem ⊎ List Ledger.Migration
+  outcome (inj₁ (why , impossible)) = inj₁ (invalidPlan why)
+  outcome (inj₂ (order , _)) = inj₂ order
+
   record Inputs : Set where
     field
       embedded : DatabaseProblem ⊎ List Ledger.Migration
       receipt : DatabaseProblem ⊎ ImportValues.Receipt
-      planner : List Ledger.Migration → PlanProblem ⊎ List Ledger.Migration
+      planner : ∀ ms → Decision ms
   open Inputs
 
   pure : Inputs → D.Pure
@@ -77,7 +114,7 @@ module Runtime (NativeProblem PlanProblem : Set) where
     { embedded = mapError database (embedded inputs)
     ; decodeReceipt = mapError database (receipt inputs)
     ; checkNames = λ migrations → mapError duplicateName (Rows.checkNames migrations)
-    ; order = λ migrations → mapError invalidPlan (planner inputs migrations)
+    ; order = λ migrations → outcome {ms = migrations} (planner inputs migrations)
     ; checkChecksums = λ migrations checksums → mapError checksumMismatch (Rows.checkChecksums migrations checksums)
     ; contains = λ snapshot migration → does (Names.present? (Ledger.Migration.name migration) snapshot)
     }

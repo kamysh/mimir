@@ -12,8 +12,8 @@ and explain why it matters to today's task.
   prior review's contribution.
 - Inspect provenance and the observations behind a belief.
 
-[How a team learns from experience (PDF)](docs/book/Mimir-3.5.0.pdf) follows a
-failed test through review and correction in Mimir 3.5.0. The twelve chapters
+[How a team learns from experience (PDF)](docs/book/Mimir-4.0.0.pdf) follows a
+failed test through review and correction in Mimir 4.0.0. The twelve chapters
 lead into the complete Agda specification, with a glossary and module index.
 
 Mimir uses PostgreSQL and Apache AGE. Its CLI and MCP server support clients
@@ -202,7 +202,7 @@ chmod 600 ~/.pgpass
 Run the setup script (creates the role, database, extensions, and grants):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v3.5.0/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v4.0.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container postgres-ai --host localhost --port 5432 --user mimir --db mimir
 ```
 
@@ -227,9 +227,9 @@ psql -h localhost -U mimir -d mimir -c '\conninfo' >/dev/null && echo OK
 
 This step installs the two mimir binaries to `~/.local/bin`. It is one of three pieces — see Step 5 for the MCP server registration.
 
-Install **3.5.0**. For an upgrade, stop the existing judge watcher first.
+Install **4.0.0**. For an upgrade, stop the existing judge watcher first.
 The commands check the archive checksum and both versions before replacing
-the executables. Verify that both installed commands report 3.5.0.
+the executables. Verify that both installed commands report 4.0.0.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -242,9 +242,9 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
   *) echo "Use Building from source for this platform" >&2; exit 1 ;;
 esac
-work=$(mktemp -d "$HOME/.local/bin/.mimir-3.5.0.XXXXXXXX")
+work=$(mktemp -d "$HOME/.local/bin/.mimir-4.0.0.XXXXXXXX")
 cd "$work"
-base="https://github.com/kamysh/mimir/releases/download/v3.5.0"
+base="https://github.com/kamysh/mimir/releases/download/v4.0.0"
 curl -fsSL "$base/$TARBALL" -o "$TARBALL"
 curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
 case "$(uname -s)" in
@@ -254,7 +254,7 @@ esac
 tar -xzf "$TARBALL" mimir mimir-mcp
 chmod +x mimir mimir-mcp
 for name in mimir mimir-mcp; do
-  test "$("./$name" --version)" = "$name 3.5.0"
+  test "$("./$name" --version)" = "$name 4.0.0"
 done
 mv -f mimir "$HOME/.local/bin/mimir"
 mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
@@ -269,7 +269,7 @@ rmdir "$work"
 The release workflow builds Linux x86_64, Linux ARM64 and Apple Silicon.
 For Intel macOS, use [Building from source](#building-from-source).
 
-After installing both Mimir 3.5.0 binaries, update the installed Mimir skill
+After installing both Mimir 4.0.0 binaries, update the installed Mimir skill
 and reconnect your MCP client to load the new tool schema. For a new experience,
 omit `experience.id` and keep the UUID returned by `record_experience` for later
 lookups and corrections.
@@ -284,7 +284,7 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 
 ### Updating an existing installation
 
-See the [3.5.0 release notes](docs/releases/3.5.0.md) for changes since 3.3.4.
+See the [4.0.0 release notes](docs/releases/4.0.0.md) for changes since 3.3.4.
 Replace any scheduled `mimir judge run` invocation with a single persistent
 `mimir judge watch` process. Use `mimir judge status --json` in scripts.
 

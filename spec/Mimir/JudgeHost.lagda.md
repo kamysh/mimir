@@ -209,11 +209,11 @@ data Continuation : Set where
 -- The report is for display. Its producer must also supply the next action.
 record Batch : Set where
   constructor batch
-  field report : State.Report; continuation : Continuation
+  field report : State.Report; continuation : Continuation; readDatabase : Bool
 
 record Outcome : Set where
   constructor outcome
-  field exit : Exit; continuation : Continuation
+  field readDatabase : Bool; exit : Exit; continuation : Continuation
 
 is : Text → Text → Bool
 is actual expected = does (actual ≟Text expected)
@@ -227,5 +227,5 @@ reportExit report with is status (toList "idle") ∨ is status (toList "complete
 ...   | false = unavailable
 
 outcomeOf : Batch → Outcome
-outcomeOf (batch report next) = outcome (reportExit report) next
+outcomeOf (batch report next read) = outcome read (reportExit report) next
 ```

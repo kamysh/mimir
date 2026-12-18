@@ -42,9 +42,9 @@ graphName [] = false
 graphName text@(_ ∷ _) = allNameChars text
 
 module Run (config : Config.Config) (env : Connection.Environment)
-  (decimalPort : ℕ → Text) (certificateBlocks : Text → List Text) (unix : Bool) where
+  (unix : Bool) where
   module M = Migration.Runtime Text Text
-  module C = Connection.Prepare decimalPort certificateBlocks unix
+  module C = Connection.Prepare unix
   db = Config.Config.db config
 
   record Service : Set where

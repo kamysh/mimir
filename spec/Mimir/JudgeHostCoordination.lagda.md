@@ -21,6 +21,9 @@ its scope, and `route` needs a comparison for an existing owner.
 module Mimir.JudgeHostCoordination where
 
 open import Data.Empty using (⊥; ⊥-elim)
+open import Data.List using (List; [])
+open import Data.List.Membership.Propositional using (_∈_)
+open import Data.Maybe using (Maybe; just)
 open import Data.Fin.Properties using (_≟_)
 open import Data.Integer using (ℤ)
 open import Data.Nat using (ℕ; suc)
@@ -124,34 +127,6 @@ work to the live generation so an old message cannot cross a restart.
     old ≢ owner → Accepted (live owner scope) old scope work → ⊥
   oldOwnerCannotAccept different accepted = different refl
 
-  module Lifecycle (Drained OwnerGone : ℕ → Set) where
-    data Change : Endpoint → LifecycleEvent → Endpoint → Set where
-      claim : ∀ {next scope} → Change (vacant next) (invoked watch) (live next scope)
-      closeAdmission : ∀ {owner scope} → Change (live owner scope) beginShutdown (draining owner scope)
-      finish : ∀ {owner scope} → Drained owner →
-        Change (draining owner scope) drained (vacant (suc owner))
-      lostLive : ∀ {owner scope} → OwnerGone owner →
-        Change (live owner scope) exited (vacant (suc owner))
-      lostDraining : ∀ {owner scope} → OwnerGone owner →
-        Change (draining owner scope) exited (vacant (suc owner))
-
-    clientCannotChangeOwner : ∀ {endpoint work next} →
-      Change endpoint (invoked (execute work)) next → ⊥
-    clientCannotChangeOwner ()
-
-    cannotStartSecondOwner : ∀ {owner scope next} →
-      Change (live owner scope) (invoked watch) next → ⊥
-    cannotStartSecondOwner ()
-
-    liveReleaseRequiresOwnerLoss : ∀ {owner scope event next} →
-      Change (live owner scope) event (vacant next) → OwnerGone owner
-    liveReleaseRequiresOwnerLoss (lostLive gone) = gone
-
-    replacementIncreasesIncarnation : ∀ {owner scope event next} →
-      Change (draining owner scope) event (vacant next) → next ≡ suc owner
-    replacementIncreasesIncarnation (finish _) = refl
-    replacementIncreasesIncarnation (lostDraining _) = refl
-
   module Control (capacity : ℕ) where
     module Pool = Coordinator.Pool capacity
     open Pool
@@ -159,9 +134,22 @@ work to the live generation so an old message cannot cross a restart.
     WorkerPoolDrained : State → Set
     WorkerPoolDrained s = ∀ slot → Σ ℕ (λ next → State.cells s slot ≡ Coordinator.free next)
 
-    module Bound (OwnsPool : ℕ → State → Set) (PinInScope : Scope → O.Pin → Set)
-        (Settled : Ticket → Set) (RefusedWithoutWrite : Ticket → ℕ → Fault → Set) where
-      open Transitions Settled RefusedWithoutWrite
+    record Registry : Set where
+      field
+        pool : ℕ → Maybe State
+        selections : List (Scope × O.Pin)
+        outstandingReplies : ℕ → List ℕ
+        exitedOwners : List ℕ
+        operations : Observations
+
+    module Bound (registry : Registry) where
+      open Transitions (Registry.operations registry)
+
+      OwnsPool : ℕ → State → Set
+      OwnsPool owner s = Registry.pool registry owner ≡ just s
+
+      PinInScope : Scope → O.Pin → Set
+      PinInScope scope selected = (scope , selected) ∈ Registry.selections registry
 
       -- The trusted database observation reaches the owner independently of
       -- whether it can dispatch another worker.
@@ -227,27 +215,39 @@ parameters supplied by the service. Even with both, the replacement host uses
 `settle` to learn the outcome of a database write.
 
 ```agda
-    record DrainReceipt (OwnsPool : ℕ → State → Set)
-        (RepliesSettled : ℕ → Set) (owner : ℕ) : Set where
+    record DrainReceipt (registry : Registry) (owner : ℕ) : Set where
       field
         workers : State
-        ownership : OwnsPool owner workers
+        ownership : Registry.pool registry owner ≡ just workers
         inactive : WorkerPoolDrained workers
-        repliesSettled : RepliesSettled owner
+        repliesSettled : Registry.outstandingReplies registry owner ≡ []
 
-    module OwnedLifecycle (OwnsPool : ℕ → State → Set) (RepliesSettled OwnerGone : ℕ → Set) =
-      Lifecycle (DrainReceipt OwnsPool RepliesSettled) OwnerGone
+    module OwnedLifecycle (registry : Registry) where
+      data Change : Endpoint → LifecycleEvent → Endpoint → Set where
+        claim : ∀ {next scope} → Change (vacant next) (invoked watch) (live next scope)
+        closeAdmission : ∀ {owner scope} → Change (live owner scope) beginShutdown (draining owner scope)
+        finish : ∀ {owner scope} → DrainReceipt registry owner →
+          Change (draining owner scope) drained (vacant (suc owner))
+        lostLive : ∀ {owner scope} → (owner ∈ Registry.exitedOwners registry) →
+          Change (live owner scope) exited (vacant (suc owner))
+        lostDraining : ∀ {owner scope} → (owner ∈ Registry.exitedOwners registry) →
+          Change (draining owner scope) exited (vacant (suc owner))
 
--- Neither process loss nor endpoint teardown can confirm a publication.
--- Every host, including a replacement, uses the durable readback classifier.
-settle : ∀ {p} → O.Receipt p → Coordinator.Recovery
-settle = Coordinator.recover
+      clientCannotChangeOwner : ∀ {endpoint work next} →
+        Change endpoint (invoked (execute work)) next → ⊥
+      clientCannotChangeOwner ()
 
-unavailableAfterRestartRequiresRead : ∀ p →
-  settle {p} O.unavailable ≡ Coordinator.verifyRead
-unavailableAfterRestartRequiresRead p = refl
+      cannotStartSecondOwner : ∀ {owner scope next} →
+        Change (live owner scope) (invoked watch) next → ⊥
+      cannotStartSecondOwner ()
 
-committedAfterRestartNeedsNoReplay : ∀ p row valid (acknowledgement : O.Ack p row) →
-  settle (O.found row valid (O.confirmed acknowledgement)) ≡ Coordinator.confirmed
-committedAfterRestartNeedsNoReplay = Coordinator.committedNeedsNoReplay
+      liveReleaseRequiresOwnerLoss : ∀ {owner scope event next} →
+        Change (live owner scope) event (vacant next) → (owner ∈ Registry.exitedOwners registry)
+      liveReleaseRequiresOwnerLoss (lostLive gone) = gone
+
+      replacementIncreasesIncarnation : ∀ {owner scope event next} →
+        Change (draining owner scope) event (vacant next) → next ≡ suc owner
+      replacementIncreasesIncarnation (finish _) = refl
+      replacementIncreasesIncarnation (lostDraining _) = refl
+
 ```

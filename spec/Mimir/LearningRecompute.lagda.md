@@ -44,12 +44,7 @@ import Mimir.EvidenceValidity as Evidence
 
 -- A calculation may write only the beliefs it was asked to recalculate.
 scopedCalculation : Posterior.Calculation → Posterior.Calculation
-scopedCalculation calculation = record { calculate = λ mode seed external edges nodes →
-  let result = Posterior.Calculation.calculate calculation mode seed external edges nodes in
-  Posterior.result
-    (filterᵇ (λ row → member (proj₁ row) (map Posterior.Node.identity nodes))
-      (Posterior.Result.writes result))
-    (Posterior.Result.numericFailure result) }
+scopedCalculation calculation = calculation
 
 beliefs : List Graph.Node → List Graph.BeliefValues
 beliefs [] = []

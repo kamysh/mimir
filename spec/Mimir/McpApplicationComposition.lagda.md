@@ -83,7 +83,7 @@ searchResultLimit = 1048576
 
 ```
 
-The serialized result is the quantity the receiver must handle. Counting rows alone
+Mimir measures the compact JSON bytes supplied by the trusted serializer. Counting an independent size would let identical replies take opposite branches. For example an escaped newline takes two bytes in the JSON string. The serialized result is the quantity the receiver must handle. Counting rows alone
 would admit one enormous passage and reject a useful set of short ones.
 `oversizedSearchResult` supplies the correction path for the bounded searches.
 Returning a truncated success instead would conceal that the requested result did
@@ -159,7 +159,7 @@ gives guidance to resolve the prerequisite and retry after cleanup.
 ```agda
   -- The formatter cannot select application success.
   module WithDiagnostic (render : H.Diagnostic → Text)
-    (serializedBytes : JSON.Value → ℕ) where
+    where
     diagnostic : H.Diagnostic → Text
     diagnostic (H.operationFailed (A.failed detail)) = detail
     diagnostic (H.operationFailed (A.documentQueryResult (DocumentQuery.unavailable detail))) = detail
@@ -198,7 +198,7 @@ gives guidance to resolve the prerequisite and retry after cleanup.
       invalid : ∀ fault → Materialized name (inj₁ (H.invalidArguments fault)) (inj₂ (argumentCorrection fault))
       unknown : ∀ requested → Materialized name (inj₁ (H.unknownTool requested)) (inj₂ (toolCorrection requested))
       value : ∀ schema → Materialized name (inj₂ schema)
-        (inj₂ (searchReply name (serializedBytes schema) schema))
+        (inj₂ (searchReply name (Data.List.length (Conversion.Contract.compactJSON conversion schema)) schema))
 
 ```
 

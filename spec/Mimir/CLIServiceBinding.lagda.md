@@ -41,13 +41,14 @@ import Mimir.ConnectionProtocol as Connection
 import Mimir.ServiceConnection as Service
 import Mimir.MigrationRuntime as Migration
 import Mimir.StandardLibrary as Library
+import Mimir.StructuredValue
 
 module Bound (conversion : Library.Contract) (environment : Application.Environment) (format : Encoding.Formatting)
   (sizeMaximum : ℕ) (path : Path.Path) (connectionEnvironment : Connection.Environment)
-  (decimalPort : ℕ → Text) (certificateBlocks : Text → List Text) (unix : Bool) where
+  (unix : Bool) where
   module C = CLI.Run conversion environment format
   private
-    module S = Service.Bound sizeMaximum path connectionEnvironment decimalPort certificateBlocks unix
+    module S = Service.Bound sizeMaximum path connectionEnvironment unix
     module M = Migration.Runtime Text Text
     module H = Hook.Run environment
       using (Effect; module P; Reply; connect; currentDirectory; execute; gitTopLevel; parseJSON;
@@ -85,12 +86,20 @@ module Bound (conversion : Library.Contract) (environment : Application.Environm
 
   -- HookProtocol already models all error suppression and Stop's explicit
   -- exit 2. Its connect effect has the same startup obligation.
+  parsedHook : Library.JSONResult → Data.Sum._⊎_ Text Mimir.StructuredValue.Value
+  parsedHook (Library.parsed value) = inj₂ value
+  parsedHook (Library.rejected error) = inj₁ (Library.JSONError.message error)
+  parsedHook (Library.panicked detail) = inj₁ detail
+
+  hookInput : Text → Data.Sum._⊎_ Text Mimir.StructuredValue.Value
+  hookInput input = parsedHook (Library.Contract.jsonValue conversion (Library.Contract.encodeUTF8 conversion input))
+
   data HookReceipt (migrations : M.Inputs) : (effect : H.Effect) → H.Reply effect → Store.World → Store.World → Set where
     connected : ∀ reply world → Connected migrations reply → HookReceipt migrations H.connect reply world world
     executed : ∀ request before after events reply → A.GuardedRuns (A.start request) before events after reply →
       HookReceipt migrations (H.execute request) reply before after
     stdin : ∀ reply world → HookReceipt migrations H.stdinUTF8 reply world world
-    json : ∀ input reply world → HookReceipt migrations (H.parseJSON input) reply world world
+    json : ∀ input world → HookReceipt migrations (H.parseJSON input) (hookInput input) world world
     sessionEnvironment : ∀ reply world → HookReceipt migrations H.sessionEnvironment reply world world
     read : ∀ path reply world → HookReceipt migrations (H.readSessionFile path) reply world world
     write : ∀ path value reply world → HookReceipt migrations (H.writeSessionFile path value) reply world world

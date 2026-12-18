@@ -1,14 +1,13 @@
 # What behavior is supplied by external libraries?
 
-State the obligations of external operations explicitly. A formatter must
-preserve the identity it renders. Treating every possible formatter as correct
-would make an invalid round trip invisible.
-
-Two different identifiers must remain distinguishable after
-formatting.
-
-Trusting the formatter keeps the model small but requires a
-separate check of the library.
+Mimir trusts the standard library to implement JSON, TOML, UTF-8,
+UUID and number conversion and the configured URL and TLS libraries
+to parse their own formats. The application chooses the input, calls
+the named operation and handles the result. For example the hook
+decodes its actual input once, and the search limit measures the compact
+JSON bytes. A second guessed payload or an unrelated size could change
+whether the same request succeeds. The application needs no reproduction
+of a formatter or proof about its internal algorithm.
 
 At this boundary the application asks a library to parse, encode or format data. A
 syntax error and a schema error call for different repairs. A panic is a third

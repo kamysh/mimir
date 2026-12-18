@@ -120,7 +120,6 @@ data Effect : Set where
   contradictionPairs defeatTimes : Maybe Text → Effect
   clock : Effect
   hashIteration : List UUID → Effect
-  computeBeta : Bool → P.Seed → P.External → List P.Edge → List P.Node → Effect
   -- Publication occurs inside the enclosing operation transaction.
   persistBeta : P.State → Effect
   deleteBeliefs : List UUID → Effect -- one transaction for the whole selection
@@ -136,7 +135,6 @@ Reply (contradictionPairs project) = Text ⊎ List (UUID × UUID)
 Reply (defeatTimes project) = Text ⊎ List N.Defeat
 Reply clock = ℤ
 Reply (hashIteration ids) = Σ (List UUID) (λ order → order ↭ ids)
-Reply (computeBeta causal seed external edges nodes) = Text ⊎ P.Result
 Reply (persistBeta writes) = Text ⊎ DB.Receipt
 Reply (deleteBeliefs ids) = Text ⊎ ℕ
 
@@ -204,8 +202,7 @@ calculate : Bool → UUID → Float → List G.BeliefValues → List Reviews.Rev
   List (UUID × Float) → List Incoming → Script Result
 calculate causal id value beliefs reviews ground incomingRows with prepare (concatMap Reviews.Review.feedbacks reviews) ground beliefs
 ... | nothing = done invalidNumericInput
-... | just nodes = read (computeBeta causal (just (id , value)) ext (calculationEdges causal id incomingRows) nodes)
-  refl (finishPropagation causal)
+... | just nodes = finishPropagation causal (P.Calculation.calculate P.propagation causal (just (id , value)) ext (calculationEdges causal id incomingRows) nodes)
   where ext = external (id ∷ map G.BeliefValues.identity beliefs) incomingRows
 
 afterSeed : Bool → UUID → Float → Script Result
@@ -284,7 +281,6 @@ Observation (contradictionPairs project) = ⊤
 Observation (defeatTimes project) = ⊤
 Observation clock = ⊤
 Observation (hashIteration ids) = ⊤
-Observation (computeBeta causal seed external edges nodes) = ⊤
 
 data OnlyReads : Script Result → Set where
   noEffects : ∀ result → OnlyReads (done result)
@@ -321,9 +317,8 @@ calculationIsReadOnly : ∀ id value beliefs reviews ground incomingRows →
 calculationIsReadOnly id value beliefs reviews ground incomingRows
   with prepare (concatMap Reviews.Review.feedbacks reviews) ground beliefs
 ... | nothing = noEffects invalidNumericInput
-... | just nodes = readObservation (computeBeta true (just (id , value))
+... | just nodes = projectionIsReadOnly (P.Calculation.calculate P.propagation true (just (id , value))
   (external (id ∷ map G.BeliefValues.identity beliefs) incomingRows) (calculationEdges true id incomingRows) nodes)
-  refl tt _ projectionIsReadOnly
 
 seedIsReadOnly : ∀ id value → OnlyReads (afterSeed true id value)
 seedIsReadOnly id value = readObservation (descendants id true) refl tt _ λ beliefs →
@@ -446,9 +441,8 @@ calculationHasOnePublication : ∀ causal id value beliefs reviews ground incomi
 calculationHasOnePublication causal id value beliefs reviews ground incomingRows
   with prepare (concatMap Reviews.Review.feedbacks reviews) ground beliefs
 ... | nothing = finished invalidNumericInput
-... | just nodes = readOne (computeBeta causal (just (id , value))
+... | just nodes = finishHasOnePublication causal (P.Calculation.calculate P.propagation causal (just (id , value))
   (external (id ∷ map G.BeliefValues.identity beliefs) incomingRows) (calculationEdges causal id incomingRows) nodes)
-  refl tt _ (finishHasOnePublication causal)
 
 seedHasOnePublication : ∀ causal id value → OnePublication (afterSeed causal id value)
 seedHasOnePublication causal id value = readOne (descendants id causal) refl tt _ λ beliefs →

@@ -18,9 +18,6 @@ point.
 
 ```agda
 {-# OPTIONS --safe #-}
--- Numerical data and validation at an external calculation boundary.
--- The calculation algorithm, iteration count and stopping threshold are
--- implementation details; they are not defined or proved here.
 module Mimir.PosteriorComputation where
 
 open import Data.Float.Base using (Float; _+_; _-_; _*_; _÷_; _<ᵇ_; _≤ᵇ_; isNaN)
@@ -223,10 +220,131 @@ record Result : Set where
   constructor result
   field writes : State; numericFailure : Bool
 
--- Supplied by the external calculation component. Recovery obligations hold
--- for every supplied outcome; no solver or numerical convergence proof is
--- required to instantiate this interface.
+
+```
+
+## How propagation ends
+
+For a parent at probability one half, an edge of weight one adds two
+units to its child's prior. Support and cause increase the positive count,
+defeat increases the negative count and contradiction adds nothing. A seed
+keeps its given probability. Missing parents contribute nothing. The caller
+selects surgical edges before computing an intervention.
+
+Each sweep starts each child's sum at its fixed prior and reads the latest
+parent values in the supplied order. Reusing the previous sum would count
+evidence twice. Compare both counts with the previous sweep, then with the
+stored pair for publication. A tolerance could silently discard a change
+in confidence. A repeated moving state instead fails with no writes.
+
+`iteratePairs` doubles the number of available sweeps per bit. There are
+at most 128 bits per pair and the node order never changes. One extra
+doubling covers the return to a visited state even for an empty graph.
+This structural bound makes recursion total without a tunable pass limit.
+The empty calculation record keeps existing callers uniform and exposes
+no solver choice.
+
+```agda
+open import Data.Float.Base using (_≡ᵇ_)
+import Data.Nat as Nat
+import Data.List as L
+import Data.Bool.ListAction as Action
+open import Data.Product using (proj₁; proj₂)
+open import Agda.Builtin.Float using (primFloatToWord64)
+open import Agda.Builtin.Word using (primWord64ToNat)
+
+equalPair : Beta → Beta → Bool
+equalPair (beta a b) (beta c d) = (a ≡ᵇ c) ∧ (b ≡ᵇ d)
+
+bits : Float → ℕ
+bits x with primFloatToWord64 x
+... | nothing = zero
+... | just word = suc (primWord64ToNat word)
+
+sameBits : Beta → Beta → Bool
+sameBits (beta a b) (beta c d) = (bits a Nat.≡ᵇ bits c) ∧ (bits b Nat.≡ᵇ bits d)
+
+sameState : (Beta → Beta → Bool) → State → State → Bool
+sameState eq [] [] = true
+sameState eq ((_ , a) ∷ xs) ((_ , b) ∷ ys) = eq a b ∧ sameState eq xs ys
+sameState eq _ _ = false
+
+parent : Seed → External → State → UUID → Maybe Float
+parent (just (key , v)) ext st id with key ≟UUID id
+... | yes _ = just v
+... | no _ = parent nothing ext st id
+parent nothing ext st id with lookup id st
+... | just b = just (mean b)
+... | nothing = lookup id ext
+
+add : Review.Relation → Float → Beta → Beta
+add Review.contradicts d b = b
+add Review.defeats d (beta a b) = beta a (b + d)
+add _ d (beta a b) = beta (a + d) b
+
+module Solver (seed : Seed) (ext : External) (edges : List Edge) (nodes : List Node) where
+  unpinned : Seed → UUID → Bool
+  unpinned nothing _ = true
+  unpinned (just (key , _)) id = not (does (id ≟UUID key))
+
+  active : UUID → Bool
+  active = unpinned seed
+
+  contribute : UUID → State → Beta → Edge → Beta
+  contribute id st b (edge src dst kind weight) with dst ≟UUID id | parent seed ext st src
+  ... | yes _ | just p = add kind ((weight * p) * 4.0) b
+  ... | _ | _ = b
+
+  update : State → Node → State
+  update st (node id prior₀ _) with active id
+  ... | false = st
+  ... | true = map replace st
+    where
+    replace : UUID × Beta → UUID × Beta
+    replace (key , b) with key ≟UUID id
+    ... | yes _ = key , L.foldl (contribute id st) prior₀ edges
+    ... | no _ = key , b
+
+  changed : State → Node → State
+  changed st (node id _ old) with active id | lookup id st
+  ... | true | just b = ifChanged b
+    where
+    ifChanged : Beta → State
+    ifChanged v with equalPair v old
+    ... | true = []
+    ... | false = (id , v) ∷ []
+  ... | _ | _ = []
+
+  data Progress : Set where
+    moving : State → List State → Progress
+    stopped : Result → Progress
+
+  failed : Progress
+  failed = stopped (result [] true)
+
+  advance : Progress → Progress
+  advance (stopped r) = stopped r
+  advance (moving st seen) with Action.any (sameState sameBits st) seen
+  ... | true = failed
+  ... | false with L.foldl update st nodes
+  ...   | next with validState next | sameState equalPair st next
+  ...     | false | _ = failed
+  ...     | true | true = stopped (result (L.concatMap (changed next) nodes) false)
+  ...     | true | false = moving next (st ∷ seen)
+
+  iteratePairs : ℕ → Progress → Progress
+  iteratePairs _ (stopped r) = stopped r
+  iteratePairs zero p@(moving _ _) = advance p
+  iteratePairs (suc n) p@(moving _ _) = iteratePairs n (iteratePairs n p)
+
+  solve : Result
+  solve with iteratePairs (suc (128 Nat.* L.length nodes))
+    (moving (map (λ n → Node.identity n , Node.fixed n) nodes) [])
+  ... | stopped r = r
+  ... | moving _ _ = result [] true
+
 record Calculation : Set where
-  field
-    calculate : Bool → Seed → External → List Edge → List Node → Result
+  constructor propagation
+  calculate : Bool → Seed → External → List Edge → List Node → Result
+  calculate _ = Solver.solve
 ```

@@ -52,11 +52,11 @@ Compatible configurationValue environment = Application.Environment.embeddingsEn
   Application.Environment.retirementGraceHours environment ≡ Values.Config.retirementGraceHours configurationValue)
 
 module Bound (sizeMaximum : ℕ) (path : Path.Path) (environment : Connection.Environment)
-  (decimalPort : ℕ → Text) (certificateBlocks : Text → List Text) (unix : Bool) where
+  (unix : Bool) where
   private
     module C = Configuration.Run sizeMaximum
     module M = Migration.Runtime Text Text
-    module S configurationValue = Startup.Run (Config.Config.core configurationValue) environment decimalPort certificateBlocks unix
+    module S configurationValue = Startup.Run (Config.Config.core configurationValue) environment unix
 
   data Result : Set where
     configurationFailure : Configuration.Failure → Result

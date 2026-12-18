@@ -91,15 +91,60 @@ import Mimir.Recovery as Recovery
 import Mimir.ReviewBeliefPreparation as ReviewMaterial
 import Mimir.Reembedding as Reembedding
 
+import Mimir.GraphPaths as Paths
+import Mimir.PublicEncoding as Encoding
+import Mimir.LearningHistoryWire as Raw
+import Mimir.LearningHistory as History
+import Mimir.ExperienceSchema as X
+import Mimir.SourceSchema as Sources
+import Mimir.ReviewLedger as Ledger
+import Mimir.CandidateProvenance as Provenance
+import Data.Integer as Int
+open import Mimir.SourceReview using (_≟Text_)
+import Mimir.ReviewEdges as Links
+import Mimir.ReviewPreparationPublication as Publication
+open import Data.List.Relation.Binary.Permutation.Propositional using (_↭_)
+open import Data.Product using (proj₂)
+import Data.Float.Base as F
+import Data.Char as Char
+import Data.Nat as Nat
+import Data.Bool as B
+
+```
+
+## Which ordering decisions belong to Mimir?
+
+Two equal scores may exchange places in a database distance sort. A
+more distant document cannot displace a nearer one. Both searches use
+cosine distance on the stored embedding and the query, excluding unusable
+vectors. The library supplies floating operations. Here the scalar formula
+states which quantity to rank, without proving the library's arithmetic.
+Ordering scope and rubric by Unicode scalar value gives a stable result
+across database locales. For example uppercase A precedes lowercase a.
+
+```agda
+dot : Store.Vector → Store.Vector → Float
+dot xs ys = Data.List.foldl F._+_ 0.0 (Data.List.zipWith F._*_ xs ys)
+
+documentDistance : DocumentQuery.Distance
+documentDistance x y = 1.0 F.- ((dot x y) F.÷ F.sqrt ((dot x x) F.* (dot y y)))
+
+databaseTextBefore : Text → Text → Bool
+databaseTextBefore [] [] = false
+databaseTextBefore [] (_ ∷ _) = true
+databaseTextBefore (_ ∷ _) [] = false
+databaseTextBefore (x ∷ xs) (y ∷ ys) with Char.toℕ x Nat.≡ᵇ Char.toℕ y
+... | true = databaseTextBefore xs ys
+... | false = Char.toℕ x Nat.<ᵇ Char.toℕ y
+
 record Environment : Set where
   field
     database dimension : ℕ
     embeddingsEnabled : Bool
     retirementGraceHours : Maybe Float
     -- RetrievalRanking fixes the score arithmetic for every environment.
-    documentDistance : DocumentQuery.Distance
     unicode : Ranking.Unicode
-    databaseTextBefore : Text → Text → Bool
+    storedFormatting : Encoding.Formatting
     now : ℤ
     candidateClock : Candidates.Candidate → ℤ
     -- Identities are supplied by PostgreSQL. The index selects a chunk's
@@ -168,9 +213,24 @@ fails.
     invalidRequestIdentity : Result
     invalidContext invalidAssessment : Result
 
+```
+
+## What a publication can change
+
+Publishing a pattern starts its activation counter at zero. It cannot
+remove a document, even if a later lookup would still find the pattern.
+A belief also needs its vector and its single evidence link. The equalities
+below describe the whole committed store. An independent belief retains
+its declared document or user instruction. The passage alone cannot
+identify that origin. Checking just the inserted row would miss a lost
+sibling. Concurrent commits belong to separate steps.
+
+```agda
   record PatternPublished (situation approach : Text) (success : Float) (project : Maybe Text)
     (patternValue : Graph.PatternValues) (before after : Store.World) : Set where
     field
+      initialActivations : Graph.PatternValues.activationCount patternValue ≡ 0
+      exactInsertion : after ≡ Store.insertNode (Graph.patternNode patternValue) before
       patternWasAbsent : Records.getPattern (Graph.PatternValues.identity patternValue) (Store.patterns (Store.nodes before)) ≡ nothing
       patternStored : Records.getPattern (Graph.PatternValues.identity patternValue) (Store.patterns (Store.nodes after)) ≡ just patternValue
       situationMatches : Graph.PatternValues.situation patternValue ≡ situation
@@ -178,10 +238,38 @@ fails.
       projectMatches : Graph.PatternValues.project patternValue ≡ project
       successMatches : Graph.PatternValues.successRate patternValue ≡ success
 
+  patternPreservesDocuments : ∀ {situation approach success project value before after} →
+    PatternPublished situation approach success project value before after →
+    Store.World.chunks after ≡ Store.World.chunks before
+  patternPreservesDocuments witness = cong Store.World.chunks (PatternPublished.exactInsertion witness)
+
+  basisText : Origin.Basis → Text
+  basisText Origin.document = Data.String.toList "document"
+  basisText Origin.userInstruction = Data.String.toList "user_instruction"
+
+  insertWithOrigin : Graph.BeliefValues → Maybe Origin.Provenance → Store.World → Store.World
+  insertWithOrigin b nothing w = Store.insertNode (Graph.beliefNode b) w
+  insertWithOrigin b (just (Origin.provenance basis reference)) w = record inserted
+    { learning = record learn { independentOrigins =
+        (Graph.BeliefValues.identity b , Origin.stored (just (basisText basis)) (just reference)) ∷
+        LearningStore.World.independentOrigins learn } }
+    where
+    inserted = Store.insertNode (Graph.beliefNode b) w
+    learn = Store.World.learning inserted
+
   record BeliefPublished (proposal : BeliefEmbedding.Draft)
     (material : BeliefEmbedding.Prepared) (belief : Graph.BeliefValues)
     (before after : Store.World) : Set where
     field
+      exactPublication : after ≡ record (insertWithOrigin belief (BeliefEmbedding.Draft.origin proposal) before)
+        { beliefVectors = (Graph.BeliefValues.identity belief , BeliefEmbedding.vector material) ∷ Store.World.beliefVectors before
+        ; grounds = Store.ground (BeliefEmbedding.Draft.supportingPassageID proposal)
+            (Graph.BeliefValues.identity belief) 0.0 ∷ Store.World.grounds before }
+      initialActivation : Graph.BeliefValues.activated belief ≡ Graph.BeliefValues.created belief
+      initialPrior : Posterior.beta (Graph.BeliefValues.alpha0 belief) (Graph.BeliefValues.beta0 belief) ≡
+        Posterior.prior (Graph.BeliefValues.probability belief) (Graph.BeliefValues.confidence belief)
+      initialCounts : Posterior.beta (Graph.BeliefValues.alpha belief) (Graph.BeliefValues.beta belief) ≡
+        Posterior.beta (Graph.BeliefValues.alpha0 belief) (Graph.BeliefValues.beta0 belief)
       passageNotBlank : nonblank (DocumentStore.Chunk.content (BeliefEmbedding.Prepared.supportingPassage material)) ≡ true
       passageEmbedded : Σ Store.Vector (λ vector →
         (DocumentStore.Chunk.identity (BeliefEmbedding.Prepared.supportingPassage material) , vector) ∈ Store.World.chunkVectors before)
@@ -226,12 +314,210 @@ fails.
   readSucceeded Read.invalidProvenance = ⊥
   readSucceeded _ = ⊤
 
+```
+
+## Which observations can a read return?
+
+The same snapshot fixes every successful count and selected row.
+A contradiction contributes its two directed edges. Counting it once
+would confuse a graph statistic with the number of logical disputes.
+A failed statement has no successful payload. An embedding response is
+external. The set of rows ranked against that response comes from the
+store. In particular a row cannot earn two reciprocal ranks because a
+backend repeated its identifier.
+
+For a scoped search a hop must stay in the visible graph. An unscoped
+search can cross a hidden intermediate node, so it reads the full set
+of propagation links and applies result visibility separately. Restricting
+the traversal to returnable rows would lose reachable beliefs.
+
+```agda
+  activeRows : Store.World → List Relations.Review
+  activeRows w = Recompute.activeReviewsScoped nothing (LearningStore.identities view)
+    (Publication.World.ledger (LearningStore.World.publication view))
+    where view = Store.learningView w
+
+  propagates : Links.Edge → Bool
+  propagates e with Links.Edge.relation e
+  ... | Relations.contradicts = false
+  ... | _ = true
+
+  linkPairs : Store.World → List (UUID × UUID)
+  linkPairs w = map (λ e → Links.Edge.from e , Links.Edge.to e)
+    (filterᵇ propagates (Store.edges w))
+
+  countKind : Relations.Relation → Store.World → JSON.Value
+  countKind k w = JSON.unsigned (Data.List.length (filterᵇ
+    (λ e → Relations.relationCode (Links.Edge.relation e) Nat.≡ᵇ Relations.relationCode k) (Store.edges w)))
+
+  statistics : Store.World → JSON.Value
+  statistics w = JSON.object
+    ((Data.String.toList "beliefs" , JSON.unsigned (Data.List.length (Store.beliefs w))) ∷
+     (Data.String.toList "patterns" , JSON.unsigned (Data.List.length (Store.patterns (Store.nodes w)))) ∷
+     (Data.String.toList "supports" , countKind Relations.supports w) ∷
+     (Data.String.toList "defeats" , countKind Relations.defeats w) ∷
+     (Data.String.toList "causes" , countKind Relations.causes w) ∷
+     (Data.String.toList "contradicts" , countKind Relations.contradicts w) ∷ [])
+
+  graphObserved : Store.World → (e : Read.Effect) → Read.Reply e → Set
+  graphObserved w Read.statistics (inj₂ v) = v ≡ statistics w
+  graphObserved w (Read.select _ _) (inj₂ v) = v ≡ w
+  graphObserved _ _ _ = ⊤
+
+  statisticsAgree : ∀ w v u → graphObserved w Read.statistics (inj₂ v) →
+    graphObserved w Read.statistics (inj₂ u) → v ≡ u
+  statisticsAgree w v u left right = trans left (sym right)
+
+```
+
+A history row belongs to its own source revision. For example an edit
+can make yesterday's review disappear from the current view without
+removing it from history. Build both views from the same version ledger.
+Use the stored timestamps and the applied review, including its resolved
+identifiers. The JSON encoder here is a trusted representation boundary.
+
+```agda
+  module Stored = Encoding.Encode storedFormatting
+
+  sourceRow : LearningStore.SourceVersion → Raw.Row
+  sourceRow v = Raw.row (X.Experience.identity payload) revision revision
+    (LearningStore.SourceVersion.createdAt v) (Stored.experience payload)
+    where
+    payload = LearningStore.SourceVersion.payload v
+    revision = Int.+ LearningStore.SourceVersion.revision v
+
+  header : ExperienceRead.Row → Raw.Head
+  header r = Raw.head (ExperienceRead.identity r) (Observation.Snapshot.revision snap)
+    (Observation.Snapshot.reviewRevision snap) (Observation.Snapshot.reviewedRevision snap)
+    where snap = ExperienceRead.Row.snapshot r
+
+  historyDB : Store.World → Raw.Database
+  historyDB w = record
+    { heads = map header (LearningStore.World.current learn)
+    ; sourceRows = map sourceRow (LearningStore.World.sources learn)
+    ; reviewRows = Data.List.concatMap versions (LearningStore.identities learn) }
+    where
+    learn = Store.learningView w
+    ledger = Publication.World.ledger (LearningStore.World.publication learn)
+    render : UUID → Ledger.Version → List Raw.Row
+    render id v with LearningStore.timestamp id (Ledger.Version.revision v) (LearningStore.World.reviewTimes learn)
+    ... | nothing = []
+    ... | just time = Raw.row id (Int.+ Ledger.Version.revision v) (Int.+ Ledger.Version.source v)
+      time (Stored.review (Ledger.Version.applied v)) ∷ []
+    versions : UUID → List Raw.Row
+    versions id = Data.List.concatMap (render id) (Ledger.World.histories ledger id)
+
+  historySlice : UUID → List Raw.Row → List Raw.Row
+  historySlice id = filterᵇ (λ row → does (id ≟UUID Raw.Row.experience row))
+
+  queryObserved : Store.World → (e : Query.Effect) → Query.Reply e → Set
+  queryObserved w (Query.select _ _) (inj₂ v) = v ≡ Store.learningView w
+  queryObserved w (Query.readReviewHeader id) (inj₂ v) = v ≡ Raw.readCurrent id (historyDB w)
+  queryObserved w (Query.readHistory id) (inj₂ returnedRows) =
+    (History.Rows.sources returnedRows ↭ historySlice id (Raw.Database.sourceRows (historyDB w))) ×
+    (History.Rows.reviews returnedRows ↭ historySlice id (Raw.Database.reviewRows (historyDB w)))
+  queryObserved _ _ _ = ⊤
+
+  scopedLinks : Store.World → Maybe Text → Relations.Relation → List (UUID × UUID)
+  scopedLinks w scope kind = map (λ e → Links.Edge.from e , Links.Edge.to e)
+    (filterᵇ matches (Store.edges w))
+    where
+    ids = map Graph.BeliefValues.identity (Records.listBeliefs scope nothing (Store.beliefs w))
+    matches : Links.Edge → Bool
+    matches e = (Relations.relationCode (Links.Edge.relation e) Nat.≡ᵇ Relations.relationCode kind) B.∧
+      Ranking.member (Links.Edge.from e) ids B.∧ Ranking.member (Links.Edge.to e) ids
+
+  inferenceObserved : Store.World → (e : Inference.ReadEffect) → Inference.ReadReply e → Set
+  inferenceObserved w (Inference.getBelief id , _) (inj₂ v) = v ≡ Ranking.lookup id (Store.beliefs w)
+  inferenceObserved w (Inference.descendants id true , _) (inj₂ rows) =
+    Paths.Returned (Paths.causalDownstream id) (Store.beliefs w) (Store.edges w) rows
+  inferenceObserved w (Inference.descendants id false , _) (inj₂ rows) =
+    Paths.Returned (Paths.allDownstream id) (Store.beliefs w) (Store.edges w) rows
+  inferenceObserved w (Inference.activeReviews , _) (inj₂ rows) = rows ↭ activeRows w
+  inferenceObserved w (Inference.groundingMasses , _) (inj₂ rows) = rows ↭ Store.groundingMasses w
+  inferenceObserved w (Inference.listBeliefs scope , _) (inj₂ rows) =
+    rows ↭ Records.listBeliefs scope nothing (Store.beliefs w)
+  inferenceObserved w (Inference.incomingEdges ids , _) (inj₂ rows) =
+    (Recompute.prepareEdges ids (filterᵇ propagates (Store.edges w)) ≡ just (map Inference.Incoming.edge rows)) ×
+    (∀ row → row ∈ rows → Σ Graph.BeliefValues (λ b → b ∈ Store.beliefs w ×
+      Graph.BeliefValues.identity b ≡ Posterior.Edge.source (Inference.Incoming.edge row) ×
+      Graph.BeliefValues.probability b ≡ Inference.Incoming.sourceMean row))
+  inferenceObserved w (Inference.contradictionPairs scope , _) (inj₂ rows) =
+    rows ↭ scopedLinks w scope Relations.contradicts
+  inferenceObserved w (Inference.defeatTimes scope , _) (inj₂ rows) =
+    map (λ e → GraphNumerics.Defeat.source e , GraphNumerics.Defeat.target e) rows ↭
+      scopedLinks w scope Relations.defeats
+  inferenceObserved _ _ _ = ⊤
+
+  RankedVector = UUID × Store.Vector
+
+  inOrder : Store.Vector → List RankedVector → Bool
+  inOrder q [] = true
+  inOrder q (_ ∷ []) = true
+  inOrder q ((id , x) ∷ rest@((other , y) ∷ _)) =
+    (documentDistance q x F.≤ᵇ documentDistance q y) B.∧ inOrder q rest
+
+  retrievalObserved : Store.World → (s : Retrieval.State) → Retrieval.Reply s → Set
+  retrievalObserved w (Retrieval.overlay r) (inj₂ ids) =
+    Ranking.unique ids ↭ Ranking.unique (Data.List.concatMap Relations.Review.superseded (activeRows w))
+  retrievalObserved w (Retrieval.beliefs r _) (inj₂ rows) =
+    rows ↭ Records.listBeliefs (Retrieval.Request.project r) nothing (Store.beliefs w)
+  retrievalObserved w (Retrieval.vectorQuery r retired pool token q) (inj₂ ids) =
+    Σ (List RankedVector) (λ ordered →
+      (ordered ↭ filterᵇ eligible (Store.World.beliefVectors w)) ×
+      inOrder q ordered ≡ true × ids ≡ map proj₁ ordered × Ranking.unique ids ≡ ids)
+    where
+    eligible : RankedVector → Bool
+    eligible (id , v) = Ranking.member id (map Graph.BeliefValues.identity pool) B.∧ DocumentQuery.usableVector v
+  retrievalObserved w (Retrieval.closure c id seeds) (inj₂ rows) =
+    (∀ pair → pair ∈ rows → pair ∈ linkPairs w) × (∀ pair → pair ∈ linkPairs w → pair ∈ rows)
+  retrievalObserved w (Retrieval.neighbors c project id seeds frontier next) (inj₂ rows) =
+    Paths.Returned (Paths.directScoped id project) (Store.beliefs w) (Store.edges w) rows
+  retrievalObserved _ _ _ = ⊤
+
+```
+
+A pattern with one observed success and no failures has estimate two
+thirds. An agent's own claim adds an unknown observation, leaving that
+estimate unchanged. Counting claims as successes would allow a procedure
+to improve its own ranking. Count only current experiences for the
+requested project, then add one virtual success and one virtual failure.
+
+```agda
+  patternResult : Store.World → Text → Graph.PatternValues → Context.PatternObservation
+  patternResult w project p = Context.observedPattern p good bad unsure
+    ((1.0 F.+ F.fromℕ good) F.÷ ((2.0 F.+ F.fromℕ good) F.+ F.fromℕ bad)) (Provenance.get id view)
+    where
+    id = Graph.PatternValues.identity p
+    view = Store.learningView w
+    selected : X.Experience → Bool
+    selected e with X.Experience.patternID e
+    ... | nothing = false
+    ... | just key = does (id ≟UUID key) B.∧ does (project ≟Text X.Experience.project e)
+    classify : X.Experience → X.Outcome
+    classify e with X.Experience.provenance e
+    ... | Sources.agentReport = X.unknown
+    ... | _ = X.Experience.outcome e
+    outcomes = map classify (filterᵇ selected (map
+      (λ r → Observation.Snapshot.experience (ExperienceRead.Row.snapshot r)) (LearningStore.World.current view)))
+    good = Data.List.length (filterᵇ (λ { X.success → true ; _ → false }) outcomes)
+    bad = Data.List.length (filterᵇ (λ { X.failure → true ; _ → false }) outcomes)
+    unsure = Data.List.length (filterᵇ (λ { X.unknown → true ; _ → false }) outcomes)
+
+  contextObserved : Store.World → (s : Context.State) → Context.Reply s → Set
+  contextObserved w (Context.retrieving _ phase) reply = retrievalObserved w phase reply
+  contextObserved w (Context.assessmentGroups _ _ _) (inj₂ view) = view ≡ Store.learningView w
+  contextObserved w (Context.patternResults r _) (inj₂ rows) =
+    rows ↭ map (patternResult w (Context.Request.project r))
+      (Records.listPatterns (just (Context.Request.project r)) (Store.patterns (Store.nodes w)))
+  contextObserved _ _ _ = ⊤
+
   module ReadRecovery = Recovery Store.World Read.Effect Read.Result (λ _ → ⊤) Read.Reply
-    (λ before effect reply after → after ≡ before)
+    (λ before effect reply after → (after ≡ before) × graphObserved before effect reply)
     (λ before after → after ≡ before)
     (λ _ _ → Store.World) (λ _ _ world → world)
     (λ _ world → world) readSucceeded (λ _ → ⊤)
-  module ReadProof = ReadRecovery.ReadOnly (λ _ _ _ _ same → same)
+  module ReadProof = ReadRecovery.ReadOnly (λ _ _ _ _ same → proj₁ same)
     (λ _ _ same → same) (λ _ _ → refl)
   readOperation : ReadRecovery.Recoverable Read.Request
   readOperation = ReadProof.readOnly Read.start
@@ -248,11 +534,11 @@ fails.
   querySucceeded (Query.assessmentHistoryResult AssessmentRead.invalidStoredHistory) = ⊥
   querySucceeded _ = ⊤
   module QueryRecovery = Recovery Store.World Query.Effect Query.Result (λ _ → ⊤) Query.Reply
-    (λ before effect reply after → after ≡ before)
+    (λ before effect reply after → (after ≡ before) × queryObserved before effect reply)
     (λ before after → after ≡ before)
     (λ _ _ → Store.World) (λ _ _ world → world)
     (λ _ world → world) querySucceeded (λ _ → ⊤)
-  module QueryProof = QueryRecovery.ReadOnly (λ _ _ _ _ same → same)
+  module QueryProof = QueryRecovery.ReadOnly (λ _ _ _ _ same → proj₁ same)
     (λ _ _ same → same) (λ _ _ → refl)
   queryOperation : QueryRecovery.Recoverable Query.Request
   queryOperation = QueryProof.readOnly Query.start
@@ -264,21 +550,21 @@ fails.
 
   module InferenceQueryRecovery = Recovery Store.World Inference.ReadEffect Inference.Result
     (λ _ → ⊤) Inference.ReadReply
-    (λ before effect reply after → after ≡ before)
+    (λ before effect reply after → (after ≡ before) × inferenceObserved before effect reply)
     (λ before after → after ≡ before)
     (λ _ _ → Store.World) (λ _ _ storeValue → storeValue)
     (λ _ storeValue → storeValue) inferenceQuerySucceeded (λ _ → ⊤)
   module InferenceQueryProof = InferenceQueryRecovery.ReadOnly
-    (λ _ _ _ _ same → same) (λ _ _ same → same) (λ _ _ → refl)
+    (λ _ _ _ _ same → proj₁ same) (λ _ _ same → same) (λ _ _ → refl)
   inferenceQueryOperation : InferenceQueryRecovery.Recoverable Inference.ReadRequest
   inferenceQueryOperation = InferenceQueryProof.readOnly Inference.readStart
 
   module InferencePreparationRecovery = Recovery Store.World Inference.ReadEffect Inference.Preparation
-    (λ _ → ⊤) Inference.ReadReply (λ before _ _ after → after ≡ before)
+    (λ _ → ⊤) Inference.ReadReply (λ before effect reply after → (after ≡ before) × inferenceObserved before effect reply)
     (λ before after → after ≡ before) (λ _ _ → Store.World)
     (λ _ _ storeValue → storeValue) (λ _ storeValue → storeValue) (λ _ → ⊤) (λ _ → ⊤)
   module InferencePreparationProof = InferencePreparationRecovery.ReadOnly
-    (λ _ _ _ _ same → same) (λ _ _ same → same) (λ _ _ → refl)
+    (λ _ _ _ _ same → proj₁ same) (λ _ _ same → same) (λ _ _ → refl)
   inferencePreparationOperation : InferencePreparationRecovery.Recoverable Inference.Request
   inferencePreparationOperation = InferencePreparationProof.readOnly Inference.prepareRequest
 
@@ -642,7 +928,7 @@ reply to a citation lookup therefore cannot stand for a ranking result.
   SearchReply (evidence effect) = Evidence.Reply effect
 
   searchObserved : Store.World → (effect : SearchEffect) → SearchReply effect → Set
-  searchObserved before (retrieval state) reply = ⊤
+  searchObserved before (retrieval state) reply = retrievalObserved before state reply
   searchObserved before (evidence effect) reply = Evidence.Observed before effect reply
 
   searchSucceeded : Result → Set
@@ -699,7 +985,7 @@ reply to a citation lookup therefore cannot stand for a ranking result.
   contextSucceeded (contextResult _) = ⊤
   contextSucceeded _ = ⊥
   module ContextRecovery = Recovery Store.World Context.State Result (λ _ → ⊤) Context.Reply
-    (λ before effect reply after → after ≡ before) (λ before after → after ≡ before)
+    (λ before effect reply after → (after ≡ before) × contextObserved before effect reply) (λ before after → after ≡ before)
     (λ _ _ → Store.World) (λ _ _ world → world) (λ _ world → world) contextSucceeded (λ _ → ⊤)
 
   contextNext : Context.State → ContextRecovery.Next Context.State
@@ -713,7 +999,7 @@ reply to a citation lookup therefore cannot stand for a ranking result.
 
   contextMachine : ContextRecovery.Machine
   contextMachine = record { State = Context.State ; next = contextNext }
-  module ContextProof = ContextRecovery.ReadOnlyMachine contextMachine (λ _ _ _ _ same → same)
+  module ContextProof = ContextRecovery.ReadOnlyMachine contextMachine (λ _ _ _ _ same → proj₁ same)
     (λ _ _ same → same) (λ _ _ → refl)
   ContextInput = Text × Text × Maybe ℕ
   contextOperation : ContextRecovery.Recoverable ContextInput
@@ -1513,8 +1799,10 @@ rollback after work has started.
     other : ∀ {state effect reply before after} → Ordinary effect →
       RequestStep effect state reply before after
     graphRead : ∀ {state effect reply before} →
+      graphObserved before effect reply →
       RequestStep (readEffect effect) state reply before before
     learningRead : ∀ {state effect reply before} →
+      queryObserved before effect reply →
       RequestStep (queryEffect effect) state reply before before
     evidenceRead : ∀ {state effect reply before} →
       Evidence.Observed before effect reply →
@@ -1526,10 +1814,13 @@ rollback after work has started.
       searchObserved before effect reply →
       RequestStep (searchEffect effect) state reply before before
     contextRead : ∀ {state effect reply before} →
+      contextObserved before effect reply →
       RequestStep (contextEffect effect) state reply before before
     inferenceQueryRead : ∀ {state effect reply before} →
+      inferenceObserved before effect reply →
       RequestStep (inferenceQueryEffect effect) state reply before before
     inferencePreparationRead : ∀ {state effect reply before} →
+      inferenceObserved before effect reply →
       RequestStep (inferencePreparationEffect effect) state reply before before
     relationFailed : ∀ {state command detail before} →
       OrdinaryRelation command →

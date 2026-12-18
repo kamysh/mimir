@@ -198,8 +198,39 @@ therefore cannot revive request 1.
   -- state. A refused completion has no effects and cannot advance a slot.
   -- The service binding must supply this receipt for the exact request.
   -- A typed diagnostic without settled no-write evidence is insufficient.
-  module Transitions (Settled : Ticket → Set)
-      (RefusedWithoutWrite : Ticket → ℕ → Fault → Set) where
+```
+
+A stopped worker can still have an outstanding publication. Reclaiming
+its slot immediately risks attributing that reply to a new occupant.
+The host supplies observed joins, pre-write refusals, successful rollbacks
+and outstanding requests. `Settled` checks the exact ticket, including
+its generation. A timeout is neither a rollback nor a pre-write refusal.
+Only the same request and fault may resume that evaluation.
+
+```agda
+  open import Data.List using ([])
+  open import Data.List.Membership.Propositional using (_∈_)
+
+  data Completion : Set where
+    joined : Ticket → Completion
+    refusedBeforeCommit : Ticket → ℕ → Fault → Completion
+    rolledBack : Ticket → ℕ → Fault → Completion
+
+  record Observations : Set where
+    field
+      completed : List Completion
+      pending : Ticket → List ℕ
+
+  module Transitions (events : Observations) where
+    Settled : Ticket → Set
+    Settled t = (joined t ∈ Observations.completed events) × (Observations.pending events t ≡ [])
+
+    data RefusedWithoutWrite (t : Ticket) (request : ℕ) (failure : Fault) : Set where
+      beforeWrite : refusedBeforeCommit t request failure ∈ Observations.completed events →
+        RefusedWithoutWrite t request failure
+      afterRollback : rolledBack t request failure ∈ Observations.completed events →
+        RefusedWithoutWrite t request failure
+
     data Step : State → Message → State → Set where
       observe : ∀ {s row} → O.SnapshotValid row →
         Advances (O.Snapshot.revision row) (source s (P.identity row)) →
