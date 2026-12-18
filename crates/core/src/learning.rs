@@ -200,38 +200,66 @@ impl Candidate {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, index: usize) -> Result<()> {
+        use crate::validation::{Code, Refusal, Segment};
+        let path = |field: &str| {
+            vec![
+                Segment::Key("review".into()),
+                Segment::Key("candidates".into()),
+                Segment::Index(index),
+                Segment::Key(field.into()),
+            ]
+        };
         let key = self.key();
-        ensure!(
-            !key.trim().is_empty() && key == key.trim(),
-            "candidate key must be a nonempty trimmed string"
-        );
+        review_text(key, path("key"))?;
+        if key != key.trim() {
+            return Err(Refusal::invalid(
+                Code::MalformedInput,
+                path("key"),
+                "reference must be trimmed",
+            )
+            .into());
+        }
         match self {
             Self::Belief {
                 content,
                 memory_type,
                 ..
             } => {
-                ensure!(
-                    !content.trim().is_empty(),
-                    "candidate belief content is empty"
-                );
-                ensure!(
-                    *memory_type != crate::graph::MemoryType::Working,
-                    "working memory cannot be a review candidate"
-                );
+                review_text(content, path("content"))?;
+                if *memory_type == crate::graph::MemoryType::Working {
+                    return Err(Refusal::invalid(
+                        Code::UnsupportedCombination,
+                        path("memory_type"),
+                        "working memory cannot be a review candidate",
+                    )
+                    .into());
+                }
             }
             Self::Pattern {
                 situation,
                 approach,
                 ..
-            } => ensure!(
-                !situation.trim().is_empty() && !approach.trim().is_empty(),
-                "candidate pattern situation and approach are required"
-            ),
+            } => {
+                review_text(situation, path("situation"))?;
+                review_text(approach, path("approach"))?;
+            }
         }
         Ok(())
     }
+}
+
+fn review_text(text: &str, path: Vec<crate::validation::Segment>) -> Result<()> {
+    use crate::validation::{Code, Refusal};
+    if text.trim().is_empty() {
+        return Err(Refusal::invalid(
+            Code::EmptyText,
+            path,
+            "text must contain a non-whitespace character",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -303,18 +331,24 @@ impl Review {
     }
 
     pub fn validate(&self) -> Result<()> {
+        use crate::validation::{Code, Refusal, Segment};
+        let path = |field: &str| vec![Segment::Key("review".into()), Segment::Key(field.into())];
+        if self.experience_revision <= 0 {
+            return Err(Refusal::invalid(
+                Code::StaleRevision,
+                path("experience_revision"),
+                "experience revision must be positive",
+            )
+            .into());
+        }
+        review_text(&self.reviewer, path("reviewer"))?;
+        review_text(&self.rationale, path("rationale"))?;
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            candidate.validate(index)?;
+        }
         crate::assessment::validate_items(&self.extracted_items)?;
-        ensure!(
-            self.experience_revision > 0,
-            "experience_revision must be positive"
-        );
-        ensure!(
-            !self.reviewer.trim().is_empty() && !self.rationale.trim().is_empty(),
-            "reviewer and rationale are required"
-        );
         let mut candidate_keys = std::collections::HashSet::new();
         for candidate in &self.candidates {
-            candidate.validate()?;
             ensure!(
                 candidate_keys.insert(candidate.key()),
                 "duplicate candidate key"
@@ -330,7 +364,6 @@ impl Review {
             .collect();
         let validate_target =
             |target: &BeliefTarget, field: &str, index: usize, target_field: &str| -> Result<()> {
-                use crate::validation::{Refusal, Segment};
                 if let BeliefTarget::Candidate { candidate_key } = target {
                     if !belief_candidates.contains(candidate_key.as_str()) {
                         return Err(Refusal::undeclared_candidate(

@@ -57,6 +57,7 @@ import Mimir.GraphReadProtocol as Read
 import Mimir.GraphDeletion as Delete
 import Mimir.InferenceProtocol as Inference
 import Mimir.LearningOperations as Learning
+import Mimir.LearningInput as Input
 import Mimir.LearningQueryProtocol as Query
 import Mimir.LearningWire as Wire
 import Mimir.LearningCandidates as C
@@ -214,6 +215,42 @@ module Decode (conversion : Conversion.Contract) where
   ... | no _ = mapResult (λ accepted → learning (Learning.recordExperience accepted expected))
     (required "experience" (L.experienceInput (required "id" uuid)) fields)
 
+```
+
+## Which mistakes can the caller fix before storage?
+
+Read the review as a record, then decode the expected revision. A missing
+reviewer is a structural fault. A blank reviewer is a valid string, so a
+missing revision wins in the latter case. A candidate marked `Working`
+also has a recognized spelling. Advertising only persistent choices helps
+a caller construct a valid review, but using that menu as a decoder would
+hide a missing revision.
+
+Once both fields decode, require room to advance the revision. Then apply
+the review checks that need no stored identities, in the order used by
+`ReviewSchema`. For example, a blank second candidate situation identifies
+`review.candidates[1].situation`. A generic rejection of the parent would
+leave the caller searching every candidate. Keep the exact explanations
+in the fault and its displayed reason so clients receive the same advice.
+Checks that depend on allocated items or stored evidence remain in the
+transaction.
+
+```agda
+  reviewContent : Input.Review → Fault ⊎ Input.Review
+  reviewContent r = V.withField (toList "review") (
+    Validation.result (Validation.at (Validation.key "experience_revision")
+      (Validation.check (Validation.fault [] Validation.staleRevision "experience revision must be positive")
+        ((+ 0) Integer.<? Input.Review.experienceRevision r))) >>= λ _ →
+    Validation.result (Validation.at (Validation.key "reviewer") (C.checkNonblank (Input.Review.reviewer r))) >>= λ _ →
+    Validation.result (Validation.at (Validation.key "rationale") (C.checkNonblank (Input.Review.rationale r))) >>= λ _ →
+    Validation.result (Validation.at (Validation.key "candidates")
+      (Validation.allChecked C.validate (Input.Review.candidates r))) >>= λ _ → inj₂ r)
+
+  admitReview : Input.Review → ℤ → Fault ⊎ Request
+  admitReview r expected with Learning.expectedValid expected
+  ... | false = inj₁ Learning.reviewRevisionFault
+  ... | true = reviewContent r >>= λ checked → inj₂ (learning (Learning.reviewExperience checked expected))
+
   decode : Tools.Tool → V.Object.View → Fault ⊎ Request
   decode Tools.insertBelief fields = required "provenance" validOrigin fields >>= λ origin →
     required "supporting_passage_id" uuid fields >>= λ passage →
@@ -274,7 +311,7 @@ module Decode (conversion : Conversion.Contract) where
   decode Tools.recordExperience fields = required "expected_revision" i64 fields >>= λ expected →
     decodeExperience expected fields
   decode Tools.reviewExperience fields = required "review" L.reviewInput fields >>= λ review →
-    required "expected_review_revision" i64 fields >>= λ expected → inj₂ (learning (Learning.reviewExperience review expected))
+    required "expected_review_revision" i64 fields >>= admitReview review
   decode Tools.pendingExperiences fields = present "project" V.asString fields >>= λ project →
     present "limit" positive fields >>= λ limit → defaulted "exclude_ids" [] (readArray uuid) fields >>= λ excluded →
     inj₂ (learningQuery (Query.pending project limit excluded))
@@ -349,6 +386,16 @@ precedence of competing faults independently of the later fields.
 
 ```agda
   open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+  missingRevisionFirst : ∀ raw r → L.reviewInput raw ≡ inj₂ r →
+    readTool Tools.reviewExperience (V.object ((toList "review" , raw) ∷ [])) ≡
+    inj₁ (Validation.fault (Validation.key "expected_review_revision" ∷ [])
+      Validation.malformedInput "required field is missing")
+  missingRevisionFirst raw r decoded rewrite decoded = refl
+
+  unusableRevisionFirst : ∀ r n → Learning.expectedValid n ≡ false →
+    admitReview r n ≡ inj₁ Learning.reviewRevisionFault
+  unusableRevisionFirst r n invalid rewrite invalid = refl
 
   childFault : ∀ {A B : Set} name (child : V.Value → Fault ⊎ A)
     (rest : A → Fault ⊎ B) (fields : V.Object.View) raw failure →

@@ -89,6 +89,7 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
   -- retain their recovery path and cannot acquire this classification.
   learningValidation : Learning.Failure → Maybe Fault
   learningValidation (Learning.recordFailure failure) = Experience.correctionFault failure
+  learningValidation (Learning.reviewFailure Review.invalidExpected) = just Learning.reviewRevisionFault
   learningValidation (Learning.reviewFailure (Review.invalid fault)) = just fault
   learningValidation (Learning.allocationFailure fault) = just fault
   learningValidation _ = nothing
@@ -129,6 +130,11 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
   finish result with P.project result
   ... | P.success value = inj₂ value
   ... | P.failure cause = inj₁ (operationFailed cause)
+
+  invalidReviewRevisionIsCorrectable : ∀ q →
+    finish (A.learned q (A.Learn.invalidRequest (Learning.reviewFailure Review.invalidExpected))) ≡
+    inj₁ (invalidArguments Learning.reviewRevisionFault)
+  invalidReviewRevisionIsCorrectable q = refl
 
   invalidLearningInputRequestsCorrection : ∀ q failure fault → learningValidation failure ≡ just fault →
     finish (A.learned q (A.Learn.invalidRequest failure)) ≡ inj₁ (invalidArguments fault)

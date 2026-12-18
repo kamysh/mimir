@@ -24,7 +24,7 @@ byte. Run it from a clean checkout using the same tool versions.
 
 The verifier reads the PDF itself. It checks text margins, running headers,
 page numbers, internal link destinations, the printed contents, module bookmarks
-and index entries. It compares all 587 Agda listings with the source in order,
+and index entries. It compares all 590 Agda listings with the source in order,
 ignoring whitespace because long lines wrap. Use the original literate files
 for type checking and for indentation-sensitive code.
 
