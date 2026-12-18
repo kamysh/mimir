@@ -14381,6 +14381,21 @@
       "purpose": "Actual CLI interrupt/terminate delivery while model work is active; checks only owned child cleanup."
     },
     {
+      "path": "crates/mcp/src/protocol.rs",
+      "status": "behavioral-area-mapped-rust-correspondence-open",
+      "proof_boundary_category": "application_protocol",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/McpEnvelope.lagda.md",
+        "spec/Mimir/McpExchange.lagda.md",
+        "spec/Mimir/McpApplicationComposition.lagda.md",
+        "spec/Mimir/McpRuntime.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md"
+      ],
+      "specification_status": "behavior-defined-local-checks",
+      "definitions": []
+    },
+    {
       "path": "crates/mcp/src/transport.rs",
       "status": "behavioral-area-mapped-rust-correspondence-open",
       "proof_boundary_category": "application_protocol",
