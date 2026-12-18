@@ -72,6 +72,50 @@ beliefFields library view = required (toList "key") asString view >>= λ name �
   defaulted (toList "supporting_passage_id") nothing (λ raw → mapResult just (Input.readUUID library raw)) view >>= λ source →
   inj₂ (belief name content memory source)
 
+```
+
+## When does a belief need a supporting passage?
+
+A proposal can repeat a declaration already stored under the same key.
+Only the registry can tell whether the proposal would create a belief.
+Tool discovery must therefore describe `supporting_passage_id` as a UUID
+required for a new belief and leave it out of the unconditional required
+list. A replay must match the stored declaration exactly. Omitting a
+previously supplied passage changes the declaration.
+
+Suppose a review omits both that field and the expected review revision.
+Requiring a passage immediately hides the missing revision. Instead,
+`beliefFields` preserves the omission while the caller completes the
+request. If the belief is new, [preparation](ReviewBeliefPreparation.lagda.md)
+requires the selected indexed passage before publication. A supplied
+`null` is a malformed UUID and fails during decoding. Treating it as
+omission would erase that distinction. Direct belief insertion always
+creates a belief and retains its separate required field.
+
+The following laws apply to every object after its key, content and memory
+type decode. They preserve both the memory type and the passage decision
+regardless of which fields appeared first in the input.
+
+```agda
+omittedPassage : ∀ library fields name content memory →
+  required (toList "key") asString fields ≡ inj₂ name →
+  required (toList "content") asString fields ≡ inj₂ content →
+  defaulted (toList "memory_type") experiential readMemory fields ≡ inj₂ memory →
+  fields (toList "supporting_passage_id") ≡ nothing →
+  beliefFields library fields ≡ inj₂ (belief name content memory nothing)
+omittedPassage library fields name content memory named written typed absent
+  rewrite named | written | typed | absent = refl
+
+malformedPassage : ∀ library fields name content memory raw failure →
+  required (toList "key") asString fields ≡ inj₂ name →
+  required (toList "content") asString fields ≡ inj₂ content →
+  defaulted (toList "memory_type") experiential readMemory fields ≡ inj₂ memory →
+  fields (toList "supporting_passage_id") ≡ just raw →
+  Input.readUUID library raw ≡ inj₁ failure →
+  beliefFields library fields ≡ inj₁ (prependPath (key "supporting_passage_id") failure)
+malformedPassage library fields name content memory raw failure named written typed present invalid
+  rewrite named | written | typed | present | invalid = refl
+
 patternFields : Object.View → Fault ⊎ Candidate
 patternFields view = required (toList "key") asString view >>= λ name →
   required (toList "situation") asString view >>= λ situation →

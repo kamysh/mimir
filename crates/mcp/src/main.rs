@@ -321,6 +321,40 @@ mod admission_tests {
     }
 
     #[test]
+    fn candidate_passage_is_checked_when_present_and_required_for_creation() {
+        use mimir_core::validation::{Code, Segment};
+        let mut args = review_args();
+        args["review"]["candidates"] = json!([
+            {"kind":"pattern","key":"first","situation":"s","approach":"a"},
+            {"kind":"belief","key":"lesson","content":"claim","memory_type":"Fact"}
+        ]);
+        // Only the service can distinguish a new belief from an existing key.
+        admit_tool_arguments("review_experience", &args).unwrap();
+        args.as_object_mut()
+            .unwrap()
+            .remove("expected_review_revision");
+        let missing = refusal("review_experience", args.clone());
+        assert_eq!(
+            missing.path,
+            [Segment::Key("expected_review_revision".into())]
+        );
+        for value in [Value::Null, json!("invalid")] {
+            args["review"]["candidates"][1]["supporting_passage_id"] = value;
+            let invalid = refusal("review_experience", args.clone());
+            assert_eq!(invalid.code, Code::MalformedInput);
+            assert_eq!(
+                invalid.path,
+                [
+                    Segment::Key("review".into()),
+                    Segment::Key("candidates".into()),
+                    Segment::Index(1),
+                    Segment::Key("supporting_passage_id".into())
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn probability_bounds_and_field_diagnostics_follow_the_wire_contract() {
         use mimir_core::validation::{Code, Segment};
         let edge = json!({"from_id":ID,"to_id":ID});
