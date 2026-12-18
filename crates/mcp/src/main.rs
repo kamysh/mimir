@@ -205,6 +205,174 @@ fn tool_result_text(tool: &str, value: &Value) -> serde_json::Result<String> {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    fn refusal(tool: &str, args: Value) -> mimir_core::validation::Fault {
+        admit_tool_arguments(tool, &args)
+            .expect_err("invalid request reached dispatch")
+            .downcast::<Refusal>()
+            .expect("admission must return a structured correction")
+            .fault
+    }
+
+    const ID: &str = "41727370-8047-4e99-91dd-7955a1485bf0";
+
+    fn review_args() -> Value {
+        json!({"review":{"experience_id":ID,"experience_revision":1,"reviewer":"reader","rationale":"observed"},
+            "expected_review_revision":0})
+    }
+
+    #[test]
+    fn revisions_must_fit_and_leave_room_to_advance_before_dispatch() {
+        use mimir_core::validation::{Code, Segment};
+        let experience = json!({"id": ID,"project":"p","context":"c","action":"a","outcome":"success",
+            "source":"tool_result","evidence":["e"]});
+        for (tool, field, mut args) in [
+            (
+                "review_experience",
+                "expected_review_revision",
+                review_args(),
+            ),
+            (
+                "record_experience",
+                "expected_revision",
+                json!({"experience":experience}),
+            ),
+        ] {
+            for revision in [
+                json!(i64::MIN),
+                json!(-1),
+                json!(i64::MAX),
+                json!(1_u64 << 63),
+                json!(u64::MAX),
+            ] {
+                args[field] = revision;
+                let fault = refusal(tool, args.clone());
+                assert_eq!(fault.path, [Segment::Key(field.into())]);
+                assert_eq!(fault.code, Code::InvalidNumber);
+            }
+            args[field] = json!(i64::MAX - 1);
+            admit_tool_arguments(tool, &args).unwrap();
+        }
+        let mut args = review_args();
+        args["review"]["experience_revision"] = json!(1_u64 << 63);
+        let fault = refusal("review_experience", args);
+        assert_eq!(fault.code, Code::InvalidNumber);
+        assert_eq!(
+            fault.path,
+            [
+                Segment::Key("review".into()),
+                Segment::Key("experience_revision".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn decode_both_review_arguments_before_checking_content() {
+        use mimir_core::validation::{Code, Segment};
+        let k = |s: &str| Segment::Key(s.into());
+        let valid = json!({"kind":"pattern","key":"first","situation":"s","approach":"a"});
+        for (field, value, path, code) in [
+            (
+                "experience_revision",
+                json!(0),
+                vec![k("experience_revision")],
+                Code::StaleRevision,
+            ),
+            ("reviewer", json!(" "), vec![k("reviewer")], Code::EmptyText),
+            (
+                "rationale",
+                json!(""),
+                vec![k("rationale")],
+                Code::EmptyText,
+            ),
+            (
+                "candidates",
+                json!([valid,{"kind":"pattern","key":"second","situation":"","approach":"a"}]),
+                vec![k("candidates"), Segment::Index(1), k("situation")],
+                Code::EmptyText,
+            ),
+            (
+                "candidates",
+                json!([{"kind":"belief","key":"claim","content":"x","memory_type":"Working","supporting_passage_id":ID}]),
+                vec![k("candidates"), Segment::Index(0), k("memory_type")],
+                Code::UnsupportedCombination,
+            ),
+        ] {
+            let mut args = review_args();
+            args["review"][field] = value;
+            let fault = refusal("review_experience", args.clone());
+            assert_eq!(fault.path, [vec![k("review")], path].concat());
+            assert_eq!(fault.code, code);
+            args.as_object_mut()
+                .unwrap()
+                .remove("expected_review_revision");
+            let missing = refusal("review_experience", args.clone());
+            assert_eq!(missing.path, [k("expected_review_revision")]);
+            assert_eq!(missing.message, "required field is missing");
+            for (revision, expected) in [
+                (json!(false), Code::MalformedInput),
+                (json!(-1), Code::InvalidNumber),
+            ] {
+                args["expected_review_revision"] = revision;
+                let fault = refusal("review_experience", args.clone());
+                assert_eq!(fault.path, [k("expected_review_revision")]);
+                assert_eq!(fault.code, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn probability_bounds_and_field_diagnostics_follow_the_wire_contract() {
+        use mimir_core::validation::{Code, Segment};
+        let edge = json!({"from_id":ID,"to_id":ID});
+        for (tool, mut args, field) in [
+            ("record_support", edge.clone(), "weight"),
+            ("record_cause", edge.clone(), "weight"),
+            ("record_defeat", edge, "weight"),
+            (
+                "record_contradiction",
+                json!({"id_a":ID,"id_b":ID}),
+                "weight",
+            ),
+            (
+                "add_evidence",
+                json!({"belief_id":ID,"chunk_id":ID}),
+                "weight",
+            ),
+            (
+                "insert_pattern",
+                json!({"situation":"s","approach":"a"}),
+                "success_rate",
+            ),
+        ] {
+            for value in [-1.25, 1.25] {
+                args[field] = json!(value);
+                let fault = refusal(tool, args.clone());
+                assert_eq!(fault.path, [Segment::Key(field.into())]);
+                assert_eq!(fault.code, Code::InvalidNumber);
+                assert_eq!(fault.message, format!("{field} must be between 0 and 1"));
+            }
+        }
+        for (tool, args, reason) in [
+            ("get_belief", json!({}), "required field is missing"),
+            ("record_experience", json!({}), "required field is missing"),
+            ("review_experience", json!({}), "required field is missing"),
+            ("insert_belief", json!({}), "required field is missing"),
+            (
+                "review_experience",
+                json!({"review":{}}),
+                "required field is missing",
+            ),
+            (
+                "list_beliefs",
+                json!({"limit":0}),
+                "limit must be greater than zero",
+            ),
+            ("list_beliefs", json!({"offset":1}), "offset requires limit"),
+        ] {
+            assert_eq!(refusal(tool, args).message, reason);
+        }
+    }
+
     #[test]
     fn repeated_fields_are_rejected_before_their_values_can_be_dispatched() {
         for (request, field) in [
@@ -961,12 +1129,12 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
     for field in fields.iter().copied().chain(singleton) {
         let Some(value) = object.get(field) else {
             if required.is_some_and(|keys| keys.iter().any(|key| key == field)) {
-                return Err(reject(field,format!("Required field '{field}' is missing. Supply it with the type described by tools/list, then resubmit.")).into());
+                return Err(reject(field, "required field is missing".into()).into());
             }
             continue;
         };
         if name == "list_beliefs" && field == "offset" && !object.contains_key("limit") {
-            return Err(reject("offset", "Supply limit with offset.".into()).into());
+            return Err(reject("offset", "offset requires limit".into()).into());
         }
         let property = &properties[field];
         let matches = |kind: &str| match kind {
@@ -1015,7 +1183,7 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
             return Err(Refusal::invalid(
                 Code::InvalidNumber,
                 vec![Segment::Key(field.into())],
-                "Supply a nonnegative integer.",
+                "unsigned field cannot be negative",
             )
             .into());
         }
@@ -1023,21 +1191,26 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
             return Err(Refusal::invalid(
                 Code::InvalidNumber,
                 vec![Segment::Key(field.to_owned())],
-                "Supply a positive count or omit the field to return all matches.",
+                "limit must be greater than zero",
             )
             .into());
         }
-        if field == "expected_revision" {
-            if !value.is_i64() {
-                return Err(Refusal::invalid(
+        if matches!(field, "expected_revision" | "expected_review_revision") {
+            let revision = value.as_i64().ok_or_else(|| {
+                Refusal::invalid(
                     Code::InvalidNumber,
                     vec![Segment::Key(field.into())],
-                    "Revision exceeds the signed integer range.",
+                    "integer exceeds field range",
                 )
-                .into());
+            })?;
+            // An experience update still needs its identity decoded before
+            // checking room to advance. A review has already been decoded.
+            if field == "expected_review_revision" && !(0..i64::MAX).contains(&revision) {
+                return Err(Refusal::invalid(
+                    Code::InvalidNumber, vec![Segment::Key(field.into())],
+                    "Supply a nonnegative review revision with room to advance. Read it with get_learning_review.",
+                ).into());
             }
-            // PublicRequest selects the identity decoder before deciding
-            // whether the revision may advance.
             continue;
         }
         if let Some(number) = value.as_f64() {
@@ -1048,6 +1221,14 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
                     .as_f64()
                     .is_some_and(|maximum| number > maximum)
             {
+                if matches!(field, "weight" | "success_rate") {
+                    return Err(Refusal::invalid(
+                        Code::InvalidNumber,
+                        vec![Segment::Key(field.into())],
+                        format!("{field} must be between 0 and 1"),
+                    )
+                    .into());
+                }
                 return Err(reject(field, format!("Field '{field}' is outside its documented numeric domain. Choose a value admitted by the tool schema and resubmit.")).into());
             }
         }
@@ -1060,17 +1241,6 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
             && value.as_u64().is_none_or(|count| count == 0)
         {
             return Err(reject(field, format!("Field '{field}' must be a positive integer when supplied. Omit it to request all results; zero is invalid.")).into());
-        }
-        if field == "expected_review_revision"
-            && !value
-                .as_i64()
-                .is_some_and(|revision| (0..i64::MAX).contains(&revision))
-        {
-            return Err(reject(
-                field,
-                "Supply a nonnegative revision with room to advance.".into(),
-            )
-            .into());
         }
         match (name, field) {
             ("pending_experiences", "exclude_ids") => {
@@ -1097,9 +1267,6 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
                     order.and_then(|o| o.field(field)),
                     args["expected_revision"] == 0,
                 )?;
-                let review: Review = serde_json::from_value(args["review"].clone())
-                    .map_err(|e| reject("review", e.to_string()))?;
-                checked("review", review.validate())?;
             }
             ("record_experience", "experience") => {
                 learning::decode_record(
@@ -1122,9 +1289,9 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
                         .as_i64()
                         .is_some_and(|n| (1..i64::MAX).contains(&n))
                     {
-                        return Err(reject(
-                            "expected_revision",
-                            "Supply a nonnegative revision with room to advance.".into(),
+                        return Err(Refusal::invalid(
+                            Code::InvalidNumber, vec![Segment::Key("expected_revision".into())],
+                            "A correction requires the current positive revision with room to advance. Read it with get_experience.",
                         )
                         .into());
                     }
@@ -1154,6 +1321,13 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
             }
             _ => {}
         }
+    }
+    // PublicRequest.admitReview checks content only after both
+    // arguments have decoded and the revision can advance.
+    if name == "review_experience" {
+        let review: Review = serde_json::from_value(args["review"].clone())
+            .map_err(|e| reject("review", e.to_string()))?;
+        checked("review", review.validate())?;
     }
     Ok(())
 }

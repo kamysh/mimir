@@ -53,15 +53,31 @@ readUUID conversion raw with UUID.decode conversion raw
 unsigned : ℕ → V.Value → Fault ⊎ ℕ
 unsigned maximum raw = mapResult proj₁ (result (V.uint maximum raw))
 
+```
+
+## Can the parser change a revision error?
+
+A positive integer can arrive in either integer constructor. Both must
+return the same result, including the explanation when the value exceeds
+the signed range. Routing only unsigned values through the range check
+would make the caller's repair depend on the parser. For example, 2⁶³
+is an integer outside the range. A quoted number or a fraction instead
+needs a different type. Negative integers store their magnitude minus one,
+so the same bound admits −2⁶³.
+
+```agda
 i64 : V.Value → Fault ⊎ ℤ
-i64 (V.signed (+ n)) with n ≤? B.powerMinusOne 63
-... | yes bounded = inj₂ (+ n)
-... | no _ = bad "integer exceeds i64 range"
+i64 (V.signed (+ n)) = mapResult +_ (unsigned (B.powerMinusOne 63) (V.unsigned n))
 i64 (V.signed (-[1+ n ])) with n ≤? B.powerMinusOne 63
 ... | yes bounded = inj₂ (-[1+ n ])
-... | no _ = bad "integer exceeds i64 range"
+... | no _ = inj₁ (fault [] invalidNumber "integer exceeds field range")
 i64 (V.unsigned n) = mapResult +_ (unsigned (B.powerMinusOne 63) (V.unsigned n))
 i64 _ = bad "expected i64 integer"
+
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+sameRevision : ∀ n → i64 (V.signed (+ n)) ≡ i64 (V.unsigned n)
+sameRevision n = refl
 
 enum : ∀ {A : Set} → List (String × A) → V.Value → Fault ⊎ A
 enum choices raw = V.asString raw >>= λ text → choose text choices

@@ -410,11 +410,23 @@ fn decode_field(
                     )?;
                 }
             } else if required {
-                return Err(bad(path, "Required field is missing."));
+                return Err(bad(path, "required field is missing"));
             }
             path.pop();
         }
         return Ok(());
+    }
+    // CandidateWire recognizes all memory types. Persistence is a
+    // review rule, applied after decoding the expected revision.
+    if name == "memory_type" && value == "Working" {
+        return Ok(());
+    }
+    if name == "experience_revision" && value.is_u64() && !value.is_i64() {
+        return Err(Refusal::invalid(
+            Code::InvalidNumber,
+            path.clone(),
+            "integer exceeds field range",
+        ));
     }
     let matches = |kind: &str| match kind {
         "integer" if name == "experience_revision" => value.is_i64(),

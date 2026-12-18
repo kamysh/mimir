@@ -76,6 +76,23 @@ data Failure : Set where
   externalFailure : Text → Failure
   allocationFailure : Validation.Fault → Failure
 
+```
+
+## Who can correct an unusable revision?
+
+The caller can read the current review and submit its revision. A negative
+number cannot name a revision and the largest signed revision cannot
+advance. Asking the operator to restore the database in either case sends
+the request to the wrong person. Use the same field fault at admission
+and when translating the operation result. A stale but representable
+revision still needs a comparison with the stored review.
+
+```agda
+reviewRevisionFault : Validation.Fault
+reviewRevisionFault = Validation.fault
+  (Validation.key "expected_review_revision" ∷ []) Validation.invalidNumber
+  "Supply a nonnegative review revision with room to advance. Read it with get_learning_review."
+
 expectedValid : ℤ → Data.Bool.Bool
 expectedValid expected = does ((+ 0) Integer.≤? expected) ∧ does (expected Integer.<? (+ Bounds.i64Maximum))
 
