@@ -521,14 +521,32 @@ async fn review_history_stays_readable_after_candidate_deletion() -> Result<()> 
     )
     .await?;
     let experience_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-    let reviewed = handle_tool_call(
-        &service,
-        "review_experience",
-        &json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"history-fixture","rationale":"publish one candidate",
+    let supported = json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"history-fixture","rationale":"publish one candidate",
             "extracted_items":[],"source_coverage":[{"source_ref":"event/9","status":"unresolved","reason":"untried"}],
-            "candidates":[{"kind":"belief","key":"history-candidate","content":"A stored lesson","memory_type":"Fact","supporting_passage_id":passage_id}]},"expected_review_revision":0}),
-    )
-    .await?;
+            "candidates":[{"kind":"belief","key":"history-candidate","content":"A stored lesson","memory_type":"Fact","supporting_passage_id":passage_id}]},"expected_review_revision":0});
+    let mut unsupported = supported.clone();
+    unsupported["review"]["candidates"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("supporting_passage_id");
+    let before = service.experience_history(experience_id).await?;
+    let refusal = handle_tool_call(&service, "review_experience", &unsupported)
+        .await
+        .unwrap_err()
+        .downcast::<mimir_core::validation::Refusal>()?;
+    use mimir_core::validation::{Code, Segment};
+    ensure!(refusal.fault.code == Code::MissingEvidence);
+    ensure!(
+        refusal.fault.path
+            == [
+                Segment::Key("review".into()),
+                Segment::Key("candidates".into()),
+                Segment::Index(0),
+                Segment::Key("supporting_passage_id".into())
+            ]
+    );
+    ensure!(service.experience_history(experience_id).await? == before);
+    let reviewed = handle_tool_call(&service, "review_experience", &supported).await?;
     let candidate_id = Uuid::parse_str(
         reviewed["candidate_ids"]["history-candidate"]
             .as_str()
