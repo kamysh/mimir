@@ -102,13 +102,13 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   liftFinalization (Finalization.E.done value) = done value
   liftFinalization (Finalization.E.ask effect next) = ask (finalize effect) (λ reply → liftFinalization (next reply))
 
-  finalizeWith : Host.Continuation → (report : R.Report) →
+  finalizeWith : Bool → Host.Continuation → (report : R.Report) →
     Maybe (Acknowledgement.BatchEvidence (R.Report.selectedIds report)) → Script Host.Batch
-  finalizeWith next report confirmation =
-    liftFinalization (Finalization.finish report confirmation) >>= λ observed → done (Host.batch observed next)
+  finalizeWith readDB next report confirmation =
+    liftFinalization (Finalization.finish report confirmation) >>= λ observed → done (Host.batch observed next readDB)
 
   failed : Host.Remedy → R.Report → Text → Revision.Error → Script Host.Batch
-  failed remedy report reason failureValue = finalizeWith (Host.whenCorrected remedy)
+  failed remedy report reason failureValue = finalizeWith false (Host.whenCorrected remedy)
     (record (R.captureSource (Revision.Error.source failureValue) report)
       { status = toList "blocked" ; blockReason = just reason
       ; failureDetail = just (Revision.Error.detail failureValue) }) nothing
@@ -117,7 +117,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   finalReads next original report failure = liftReadback (Readback.finish original report failure
     (map (λ d → Observation.deferred (R.Deferred.identity d) (R.Deferred.revision d))
       (R.Report.deferredReviews report))) >>= λ checked →
-      finalizeWith next (Readback.Readback.observed checked) (Readback.Readback.confirmation checked)
+      finalizeWith true next (Readback.Readback.observed checked) (Readback.Readback.confirmation checked)
 
   data Disposition : Set where
     nextReview heldForRepair : Disposition
@@ -234,8 +234,8 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       ; deferredReviews = map (λ d → R.deferred (Observation.Deferred.identity d) (Observation.Deferred.revision d))
           (Select.Prepared.deferred preparedBatch) }
     dispatch : Select.Disposition → Script Host.Batch
-    dispatch Select.idle = finalizeWith Host.whenWorkArrives (record updated { status = toList "idle" }) nothing
-    dispatch Select.held = finalizeWith Host.whenWorkArrives (record updated
+    dispatch Select.idle = finalizeWith true Host.whenWorkArrives (record updated { status = toList "idle" }) nothing
+    dispatch Select.held = finalizeWith true Host.whenWorkArrives (record updated
       { status = toList "blocked" ; blockReason = just (toList "review_deferred") }) nothing
     dispatch Select.review = revisions clientReady Recovery.scanQueue pins batch [] updated
 
@@ -256,13 +256,13 @@ stage with the original selection in view.
 
 ```agda
     finishTurn : Disposition → Script Host.Batch
-    finishTurn heldForRepair = finalizeWith Host.scan (record report
+    finishTurn heldForRepair = finalizeWith true Host.scan (record report
       { deferredReviews = R.deferred chosenID (Observation.Pin.sourceRevision chosen) ∷ []
       ; status = toList "blocked" ; blockReason = just (toList "review_requires_repair") }) nothing
-    finishTurn nextReview = finalizeWith Host.scan report nothing
-    finishTurn (later queued) = finalizeWith (Host.scheduled (queued ∷ []))
+    finishTurn nextReview = finalizeWith true Host.scan report nothing
+    finishTurn (later queued) = finalizeWith true (Host.scheduled (queued ∷ []))
       (record report { status = toList "partial" ; selectedIds = chosenID ∷ [] }) nothing
-    finishTurn (shared next) = finalizeWith next (record report { status = toList "blocked" }) nothing
+    finishTurn (shared next) = finalizeWith true next (record report { status = toList "blocked" }) nothing
     readProblem : Text → Script Host.Batch
     readProblem detail with Recovery.Entry.task item
     ... | Recovery.prepare = finishTurn (later (Recovery.job chosen turn Recovery.verifySource))
@@ -279,17 +279,17 @@ stage with the original selection in view.
     admitted row (Observation.found _ _ (Observation.pending _ _ _)) with Selection.inScope project row ∧
       does (Observation.stillDeferred? (Observation.deferred chosenID (Observation.Pin.sourceRevision chosen)) row)
     ... | true = runPending row
-    ... | false = finalizeWith Host.scan report nothing
-    admitted row _ = finalizeWith Host.scan report nothing
+    ... | false = finalizeWith true Host.scan report nothing
+    admitted row _ = finalizeWith true Host.scan report nothing
     readResult : Selection.Reply (Selection.current chosenID) → Script Host.Batch
     readResult (inj₁ problem) = readProblem (Revision.Error.detail problem)
-    readResult (inj₂ nothing) = finalizeWith Host.scan report nothing
+    readResult (inj₂ nothing) = finalizeWith true Host.scan report nothing
     readResult (inj₂ (just row)) = admitted row (Observation.observe chosen (just row))
     checkCase : Selection.Reply Selection.previousDeferred → Script Host.Batch
     checkCase (inj₁ problem) = failed (Host.restoreDatabaseSetup (Revision.Error.detail problem))
       report (toList "repair_cases_unavailable") problem
     checkCase (inj₂ held) with Recovery.held chosen held
-    ... | true = finalizeWith Host.scan report nothing
+    ... | true = finalizeWith true Host.scan report nothing
     ... | false = ask (selection (Selection.current chosenID)) readResult
 
   afterClient : Recovery.Selection → R.Report → Reply startClient → Script Host.Batch

@@ -1050,15 +1050,17 @@ $$) {BELIEF_RETURN_COLUMNS}"#
 
     /// Count all Belief vertices. Used by `stats`.
     pub async fn count_beliefs(&self) -> Result<usize> {
-        self.count_vertices(VertexLabel::Belief).await
+        self.count_vertices(&*self.client.lock().await, VertexLabel::Belief)
+            .await
     }
 
     /// Count all Pattern vertices. Used by `stats`.
     pub async fn count_patterns(&self) -> Result<usize> {
-        self.count_vertices(VertexLabel::Pattern).await
+        self.count_vertices(&*self.client.lock().await, VertexLabel::Pattern)
+            .await
     }
 
-    async fn count_vertices(&self, label: VertexLabel) -> Result<usize> {
+    async fn count_vertices(&self, client: &Client, label: VertexLabel) -> Result<usize> {
         let g = &self.graph_name;
         let label = label.label();
         let sql = format!(
@@ -1068,7 +1070,6 @@ FROM ag_catalog.cypher('{g}', $$
   RETURN count(*) AS n
 $$) AS (n ag_catalog.agtype)"#
         );
-        let client = self.client.lock().await;
         let rows = client.query(&sql, &[]).await?;
         if rows.is_empty() {
             return Ok(0);
@@ -1081,14 +1082,24 @@ $$) AS (n ag_catalog.agtype)"#
     /// CONTRADICTS edges are stored bidirectionally, so the returned value is
     /// the raw directed-edge count (logical pairs × 2).
     pub async fn count_edges(&self) -> Result<(usize, usize, usize, usize)> {
-        let supports = self.count_edges_by_label(EdgeLabel::Supports).await?;
-        let defeats = self.count_edges_by_label(EdgeLabel::Defeats).await?;
-        let causes = self.count_edges_by_label(EdgeLabel::Causes).await?;
-        let contradicts = self.count_edges_by_label(EdgeLabel::Contradicts).await?;
+        self.edge_counts_on(&*self.client.lock().await).await
+    }
+
+    async fn edge_counts_on(&self, client: &Client) -> Result<(usize, usize, usize, usize)> {
+        let supports = self
+            .count_edges_by_label(client, EdgeLabel::Supports)
+            .await?;
+        let defeats = self
+            .count_edges_by_label(client, EdgeLabel::Defeats)
+            .await?;
+        let causes = self.count_edges_by_label(client, EdgeLabel::Causes).await?;
+        let contradicts = self
+            .count_edges_by_label(client, EdgeLabel::Contradicts)
+            .await?;
         Ok((supports, defeats, causes, contradicts))
     }
 
-    async fn count_edges_by_label(&self, label: EdgeLabel) -> Result<usize> {
+    async fn count_edges_by_label(&self, client: &Client, label: EdgeLabel) -> Result<usize> {
         let g = &self.graph_name;
         let label = label.label();
         let sql = format!(
@@ -1098,13 +1109,39 @@ FROM ag_catalog.cypher('{g}', $$
   RETURN count(*) AS n
 $$) AS (n ag_catalog.agtype)"#
         );
-        let client = self.client.lock().await;
         let rows = client.query(&sql, &[]).await?;
         if rows.is_empty() {
             return Ok(0);
         }
         let s: &str = rows[0].get("n");
         Ok(s.parse()?)
+    }
+
+    /// One public statistics response must describe a single committed graph.
+    pub(crate) async fn stats(&self) -> Result<crate::MimirStats> {
+        let mut client = self.client.lock().await;
+        let tx = client
+            .build_transaction()
+            .read_only(true)
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let beliefs = self
+            .count_vertices(tx.client(), VertexLabel::Belief)
+            .await?;
+        let patterns = self
+            .count_vertices(tx.client(), VertexLabel::Pattern)
+            .await?;
+        let (supports, defeats, causes, contradicts) = self.edge_counts_on(tx.client()).await?;
+        tx.commit().await?;
+        Ok(crate::MimirStats {
+            beliefs,
+            patterns,
+            supports,
+            defeats,
+            causes,
+            contradicts,
+        })
     }
 
     /// Returns each defeat and when its link was recorded. Legacy links use the epoch.

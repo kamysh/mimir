@@ -10,7 +10,7 @@ import textwrap
 
 HERE = Path(__file__).resolve().parent
 root = HERE.parents[1]
-PDF = HERE / "Mimir-3.5.0.pdf"
+PDF = HERE / "Mimir-4.0.0.pdf"
 
 
 def read(path):

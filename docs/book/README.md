@@ -1,6 +1,6 @@
-# Mimir 3.5.0 — How a team learns from experience
+# Mimir 4.0.0 — How a team learns from experience
 
-[Read the PDF](Mimir-3.5.0.pdf). Page 2 lists each chapter twice, once by the
+[Read the PDF](Mimir-4.0.0.pdf). Page 2 lists each chapter twice, once by the
 page where the story begins and once by the page where its formal rules begin.
 The glossary follows the story. The alphabetical index at the back gives a
 page number for each module. Download the file to use the PDF bookmarks and
@@ -16,7 +16,7 @@ package `pypdfium2` 5.7.0.
 ```sh
 python3 build.py
 python3 verify.py
-git diff --exit-code -- Mimir-3.5.0.pdf
+git diff --exit-code -- Mimir-4.0.0.pdf
 ```
 
 The last command checks that rebuilding produces the committed PDF byte for
@@ -24,7 +24,7 @@ byte. Run it from a clean checkout using the same tool versions.
 
 The verifier reads the PDF itself. It checks text margins, running headers,
 page numbers, internal link destinations, the printed contents, module bookmarks
-and index entries. It compares all 560 Agda listings with the source in order,
+and index entries. It compares all 574 Agda listings with the source in order,
 ignoring whitespace because long lines wrap. Use the original literate files
 for type checking and for indentation-sensitive code.
 

@@ -99,7 +99,36 @@ Reply (spawnConnectionTask _) = ⊤
 module P = Effects.Protocol Effect Reply
 open P using (Script; done; ask; _>>=_)
 
-module Prepare (decimalPort : ℕ → Text) (certificateBlocks : Text → List Text) (unix : Bool) where
+```
+
+A password file selects a connection by the decimal spelling of its
+port. The certificate reader includes the end marker in each block.
+For two certificates followed by stray text, the final text must reach
+the parser too. Discarding it could silently accept a damaged root file.
+Whitespace alone is ignored by the next step. The TLS library owns
+certificate parsing.
+
+```agda
+import Data.Nat.Show as Decimal
+open import Mimir.SourceReview using (_≟Text_)
+open import Relation.Nullary using (yes; no)
+open import Data.List using (reverse; take; length)
+
+decimalPort : ℕ → Text
+decimalPort n = toList (Decimal.show n)
+
+certificateBlocks : Text → List Text
+certificateBlocks = scan []
+  where
+  marker = reverse (toList "-----END CERTIFICATE-----")
+  scan : Text → Text → List Text
+  scan [] [] = []
+  scan acc@(_ ∷ _) [] = reverse acc ∷ []
+  scan acc (x ∷ xs) with take (length marker) (x ∷ acc) ≟Text marker
+  ... | yes _ = reverse (x ∷ acc) ∷ scan [] xs
+  ... | no _ = scan (x ∷ acc) xs
+
+module Prepare (unix : Bool) where
   selectors : Config.Database → Password.Selectors
   selectors config = Password.connection (Config.Database.host config) (decimalPort (Config.Database.port config))
     (Config.Database.dbname config) (Config.Database.user config)

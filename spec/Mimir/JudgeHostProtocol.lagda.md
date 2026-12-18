@@ -344,7 +344,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     completed : ∀ program before after events client report → Built (Config.Runtime.llm settings) program before →
       W.Runs settings configPath before nothing (W.W.start settings configPath mode) events after client report → Dropped client → Executed settings held configPath mode report
     setupFailure : ∀ detail observed events report → BuildFailed (Config.Runtime.llm settings) detail →
-      F.Runs (Finalization.finish (setupReport observed detail) nothing) events report → Executed settings held configPath mode (Host.batch report (Host.whenCorrected (Host.selectWorkingBackend detail)))
+      F.Runs (Finalization.finish (setupReport observed detail) nothing) events report → Executed settings held configPath mode (Host.batch report (Host.whenCorrected (Host.selectWorkingBackend detail)) false)
 
   coreOf : C.Loaded → Core.Config
   coreOf loadedConfiguration = Config.Runtime.core
@@ -361,7 +361,6 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     reportDiagnostic : Text → Effect
     reportDatabaseOutage : Text → Effect
     reportDatabaseRecovery : Effect
-    confirmDatabaseReadback : WorkSubscription → Effect
     subscribeWork waitForReconnect : Effect
     queueAction clearAction probeRemedy : Host.Remedy → Effect
     waitForRepair : WakeCondition → Maybe WorkSubscription → Effect
@@ -381,13 +380,12 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   Reply (reportDiagnostic _) = ⊤
   Reply (reportDatabaseOutage _) = ⊤
   Reply reportDatabaseRecovery = ⊤
-  Reply (confirmDatabaseReadback _) = Bool
   Reply subscribeWork = SubscriptionFailure ⊎ WorkSubscription
   Reply (waitForWork _) = Text ⊎ WorkWake
   Reply (dropWorkSubscription _) = ⊤
   Reply (queueAction remedy) = ⊤
   Reply (clearAction remedy) = ⊤
-  Reply (probeRemedy _) = Bool
+  Reply (probeRemedy _) = Text ⊎ ⊤
   Reply (waitForRepair condition subscription) = RepairWake condition subscription
   Reply waitForReconnect = ReconnectWake
   module P = Effects.Protocol Effect Reply
@@ -412,7 +410,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   emit false output = ask (stdout output) done
 
   failed : Bool → Output → Host.Exit → Host.Continuation → Script Host.Outcome
-  failed watch output code next = emit watch output >>= λ _ → done (Host.outcome code next)
+  failed watch output code next = emit watch output >>= λ _ → done (Host.outcome false code next)
 
   pathProblem : SP.Error → Text
   pathProblem SP.xdgRelative = toList "XDG_STATE_HOME must be an absolute path. Correct it or select an absolute state directory."
@@ -462,7 +460,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterConfig mode watch (inj₁ detail) = persistBlocked (toList "invalid_config") detail >>= λ _ → announce watch
     where
     announce : Bool → Script Host.Outcome
-    announce true = ask (reportDiagnostic detail) (λ _ → done (Host.outcome Host.invalidConfig (Host.whenCorrected (Host.correctConfiguration detail))))
+    announce true = ask (reportDiagnostic detail) (λ _ → done (Host.outcome false Host.invalidConfig (Host.whenCorrected (Host.correctConfiguration detail))))
     announce false = ask (reportDiagnostic detail) (λ _ → failed false (invalidConfig detail) Host.invalidConfig (Host.whenCorrected (Host.correctConfiguration detail)))
   afterConfig mode watch (inj₂ loadedConfiguration) = ask (prepareLog loadedConfiguration) (afterLog mode watch loadedConfiguration)
 
@@ -511,8 +509,8 @@ path therefore has to lead back through subscription and a new look at the backl
 
   recheck : Maybe WorkSubscription → Host.Remedy → Script WatchState
   recheck subscription remedy = ask (probeRemedy remedy) λ where
-    true → resumeCorrected subscription remedy
-    false → resetSubscription subscription
+    (inj₂ tt) → resumeCorrected subscription remedy
+    (inj₁ _) → resetSubscription subscription
 
   recheckCondition : WakeCondition → Maybe WorkSubscription → Script WatchState
   recheckCondition (corrected remedy) subscription = recheck subscription remedy
@@ -566,24 +564,24 @@ to follow that particular wake.
   serve subscription (item ∷ rest) = serving subscription rest (once (Recovery.runEntry item) true)
 
   afterWatch : WorkSubscription → Host.Outcome → WatchState
-  afterWatch subscription (Host.outcome _ (Host.scheduled work)) = serve subscription work
-  afterWatch subscription (Host.outcome _ Host.whenDatabaseReturns) = controlling
+  afterWatch subscription (Host.outcome _ _ (Host.scheduled work)) = serve subscription work
+  afterWatch subscription (Host.outcome _ _ Host.whenDatabaseReturns) = controlling
     (ask (dropWorkSubscription subscription) (λ _ → restartDatabase (toList "Database connection unavailable during review work.")))
-  afterWatch subscription (Host.outcome _ Host.whenProviderAvailable) =
+  afterWatch subscription (Host.outcome _ _ Host.whenProviderAvailable) =
     controlling (await providerAvailable (just subscription))
-  afterWatch subscription (Host.outcome _ Host.scan) = watching subscription (once Recovery.scanQueue true)
-  afterWatch subscription (Host.outcome _ Host.whenWorkArrives) =
+  afterWatch subscription (Host.outcome _ _ Host.scan) = watching subscription (once Recovery.scanQueue true)
+  afterWatch subscription (Host.outcome _ _ Host.whenWorkArrives) =
     controlling (ask (waitForWork subscription) (afterWork subscription))
-  afterWatch subscription (Host.outcome _ Host.whenLockReleased) =
+  afterWatch subscription (Host.outcome _ _ Host.whenLockReleased) =
     controlling (await lockReleased (just subscription))
-  afterWatch subscription (Host.outcome _ (Host.whenProviderResets time)) =
+  afterWatch subscription (Host.outcome _ _ (Host.whenProviderResets time)) =
     controlling (await (providerReset time) (just subscription))
-  afterWatch subscription (Host.outcome _ (Host.whenCorrected remedy)) =
+  afterWatch subscription (Host.outcome _ _ (Host.whenCorrected remedy)) =
     controlling (requestCorrection (just subscription) remedy)
 
   afterTurn : WorkSubscription → List Recovery.Entry → Host.Outcome → WatchState
-  afterTurn subscription rest (Host.outcome _ Host.scan) = serve subscription rest
-  afterTurn subscription rest (Host.outcome _ (Host.scheduled later)) = serve subscription (rest ++ later)
+  afterTurn subscription rest (Host.outcome _ _ Host.scan) = serve subscription rest
+  afterTurn subscription rest (Host.outcome _ _ (Host.scheduled later)) = serve subscription (rest ++ later)
   afterTurn subscription rest result = afterWatch subscription result
 
   -- One eligible peer has finished. Work it adds behind the target cannot
@@ -591,7 +589,7 @@ to follow that particular wake.
   peerCannotPostpone : ∀ subscription {target ahead queue} →
     Recovery.BeforeTurn target ahead queue → ∀ later code →
     Σ (List Recovery.Entry) (λ remaining → Recovery.BeforeTurn target ahead remaining ×
-      afterTurn subscription queue (Host.outcome code (Host.scheduled later)) ≡ serve subscription remaining)
+      afterTurn subscription queue (Host.outcome false code (Host.scheduled later)) ≡ serve subscription remaining)
   peerCannotPostpone subscription order later code = _ , Recovery.appendPreservesTurn order later , refl
 
   data WatchStep : Set where
@@ -634,7 +632,6 @@ to follow that particular wake.
     diagnostic : ∀ detail → Receipt (reportDiagnostic detail) tt
     outageDiagnostic : ∀ detail → Receipt (reportDatabaseOutage detail) tt
     recoveryDiagnostic : Receipt reportDatabaseRecovery tt
-    databaseReadback : ∀ subscription ready → Receipt (confirmDatabaseReadback subscription) ready
     subscribed : ∀ result → Receipt subscribeWork result
     subscriptionDropped : ∀ subscription → Receipt (dropWorkSubscription subscription) tt
     workEvent : ∀ subscription event → Receipt (waitForWork subscription) event
@@ -719,20 +716,32 @@ as a new outage would turn an availability problem into a flood of notices.
 repetitions. Only evidence of recovery can close the recorded episode.
 
 ```agda
+```
+
+## Which event ends a database outage?
+
+An idle scan that actually read the queue demonstrates reachability.
+Starting a client or fixing its configuration alone says nothing about
+PostgreSQL. Carry the observation from batch selection to the outcome.
+A subsequent disconnect overrides an earlier read in the same batch.
+Only a disrupted session can enter the verified phase and its next step
+consumes that phase. Polling an independent flag here could acknowledge
+an unrelated connection. For other prerequisites use the success or
+error of the check for the named remedy, never a free readiness flag.
+
+```agda
   nextSession : SessionState → SessionNext
   nextSession (verified , state) = awaitSession reportDatabaseRecovery (λ _ → available , state)
-  nextSession (disrupted , watching subscription (done (Host.outcome code Host.whenDatabaseReturns))) =
+  nextSession (disrupted , watching subscription (done (Host.outcome _ code Host.whenDatabaseReturns))) =
     advanceSession (disrupted , failedReadback subscription)
-  nextSession (disrupted , serving subscription rest (done (Host.outcome code Host.whenDatabaseReturns))) =
+  nextSession (disrupted , serving subscription rest (done (Host.outcome _ code Host.whenDatabaseReturns))) =
     advanceSession (disrupted , failedReadback subscription)
-  nextSession (disrupted , watching subscription (done result)) =
-    awaitSession (confirmDatabaseReadback subscription) λ where
-      true → verified , afterWatch subscription result
-      false → disrupted , afterWatch subscription result
-  nextSession (disrupted , serving subscription rest (done result)) =
-    awaitSession (confirmDatabaseReadback subscription) λ where
-      true → verified , afterTurn subscription rest result
-      false → disrupted , afterTurn subscription rest result
+  nextSession (disrupted , watching subscription (done result)) with Host.Outcome.readDatabase result
+  ... | true = advanceSession (verified , afterWatch subscription result)
+  ... | false = advanceSession (disrupted , afterWatch subscription result)
+  nextSession (disrupted , serving subscription rest (done result)) with Host.Outcome.readDatabase result
+  ... | true = advanceSession (verified , afterTurn subscription rest result)
+  ... | false = advanceSession (disrupted , afterTurn subscription rest result)
   nextSession (episode , state) = gate episode (nextWatch state)
 
   data SessionTransition : SessionState → Maybe P.Event → SessionState → Set where

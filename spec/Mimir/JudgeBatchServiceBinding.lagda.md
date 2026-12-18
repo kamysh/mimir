@@ -73,6 +73,7 @@ module Bound (conversion : Conversion.Contract) (format : Encoding.Formatting)
   error (Scope.sourceFailure captured) = Revision.error (Source.display captured) (just captured)
   error (Scope.malformedReview value failure) = sourceError "invalid review arguments" value failure
   error (Scope.malformedState value failure) = sourceError "invalid experience state" value failure
+  error (Scope.undeclared args failure) = Revision.error (Revision.Display.fault display failure) nothing
   error (Scope.invalidReviewSchema failure) = Revision.error (Revision.Display.fault display failure) nothing
 
   current : Scope.Failure ⊎ V.Value → Revision.Error ⊎ Maybe Observation.Snapshot

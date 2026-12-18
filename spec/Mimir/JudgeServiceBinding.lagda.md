@@ -51,6 +51,7 @@ import Mimir.ApplicationStore as Store
 import Mimir.StructuredValue as V
 import Mimir.Validation as Validation
 import Mimir.McpErrors as Errors
+import Data.Empty
 import Mimir.SourceFailure as Source
 import Mimir.RpcReply
 import Mimir.JudgeMcpLifecycle as Client
@@ -67,21 +68,21 @@ module Bind (conversion : Conversion.Contract) (format : Encoding.Formatting)
   module T = Transport conversion
   module W = Wire conversion
   module J = JSON conversion
-  module H = Handler.Run environment format conversion using (Handled; Success; successHasSource)
+  module H = Handler.Run environment format conversion using (Handled; Success; successHasSource; invalidArguments)
   module A = Application.Run environment using (Event)
 
   applicationCode : V.Value → Bool
   applicationCode (V.signed n) = does (n Integer.≟ -[1+ 31999 ])
   applicationCode _ = false
 
-  refusal : Errors.Refusal → Scope.Failure
-  refusal (Errors.refusal Errors.invalidInput detail) = Scope.rejected (Revision.Display.fault display detail)
-  refusal (Errors.refusal Errors.candidateConflict detail) = Scope.candidateConflict (Revision.Display.fault display detail)
-  refusal (Errors.refusal Errors.undeclaredCandidate detail) = Scope.rejected (Revision.Display.fault display detail)
+  refusal : V.Value → Errors.Refusal → Scope.Failure
+  refusal args (Errors.refusal Errors.invalidInput detail) = Scope.rejected (Revision.Display.fault display detail)
+  refusal args (Errors.refusal Errors.candidateConflict detail) = Scope.candidateConflict (Revision.Display.fault display detail)
+  refusal args (Errors.refusal Errors.undeclaredCandidate detail) = Scope.undeclared args detail
 
-  application : Catalog.Tool → V.Value → Scope.Failure
-  application tool value with applicationCode (Scope.get "code" value) | Errors.decodeRefusal (Scope.get "data" value)
-  ... | true | inj₂ detail = refusal detail
+  application : Catalog.Tool → V.Value → V.Value → Scope.Failure
+  application tool args value with applicationCode (Scope.get "code" value) | Errors.decodeRefusal (Scope.get "data" value)
+  ... | true | inj₂ detail = refusal args detail
   ... | _ | _ = Scope.application (Display.applicationFailure errors value)
 
   fieldPath : V.Value → Text
@@ -110,12 +111,12 @@ module Bind (conversion : Conversion.Contract) (format : Encoding.Formatting)
   ... | just failure = inj₁ failure
   ... | nothing = inj₂ value
 
-  decode : Catalog.Tool → C.Outcome → Scope.Failure ⊎ V.Value
-  decode tool (C.transportFailure failure) = inj₁ (Scope.transport (Validation.Fault.explanation failure))
-  decode tool (C.syntaxFailure failure) = inj₁ (Scope.invalidResponse (Validation.Fault.explanation failure))
-  decode tool (C.protocolFailure failure) = inj₁ (Scope.invalidResponse (Display.protocolFailure errors failure))
-  decode tool (C.applicationFailure value) = inj₁ (application tool value)
-  decode tool (C.success value) = toolResult (W.tool value)
+  decode : Catalog.Tool → V.Value → C.Outcome → Scope.Failure ⊎ V.Value
+  decode tool args (C.transportFailure failure) = inj₁ (Scope.transport (Validation.Fault.explanation failure))
+  decode tool args (C.syntaxFailure failure) = inj₁ (Scope.invalidResponse (Validation.Fault.explanation failure))
+  decode tool args (C.protocolFailure failure) = inj₁ (Scope.invalidResponse (Display.protocolFailure errors failure))
+  decode tool args (C.applicationFailure value) = inj₁ (application tool args value)
+  decode tool args (C.success value) = toolResult (W.tool value)
 
   params : Catalog.Tool → V.Value → V.Value
   params tool args = Encoding.object (("name" , V.string (toList (Catalog.wireName tool))) ∷ ("arguments" , args) ∷ [])
@@ -125,7 +126,7 @@ module Bind (conversion : Conversion.Contract) (format : Encoding.Formatting)
       Client.Runs (Client.ask Client.randomHexID Client.done) allocationEvents (inj₂ id) →
       T.With.Pending.Runs diagnostics id
         (T.With.Pending.start diagnostics id (toList "tools/call") (params tool args)) events outcome →
-      decode tool outcome ≡ reply → ClientCall tool args (just id) reply
+      decode tool args outcome ≡ reply → ClientCall tool args (just id) reply
     allocationFailed : ∀ events failure →
       Client.Runs (Client.ask Client.randomHexID Client.done) events (inj₁ failure) →
       ClientCall tool args nothing (inj₁ (Scope.transport failure))
@@ -140,8 +141,19 @@ connects the abstract outcome to what the client actually issued. Read
 the stored revision remains a separate read.
 
 ```agda
+  open import Data.Unit using (⊤)
+
+  RefusalReceipt : Catalog.Tool → V.Value → Maybe Text → Scope.Failure → Set
+  RefusalReceipt tool args (just id) (Scope.undeclared rejected fault) =
+    Data.Product._×_ (rejected ≡ args)
+      (Data.Product.Σ Store.World (λ before → Data.Product.Σ (List A.Event) (λ events →
+        H.Handled (Envelope.identity true (V.string id)) (Envelope.literal (Catalog.wireName tool))
+          args before events (inj₁ (H.invalidArguments fault)) before)))
+  RefusalReceipt _ _ nothing (Scope.undeclared _ _) = Data.Empty.⊥
+  RefusalReceipt _ _ _ _ = ⊤
+
   data Publication (tool : Catalog.Tool) (args : V.Value) : Maybe Text → Scope.Failure ⊎ V.Value → Set where
-    failed : ∀ id failure → Publication tool args id (inj₁ failure)
+    failed : ∀ id failure → RefusalReceipt tool args id failure → Publication tool args id (inj₁ failure)
     succeeded : ∀ id before after events value → H.Handled (Envelope.identity true (V.string id))
       (Envelope.literal (Catalog.wireName tool)) args before events (inj₂ value) after →
       Publication tool args (just id) (inj₂ value)

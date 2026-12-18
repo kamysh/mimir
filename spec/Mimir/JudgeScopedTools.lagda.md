@@ -113,6 +113,7 @@ within lower upper actual = does (lower ≤? actual) ∧ does (actual ≤? upper
 data Failure : Set where
   rejected needsUserDecision invalidResponse transport application candidateConflict : Text → Failure
   malformedReview malformedState : V.Value → Validation.Fault → Failure
+  undeclared : V.Value → Validation.Fault → Failure
   invalidReviewSchema : Validation.Fault → Failure
   sourceFailure : Source.Failure → Failure
 
@@ -163,11 +164,36 @@ module For (conversion : Conversion.Contract) (format : Encoding.Formatting) (se
     (inj₁ error) → done (inj₁ error)
     (inj₂ value) → done (inj₂ (visible project value))
 
+```
+
+## Refuse a bad reference before sending the review
+
+A procedure key can be declared correctly and still be the wrong
+target for a belief assessment. Run the shared review checks after
+pinning the reviewer and before issuing a tool call. No fresh item
+identities are allocated here. The shape check reads the assessments
+and candidate declarations directly. Source assignment is a later step.
+Carry the original request with its indexed fault so the correction
+step cannot substitute a different review.
+
+```agda
+  localReview : LearningInput.Review → Review.Review
+  localReview r = record (LearningInput.canonicalReview r []
+    (Data.List.map LearningInput.Assessment.value (LearningInput.Review.assessments r)))
+    { reviewer = toList "mimir-judge" }
+
+  submissionFailure : V.Value → Validation.Fault → Failure
+  submissionFailure args fault with Validation.code fault
+  ... | Validation.missingReference = undeclared args fault
+  ... | _ = invalidReviewSchema fault
+
   reviewed : V.Value → LearningInput.Review → Script (Failure ⊎ V.Value)
   reviewed args requestedReview with does (LearningInput.Review.experienceID requestedReview ≟UUID selectedID) ∧
     does (LearningInput.Review.experienceRevision requestedReview Integer.≟ Observation.Snapshot.revision selected)
   ... | false = done (inj₁ (rejected (toList "review is outside pinned revision")))
-  ... | true = done (inj₂ (put "review"
+  ... | true with Validation.at (Validation.key "review") (Review.validateReview (localReview requestedReview))
+  ...   | Validation.rejected fault _ = done (inj₁ (submissionFailure args fault))
+  ...   | Validation.accepted _ = done (inj₂ (put "review"
     (put "reviewer" (V.string (toList "mimir-judge")) (get "review" args)) args))
 
   reviewArguments : V.Value → Script (Failure ⊎ V.Value)
