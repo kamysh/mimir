@@ -972,12 +972,12 @@ reply to a citation lookup therefore cannot stand for a ranking result.
   searchNext (retrieving include per state@(Retrieval.neighbors _ _ _ _ _ _)) = SearchRecovery.Next.perform (retrieval state)
     (λ reply → retrieving include per (Retrieve.advance state reply))
 
-  searchMachine : SearchRecovery.Machine
-  searchMachine = record { State = SearchPhase ; next = searchNext }
+  searchMachine : SearchRecovery.Machine SearchPhase
+  searchMachine = record { next = searchNext }
   module SearchProof = SearchRecovery.ReadOnlyMachine searchMachine (λ _ _ _ _ observed → proj₁ observed)
     (λ _ _ same → same) (λ _ _ → refl)
 
-  searchOperation : SearchRecovery.Recoverable SearchRequest
+  searchOperation : SearchProof.RecoverableFor SearchRequest
   searchOperation = SearchProof.readOnly (λ request → retrieving
     (SearchRequest.includeEvidence request) (SearchRequest.evidencePerBelief request)
     (Retrieval.overlay (Retrieval.request (SearchRequest.query request) (SearchRequest.limit request)
@@ -999,12 +999,12 @@ reply to a citation lookup therefore cannot stand for a ranking result.
   contextNext state@(Context.patternResults _ _) = ContextRecovery.Next.perform state (LearningContext.advance state)
   contextNext state@(Context.assessmentGroups _ _ _) = ContextRecovery.Next.perform state (LearningContext.advance state)
 
-  contextMachine : ContextRecovery.Machine
-  contextMachine = record { State = Context.State ; next = contextNext }
+  contextMachine : ContextRecovery.Machine Context.State
+  contextMachine = record { next = contextNext }
   module ContextProof = ContextRecovery.ReadOnlyMachine contextMachine (λ _ _ _ _ same → proj₁ same)
     (λ _ _ same → same) (λ _ _ → refl)
   ContextInput = Text × Text × Maybe ℕ
-  contextOperation : ContextRecovery.Recoverable ContextInput
+  contextOperation : ContextProof.RecoverableFor ContextInput
   contextOperation = ContextProof.readOnly (λ { (query , project , limit) →
     LearningContext.begin (Context.contextRequest query project limit embeddingsEnabled) })
 
@@ -1113,7 +1113,7 @@ run and what progress can be represented.
     searchPhase : (request : SearchRequest) → OperationRequest
     contextPhase : (input : ContextInput) → OperationRequest
 
-  Certificate : OperationRequest → Set₁
+  Certificate : OperationRequest → Set
   Certificate (reembeddingPhase ids material) = Reembed.R.Recoverable ids material ⊤
   Certificate (learningDiscardPhase q tx reason guidance) = LearningDiscard.R.Recoverable q tx reason guidance ⊤
   Certificate capabilityPhase = Capability.Recoverable ⊤
@@ -1137,8 +1137,8 @@ run and what progress can be represented.
   Certificate (learningPreparationPhase q) = LearningRecovery.P.Recoverable q ⊤
   Certificate (learningPublicationPhase q tx proposed value materials) = LearningRecovery.Commit.R.Recoverable q tx proposed value materials ⊤
   Certificate (queryPhase request) = QueryRecovery.Recoverable Query.Request
-  Certificate (searchPhase request) = SearchRecovery.Recoverable SearchRequest
-  Certificate (contextPhase input) = ContextRecovery.Recoverable ContextInput
+  Certificate (searchPhase request) = SearchProof.RecoverableFor SearchRequest
+  Certificate (contextPhase input) = ContextProof.RecoverableFor ContextInput
 
   operation : (request : OperationRequest) → Certificate request
   operation (reembeddingPhase ids material) = Reembed.recovery ids material
