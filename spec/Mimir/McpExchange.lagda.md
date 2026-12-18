@@ -75,6 +75,12 @@ afterTool identityValue (inj₂ value) = respond identityValue (ok (Envelope.Ide
 
 ## When can a tool run?
 
+A client can use the same correction across versions if the code, ID and
+instruction agree. Use the literal diagnostic in each branch below. For
+example an invalid ID requires a string or integer, whereas an invalid
+envelope requires a version and method. A generic parse error would give
+the caller the wrong action.
+
 An ID lets the client associate a result with the operation it requested.
 For example, a deletion sent without an ID must return invalid request
 (−32600) with a null response ID before any handler runs. Inventing an ID

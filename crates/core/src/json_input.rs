@@ -4,57 +4,92 @@ use serde_json::Value;
 // corrected before dispatch, including inside a review or candidate object.
 pub struct RequestJson(pub Value);
 
+// Keep encounter order from this same parse. A sorted JSON map cannot
+// identify the first unknown tool argument. No order metadata is stored.
+pub struct OrderedRequest {
+    pub value: Value,
+    pub argument_order: Vec<String>,
+    keys: Vec<String>,
+    arguments: Vec<String>,
+}
+
+impl OrderedRequest {
+    fn leaf(value: Value) -> Self {
+        Self {
+            value,
+            argument_order: Vec::new(),
+            keys: Vec::new(),
+            arguments: Vec::new(),
+        }
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for RequestJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        OrderedRequest::deserialize(deserializer).map(|request| Self(request.value))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OrderedRequest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = RequestJson;
+            type Value = OrderedRequest;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str("JSON with each object field supplied once")
             }
             fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RequestJson(Value::Null))
+                Ok(OrderedRequest::leaf(Value::Null))
             }
             fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(RequestJson(Value::Bool(value)))
+                Ok(OrderedRequest::leaf(Value::Bool(value)))
             }
             fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                Ok(RequestJson(value.into()))
+                Ok(OrderedRequest::leaf(value.into()))
             }
             fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(RequestJson(value.into()))
+                Ok(OrderedRequest::leaf(value.into()))
             }
             fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
                 serde_json::Number::from_f64(value)
-                    .map(|number| RequestJson(Value::Number(number)))
+                    .map(|number| OrderedRequest::leaf(Value::Number(number)))
                     .ok_or_else(|| E::custom("JSON numbers must be finite"))
             }
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(RequestJson(Value::String(value.into())))
+                Ok(OrderedRequest::leaf(Value::String(value.into())))
             }
             fn visit_seq<A: serde::de::SeqAccess<'de>>(
                 self,
                 mut sequence: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut values = Vec::new();
-                while let Some(RequestJson(value)) = sequence.next_element()? {
+                while let Some(OrderedRequest { value, .. }) = sequence.next_element()? {
                     values.push(value);
                 }
-                Ok(RequestJson(Value::Array(values)))
+                Ok(OrderedRequest::leaf(Value::Array(values)))
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
                 mut object: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut values = serde_json::Map::new();
+                let mut order = OrderedRequest::leaf(Value::Null);
                 while let Some(key) = object.next_key::<String>()? {
                     if values.contains_key(&key) {
                         return Err(serde::de::Error::custom(format!("Field '{key}' was supplied more than once. Keep one intended value and resubmit")));
                     }
-                    let RequestJson(value) = object.next_value()?;
+                    let child: OrderedRequest = object.next_value()?;
+                    order.keys.push(key.clone());
+                    match key.as_str() {
+                        "arguments" => order.arguments = child.keys,
+                        "params" => order.argument_order = child.arguments,
+                        _ => {}
+                    }
+                    let value = child.value;
                     values.insert(key, value);
                 }
-                Ok(RequestJson(Value::Object(values)))
+                order.value = Value::Object(values);
+                Ok(order)
             }
         }
         deserializer.deserialize_any(Visitor)

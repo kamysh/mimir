@@ -22,6 +22,7 @@ through dispatch before considering the printed result.
 -- behavior. Terminal alignment/float formatting is a standard formatter boundary.
 module Mimir.CLI where
 
+import Data.Empty
 open import Data.Bool using (Bool; true; false; not; _∧_; _∨_)
 open import Data.Float.Base using (Float; _<ᵇ_)
 open import Data.List using (List; []; _∷_; _++_; map; take; length)
@@ -156,16 +157,42 @@ deduplicate = go []
   ... | true = go seen rest
   ... | false = value ∷ go (value ∷ seen) rest
 
+-- Omission is unlimited. An explicit count must be positive before
+-- configuration or database work. Keeping just zero as a valid parsed
+-- count would let list and patterns project an empty page instead.
+selection : Command → Maybe ℕ
+selection (service (list _ n)) = n
+selection (service (patterns _ n)) = n
+selection (service (query _ n _ _ _)) = n
+selection (service (docQuery _ _ n)) = n
+selection _ = nothing
+
 data Parsed : Set where
   help version : Parsed
   invalid : Bool → Parsed -- first OS argument is exactly "judge"
-  parsedCommand : Command → Parsed
+  parsedCommand : (c : Command) → Ranking.validSelection (selection c) ≡ true → Parsed
+
+checkedCount : ∀ c b → Ranking.validSelection (selection c) ≡ b → Parsed
+checkedCount c true proof = parsedCommand c proof
+checkedCount c false _ = invalid false
+
+admitCount : Command → Parsed
+admitCount c = checkedCount c _ refl
 
 parseExit : Parsed → Maybe ℕ
 parseExit help = just 0
 parseExit version = just 0
 parseExit (invalid _) = just 2
-parseExit (parsedCommand _) = nothing
+parseExit (parsedCommand _ _) = nothing
+
+zeroRejected : ∀ c b (proof : Ranking.validSelection (selection c) ≡ b) →
+  false ≡ b → parseExit (checkedCount c b proof) ≡ just 2
+zeroRejected c true proof ()
+zeroRejected c false proof _ = refl
+
+zeroCannotDispatch : ∀ c → selection c ≡ just zero → parseExit (admitCount c) ≡ just 2
+zeroCannotDispatch c eq = zeroRejected c _ refl
+  (Relation.Binary.PropositionalEquality.cong Ranking.validSelection (Relation.Binary.PropositionalEquality.sym eq))
 
 module Run (conversion : Library.Contract) (environment : Application.Environment) (format : Encoding.Formatting) where
   module A = Application.Run environment using (Result; inferred; readResult)
@@ -287,4 +314,65 @@ passageRow h = Passage.Hit.identity h , h
 
 canGroundHit : ∀ h → Data.Product.proj₁ (passageRow h) ≡ Passage.Hit.identity h
 canGroundHit h = refl
+```
+
+## Installing a compatible pair
+
+Stage both programs in the destination filesystem and check any existing
+configuration with the staged command. A failure here leaves the old
+installation alone. Serialize replacement and preserve both prior paths,
+including absence, before publishing either program. If the second rename
+fails, restore the first path. For a new installation that means removing
+the first program. This is rollback on failure, not atomic visibility of
+two independent directory entries. A reader can see an intermediate pair.
+Keep recovery material if rollback fails or the installer dies and refuse
+to start a competing installation. The operator can inspect the saved
+paths before retrying. A single atomic directory switch would require
+changing the existing binary layout and the way clients locate programs.
+
+Registration follows installation. A successful lookup preserves the
+existing entry. Only an explicit missing-server diagnostic permits addition.
+A client that cannot open its configuration has not proved absence.
+Report an inconclusive lookup or failed addition without undoing the pair.
+When no client was requested the installation ends with the second rename.
+
+```agda
+module Installation where
+  data Preparation : Set where
+    blocked staged : Preparation
+  data Replacement : Set where
+    firstFailed secondFailedRestored secondFailedUncertain installed : Replacement
+  data Lookup : Set where
+    omitted present absent inconclusive : Lookup
+  data Outcome : Set where
+    unchanged needsRecovery complete registrationBlocked addServer : Outcome
+
+  decide : Preparation → Replacement → Lookup → Outcome
+  decide blocked _ _ = unchanged
+  decide staged firstFailed _ = unchanged
+  decide staged secondFailedRestored _ = unchanged
+  decide staged secondFailedUncertain _ = needsRecovery
+  decide staged installed omitted = complete
+  decide staged installed present = complete
+  decide staged installed absent = addServer
+  decide staged installed inconclusive = registrationBlocked
+
+  additionRequiresAbsence : ∀ p r l → decide p r l ≡ addServer →
+    (p ≡ staged) × ((r ≡ installed) × (l ≡ absent))
+  additionRequiresAbsence blocked _ _ ()
+  additionRequiresAbsence staged firstFailed _ ()
+  additionRequiresAbsence staged secondFailedRestored _ ()
+  additionRequiresAbsence staged secondFailedUncertain _ ()
+  additionRequiresAbsence staged installed omitted ()
+  additionRequiresAbsence staged installed present ()
+  additionRequiresAbsence staged installed absent _ = refl , refl , refl
+  additionRequiresAbsence staged installed inconclusive ()
+
+  finish : Outcome → Bool → Outcome
+  finish addServer true = complete
+  finish addServer false = registrationBlocked
+  finish other _ = other
+
+  uncertainRetainsRecovery : ∀ l ok → finish (decide staged secondFailedUncertain l) ok ≡ needsRecovery
+  uncertainRetainsRecovery l ok = refl
 ```

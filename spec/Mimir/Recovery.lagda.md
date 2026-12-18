@@ -294,32 +294,43 @@ module Evaluate {S : Set} {rule : S → Next S} {allow : Allowance}
   ... | x , m , ok = issue eq (realizes (more x m ok) ((e , x) ∷ h))
 ```
 
-We calculate the prerequisites for success backwards through the
-specified decisions. At a leaf the operation's own success predicate
-applies. At a read or write, the selected reply determines the remaining
-prerequisites. This lets a provider failure permit lexical search while
-a required storage failure prevents it. Requiring every external reply
-to be successful would exclude supported fallback paths. No execution
-of the registered machine is a premise of this calculation.
+## Coverage without assuming a successful leaf
 
-For a concrete retry the store must be able to perform the selected
-effects in order. `Applied` records just that evidence. `retryCompletes`
-constructs the successful run and establishes the specified observation
-from the world before the first attempt. With zero preceding attempts
-the same theorem covers the initial call. `excludesFailure` rules out
-claiming a failure on those same replies.
+For a lookup that reports a missing record, the empty response is a
+required outcome too. A premise that already asserts success at the
+last step cannot detect a missing rejection. Instead `Coverage` splits
+at every decision, including intermediate ones. A return names the
+exact result. A request names the effect, gives the next state for
+every allowed answer and accounts for interruption before the answer.
+An outstanding request is a wait, never proof that the provider will
+respond. Induction on the plan excludes an endless chain of answered
+steps. No global oracle needs to answer unreachable requests.
+
+`completeness` constructs this tree with the reference and registered
+machines side by side. For a concrete history, `totalAnswer` gives an
+answer and excludes any other result for the same observations.
+`rejectTrace` and `failureJustification` go both ways between a terminal
+refusal and its precise applied history. An error string on its own
+cannot justify a failure. The operation's decoder or transition fixes
+the error. `retryOutcome` includes rejection on retry as well as success.
+For example, a successful reconnect can still find a stale revision.
+These laws cover the specified transition system. The choice of rule,
+the adequacy of its domain and the availability of an external service
+require separate evidence.
 
 ```agda
-  permits : ∀ {n s} → FinitePlan rule allow n s → List Event → Set
-  permits (leaf {r = r} _) h = Succeeded r
-  permits {n} (branch {e = e} _ more) h with supply h n e
-  ... | x , m , ok = permits (more x m ok) ((e , x) ∷ h)
+data Coverage {S : Set} (reference actual : S → Next S) (allow : Allowance) :
+    ℕ → S → S → Set where
+  coveredReturn : ∀ {s t r n} → reference s ≡ Next.returned r → actual t ≡ Next.returned r →
+    Coverage reference actual allow n s t
+  waiting : ∀ {s t e k h n} → reference s ≡ Next.perform e k → actual t ≡ Next.perform e h →
+    (∀ x m → allow n e x m → Coverage reference actual allow m (k x) (h x)) →
+    Coverage reference actual allow n s t
 
-  enough : ∀ {n s} (p : FinitePlan rule allow n s) h → permits p h →
-    Succeeded (Data.Product.proj₂ (outcome p h))
-  enough (leaf _) h ok = ok
-  enough {n} (branch {e = e} _ more) h ok with supply h n e
-  ... | x , m , valid = enough (more x m valid) ((e , x) ∷ h) ok
+cover : ∀ {S : Set} {rule : S → Next S} {allow n s} → FinitePlan rule allow n s →
+  Coverage rule rule allow n s s
+cover (leaf eq) = coveredReturn eq eq
+cover (branch eq more) = waiting eq eq (λ x m ok → cover (more x m ok))
 
 uniqueAnswer : ∀ {S} {rule : S → Next S} {s es a b} →
   Path rule s es a → Path rule s es b → a ≡ b
@@ -350,10 +361,20 @@ record Laws {S I : Set} {machine : Machine S} (op : Certified machine I) (i : I)
     in Path next (initial i) es r
   progress n supply = implement (Evaluate.realizes supply (finite n) [])
 
-  completeness : ∀ n supply → Evaluate.permits supply (finite n) [] →
+  completeness : ∀ n → Coverage rule next allow n first (initial i)
+  completeness n = subst₂ (λ f t → Coverage rule f allow n first t)
+    (sym transition) (sym entry) (cover (finite n))
+
+  totalAnswer : ∀ n supply →
     let es , r = Evaluate.outcome supply (finite n) []
-    in Path next (initial i) es r × Succeeded r
-  completeness n supply ok = progress n supply , Evaluate.enough supply (finite n) [] ok
+    in Path next (initial i) es r × (∀ other → Path next (initial i) es other → other ≡ r)
+  totalAnswer n supply = progress n supply , λ other path → uniqueAnswer path (progress n supply)
+
+  rejectTrace : ∀ {s es r w u} → Path next s es r → Applied es w u →
+    ¬ Succeeded r → Runs.FailedRun s w u
+  rejectTrace (pathEnd eq) noEffects bad = Runs.failed eq bad
+  rejectTrace (issue eq rest) (appliedEffect atomic effects) bad =
+    Runs.replied eq atomic (rejectTrace rest effects bad)
 
   explain : ∀ {s w w′} → Runs.FailedRun s w w′ →
     Σ (List Event) (λ es → Σ Result (λ r → Path next s es r × Applied es w w′ × ¬ Succeeded r))
@@ -385,14 +406,22 @@ record Laws {S I : Set} {machine : Machine S} (op : Certified machine I) (i : I)
     (u ≡ w) × (∀ v → Runs.CompletedRun (initial i) u v → Goal i w v)
   recovery w u attempts = restartsFresh i w u attempts , λ v → converges i w u v attempts
 
-  retryCompletes : ∀ w u v → Runs.AttemptedRuns (initial i) w u →
-    ∀ n supply → Evaluate.permits supply (finite n) [] →
-    let es , r = Evaluate.outcome supply (finite n) []
-    in Applied es u v → Runs.CompletedRun (initial i) u (finish r v) × Goal i w (finish r v)
-  retryCompletes w u v attempts n supply ok applied =
-    completed , converges i w u _ attempts completed
-    where
-    completed = execute (progress n supply) applied (Evaluate.enough supply (finite n) [] ok)
+  retryOutcome : ∀ w u v → Runs.AttemptedRuns (initial i) w u →
+    ∀ n supply → let es , r = Evaluate.outcome supply (finite n) []
+    in Applied es u v →
+      (Succeeded r → Runs.CompletedRun (initial i) u (finish r v) × Goal i w (finish r v)) ×
+      (¬ Succeeded r → Runs.FailedRun (initial i) u v × v ≡ w)
+  retryOutcome w u v attempts n supply applied =
+    (λ ok → let completed = execute (progress n supply) applied ok
+            in completed , converges i w u _ attempts completed) ,
+    (λ bad → let refused = rejectTrace (progress n supply) applied bad
+             in refused , trans (rollbackFailed i u v refused) (restartsFresh i w u attempts))
+
+  -- A committed effect with a lost reply is outside AttemptedRuns.
+  -- Preserve the actual observation until the caller has read it back.
+  committedObservation : ∀ w v → Runs.CompletedRun (initial i) w v →
+    ∀ index → observe w index v ≡ expected i w index
+  committedObservation w v completed = converges i w w v Runs.none completed
 
 unrestricted : Allowance
 unrestricted n e x m = n ≡ m

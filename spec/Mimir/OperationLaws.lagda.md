@@ -70,7 +70,11 @@ module Check (environment : A.Environment) where
     step false Growth.beliefRead more = S.branch refl more
     step true Growth.beliefRead more = S.branch refl more
     step false Growth.embeddingRead more = S.branch refl more
+    step false Growth.refreshOverlayRead more = S.branch refl more
+    step false Growth.refreshRowsRead more = S.branch refl more
     step true Growth.embeddingRead more = S.branch refl more
+    step true Growth.refreshOverlayRead more = S.branch refl more
+    step true Growth.refreshRowsRead more = S.branch refl more
     step false Growth.vectorRead more = S.branch refl more
     step true Growth.vectorRead more = S.branch refl more
     step false Growth.closureRead more = S.branch refl more
@@ -127,6 +131,8 @@ the first read. Only the retrieval part can add more graph work.
     step Growth.overlayRead more = L.branch refl more
     step Growth.beliefRead more = L.branch refl more
     step Growth.embeddingRead more = L.branch refl more
+    step Growth.refreshOverlayRead more = L.branch refl more
+    step Growth.refreshRowsRead more = L.branch refl more
     step Growth.vectorRead more = L.branch refl more
     step Growth.closureRead more = L.branch refl more
     step Growth.neighborRead more = L.branch refl more

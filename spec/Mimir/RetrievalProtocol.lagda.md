@@ -89,7 +89,15 @@ record Context : Set where
 
 Read each constructor as the information needed to ask the next question. The
 overlay supplies extra identities, the belief read determines eligibility, and only
-a usable embedding can start a vector query. The point of failure matters.
+a usable embedding can start a vector query.
+
+A network call gives a writer time to replace a belief. Carrying the old
+rows across that call can combine two versions in one answer. Holding
+the read open instead blocks other work on this connection. The
+`embedding` state therefore holds only the request. Both success and
+failure enter `refreshOverlay` and then `refreshRows`. Recompute tokens
+from that view even for lexical fallback. If the last candidate disappeared,
+return no eligible beliefs. Neither refresh can start a second provider call. The point of failure matters.
 
 | Observation | Next decision | Reason |
 | --- | --- | --- |
@@ -102,7 +110,9 @@ a usable embedding can start a vector query. The point of failure matters.
 data State : Set where
   overlay : Request → State
   beliefs : Request → List UUID → State
-  embedding : Request → List UUID → List Graph.BeliefValues → List UUID → State
+  embedding : Request → State
+  refreshOverlay : Request → EmbeddingReply → State
+  refreshRows : Request → EmbeddingReply → List UUID → State
   vectorQuery : Request → List UUID → List Graph.BeliefValues → List UUID → List Float → State
   closure : Context → UUID → List UUID → State
   neighbors : Context → Text → UUID → List UUID → List UUID → List UUID → State
@@ -112,7 +122,9 @@ data State : Set where
 Reply : State → Set
 Reply (overlay r) = Text ⊎ List UUID
 Reply (beliefs r retired) = Text ⊎ List Graph.BeliefValues
-Reply (embedding r retired all token) = EmbeddingReply
+Reply (refreshOverlay r reply) = Text ⊎ List UUID
+Reply (refreshRows r reply retired) = Text ⊎ List Graph.BeliefValues
+Reply (embedding r) = EmbeddingReply
 Reply (vectorQuery r retired all token vector) = Text ⊎ List UUID
 Reply (closure c id seeds) = Text ⊎ List (UUID × UUID)
 Reply (neighbors c project id seeds frontier next) = Text ⊎ List Graph.BeliefValues
@@ -149,7 +161,9 @@ data Command : Set where
 command : State → Maybe Command
 command (overlay r) = just readActiveOverlay
 command (beliefs r retired) = just (listBeliefs (Request.project r))
-command (embedding r retired all token) = just (embedQuery (Request.query r))
+command (refreshOverlay r reply) = just readActiveOverlay
+command (refreshRows r reply retired) = just (listBeliefs (Request.project r))
+command (embedding r) = just (embedQuery (Request.query r))
 command (vectorQuery r retired all token v) =
   just (queryVector v (map Graph.BeliefValues.identity all))
 command (closure c id seeds) = just readPropagationLinks
@@ -343,7 +357,7 @@ nodes.
   loaded r retired [] = finished (report (Request.query r) [] noEligibleBeliefs)
   loaded r retired all@(_ ∷ _) with nonblank (Request.query r) | Request.embeddingsEnabled r
   ... | false | _ = seeded r retired all [] [] (notAvailable unsupportedQuery)
-  ... | true | true = embedding r retired all (R.tokenRanking unicode (Request.query r) all)
+  ... | true | true = embedding r
   ... | true | false = seeded r retired all (R.tokenRanking unicode (Request.query r) all) []
     (notAvailable (unavailable notConfigured
       (toList "Semantic search was not performed because no embedding provider is configured.")
@@ -354,20 +368,32 @@ nodes.
   nextHop c project seeds [] (id ∷ next) = neighbors c project id seeds next []
   nextHop c project seeds [] [] = seed c seeds
 
+  resume : Request → List UUID → List Graph.BeliefValues → List UUID → EmbeddingReply → State
+  resume r retired all token (inj₁ why) = seeded r retired all token [] (notAvailable why)
+  resume r retired all token (inj₂ (v ∷ [])) with usableVector v
+  ... | true = vectorQuery r retired all token v
+  ... | false = seeded r retired all token [] (notAvailable invalidVectorReply)
+  resume r retired all token (inj₂ []) =
+    seeded r retired all token [] (notAvailable invalidVectorReply)
+  resume r retired all token (inj₂ (_ ∷ _ ∷ _)) =
+    seeded r retired all token [] (notAvailable invalidVectorReply)
+
+  refreshed : Request → List UUID → EmbeddingReply → List Graph.BeliefValues → State
+  refreshed r retired reply [] = finished (report (Request.query r) [] noEligibleBeliefs)
+  refreshed r retired reply all@(_ ∷ _) = resume r retired all (R.tokenRanking unicode (Request.query r) all) reply
+
   advance : (s : State) → Reply s → State
   advance (overlay r) (inj₁ error) = failed error
   advance (overlay r) (inj₂ retired) = beliefs r retired
   advance (beliefs r retired) (inj₁ error) = failed error
   advance (beliefs r retired) (inj₂ all) = loaded r retired
     (filterᵇ (R.eligible (Request.project r) retired) all)
-  advance (embedding r retired all token) (inj₁ why) = seeded r retired all token [] (notAvailable why)
-  advance (embedding r retired all token) (inj₂ (v ∷ [])) with usableVector v
-  ... | true = vectorQuery r retired all token v
-  ... | false = seeded r retired all token [] (notAvailable invalidVectorReply)
-  advance (embedding r retired all token) (inj₂ []) =
-    seeded r retired all token [] (notAvailable invalidVectorReply)
-  advance (embedding r retired all token) (inj₂ (_ ∷ _ ∷ _)) =
-    seeded r retired all token [] (notAvailable invalidVectorReply)
+  advance (embedding r) reply = refreshOverlay r reply
+  advance (refreshOverlay r reply) (inj₁ error) = failed error
+  advance (refreshOverlay r reply) (inj₂ retired) = refreshRows r reply retired
+  advance (refreshRows r reply retired) (inj₁ error) = failed error
+  advance (refreshRows r reply retired) (inj₂ all) = refreshed r retired reply
+    (filterᵇ (R.eligible (Request.project r) retired) all)
   advance (vectorQuery r retired all token v) (inj₁ error) = failed error
   advance (vectorQuery r retired all token v) (inj₂ vector) =
     seeded r retired all token
