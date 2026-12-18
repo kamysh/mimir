@@ -881,7 +881,7 @@ async fn run_inner<B: Backend + ?Sized>(
                         );
                         Ok(row)
                     });
-                match source {
+                let resolution = match source {
                     Ok(Some(row))
                         if entry.pending(&row)
                             && settings
@@ -890,45 +890,29 @@ async fn run_inner<B: Backend + ?Sized>(
                                 .as_ref()
                                 .is_none_or(|p| *p == row.experience.project) =>
                     {
-                        match &entry.task {
-                            Task::Prepare => vec![row],
-                            Task::VerifySource => {
-                                ready.push_back(Entry {
-                                    task: Task::Prepare,
-                                    ..entry.clone()
-                                });
-                                vec![]
-                            }
-                            Task::VerifyOutcome(obstacle) => {
-                                match obstacle.clone().after_pending_read(entry.clone()) {
-                                    Resolution::Requeue(turn) => ready.push_back(turn),
-                                    Resolution::Shared(next) => return Ok(next),
-                                    Resolution::Repair(case) => {
-                                        retain_case(
-                                            settings,
-                                            state,
-                                            db.as_ref(),
-                                            report,
-                                            entry,
-                                            case,
-                                        )
-                                        .await?;
-                                    }
-                                }
-                                vec![]
-                            }
+                        match entry.pending_resolution() {
+                            Some(result) => Err(result),
+                            None => Ok(vec![row]),
                         }
                     }
-                    Ok(_) => vec![],
-                    Err(error) => {
-                        if matches!(entry.task, Task::Prepare) {
-                            ready.push_back(Entry {
-                                task: Task::VerifySource,
-                                ..entry.clone()
-                            });
-                        } else {
-                            let case = RepairCase::new(Remedy::RestoreRead, "The review result could not be read. Restore source access and verify the revision.", format!("{error:#}"));
-                            retain_case(settings, state, db.as_ref(), report, entry, case).await?;
+                    Ok(_) => Ok(vec![]),
+                    Err(error) => Err(entry.failed_read(format!("{error:#}"))),
+                };
+                match resolution {
+                    Ok(rows) => rows,
+                    Err(resolution) => {
+                        match resolution {
+                            Resolution::Requeue(turn) => ready.push_back(turn),
+                            Resolution::Shared(next) => return Ok(next),
+                            Resolution::Repair(case) => {
+                                if let Err(error) =
+                                    retain_case(settings, state, db.as_ref(), report, entry, case)
+                                        .await
+                                {
+                                    ready.push_front(entry.clone());
+                                    return Err(error);
+                                }
+                            }
                         }
                         vec![]
                     }
@@ -2929,6 +2913,108 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn broken_outcome_read_retains_the_same_repair_in_both_runners() -> Result<()> {
+        use super::super::{parallel, HostedBatch};
+        let fixture = isolation::fixture();
+        let path = fixture.root.join("config.toml");
+        let core = Config::load_from_path(&path)?;
+        fixture.assert_database(&core.database);
+        let service = Arc::new(MimirService::connect(&core).await?);
+        let db = cases::connect(&core.database).await?;
+        for parallel_run in [false, true] {
+            let project = format!("broken-read-{}", Uuid::new_v4());
+            let experience = Experience {
+                id: Uuid::new_v4(),
+                project: project.clone(),
+                context: "test incident".into(),
+                action: "checked result".into(),
+                outcome: Outcome::Success,
+                source: ObservationSource::ToolResult,
+                evidence: vec!["isolated test receipt".into()],
+                belief_ids: vec![],
+                pattern_id: None,
+                learning_items: vec![],
+                source_records: vec![],
+            };
+            let id = service
+                .create_experience(&experience.with_identity(()))
+                .await?
+                .experience
+                .id;
+            let row = service.get_experience(id).await?.unwrap();
+            let mut settings = super::super::config::load(Some(&path))?;
+            settings.judge.project = Some(project.clone());
+            settings.judge.mcp_command = "bash".into();
+            settings.judge.mcp_args = vec![
+                format!("{}/src/judge/retry_fixture.sh", env!("CARGO_MANIFEST_DIR")),
+                id.to_string(),
+                String::new(),
+                "broken-read".into(),
+            ];
+            let state = Arc::new(State::lock(fixture.root.join(&project))?.unwrap());
+            let mut session = Session::default();
+            session.select_scope(&settings);
+            session.ready.push_back(Entry {
+                task: Task::VerifyOutcome(Obstacle::Tool("reply lost".into())),
+                ..Entry::first(&row)
+            });
+            let report = if parallel_run {
+                let mut subscription =
+                    mimir_core::db::WorkSubscription::subscribe(&core.database).await?;
+                let (_send, mut requests) = tokio::sync::mpsc::channel(1);
+                let hosted = HostedBatch {
+                    subscription: &mut subscription,
+                    requests: &mut requests,
+                    initial: None,
+                    incarnation: Uuid::new_v4(),
+                    watch_controls: None,
+                };
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    parallel::run(Arc::new(settings), state, &mut session, hosted),
+                )
+                .await??
+                .0
+            } else {
+                let mut backend = Fake {
+                    mode: Mode::Crash,
+                    calls: 0,
+                    service: service.clone(),
+                };
+                let (report, _) = run_batch(
+                    &settings,
+                    &state,
+                    &mut backend,
+                    None,
+                    &mut session,
+                    cases::Storage::Database,
+                )
+                .await;
+                assert_eq!(backend.calls, 0);
+                report
+            };
+            assert_eq!(report.selected, 0);
+            assert!(session.ready.is_empty());
+            let saved = cases::list(&db, &Some(project.clone())).await?;
+            assert_eq!(
+                saved.len(),
+                1,
+                "parallel={parallel_run}, failure={:?}",
+                report.failure_detail
+            );
+            let held = &saved[0].0;
+            assert_eq!((held.id, held.revision), (id, row.revision));
+            assert!(matches!(
+                held.repair.as_ref().unwrap().remedy,
+                Remedy::RestoreRead
+            ));
+            service.delete_project(&project).await?;
+        }
+        Ok(())
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]

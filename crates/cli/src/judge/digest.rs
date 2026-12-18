@@ -31,11 +31,14 @@ fn midnight(day: NaiveDate) -> Result<DateTime<Utc>> {
         .ok_or_else(|| anyhow!("local midnight is unavailable"))
 }
 
-fn reporting_day(now: DateTime<Local>, configured: NaiveTime) -> Option<NaiveDate> {
-    if now.time() < configured {
-        return None;
+fn reporting_day(now: DateTime<Local>, configured: NaiveTime) -> Result<Option<NaiveDate>> {
+    let day = now.date_naive();
+    if now < delivery_on(day, configured)? {
+        return Ok(None);
     }
-    now.date_naive().pred_opt()
+    day.pred_opt()
+        .map(Some)
+        .ok_or_else(|| anyhow!("digest date underflow"))
 }
 
 fn first_day(last: Option<&str>, through: NaiveDate) -> Result<Option<NaiveDate>> {
@@ -209,7 +212,7 @@ pub async fn tick(
     configured: NaiveTime,
 ) -> Result<bool> {
     let now = Local::now();
-    let Some(through) = reporting_day(now, configured) else {
+    let Some(through) = reporting_day(now, configured)? else {
         return Ok(false);
     };
     let settings = config::load(config_path)?;
@@ -278,6 +281,12 @@ mod tests {
             panic!("fixture must use a repeated local time");
         };
         assert_eq!(delivery_on(fall, clock).unwrap(), first.min(second));
+        let repeated = Utc
+            .with_ymd_and_hms(2026, 11, 1, 9, 10, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        assert!(repeated.time() < clock && repeated > first.min(second));
+        assert_eq!(reporting_day(repeated, clock).unwrap(), fall.pred_opt());
         let next = next_delivery(first.max(second), clock).unwrap();
         assert_eq!(next.date_naive(), fall.succ_opt().unwrap());
     }
@@ -294,8 +303,8 @@ mod tests {
             .single()
             .unwrap();
         let configured = NaiveTime::from_hms_opt(14, 15, 0).unwrap();
-        assert_eq!(reporting_day(early, configured), None);
-        assert_eq!(reporting_day(due, configured), day.pred_opt());
+        assert_eq!(reporting_day(early, configured).unwrap(), None);
+        assert_eq!(reporting_day(due, configured).unwrap(), day.pred_opt());
         assert_eq!(first_day(None, day).unwrap(), Some(day));
         assert_eq!(
             first_day(Some("2026-10-08"), day).unwrap(),

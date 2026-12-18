@@ -308,6 +308,99 @@ mod tests {
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
     #[tokio::test]
+    async fn retrieval_refreshes_after_provider_then_pins_one_snapshot() -> Result<()> {
+        struct Writer {
+            reader: std::sync::Arc<tokio::sync::Mutex<tokio_postgres::Client>>,
+            store: AgeStore,
+            project: String,
+        }
+        impl crate::embed::EmbeddingProvider for Writer {
+            fn embed<'a>(&'a self, _: &'a [String]) -> crate::embed::EmbedFuture<'a> {
+                Box::pin(async move {
+                    assert!(self.reader.try_lock().is_ok());
+                    self.store
+                        .insert_belief(&Belief::new_in_project(
+                            "snapshot during provider".into(),
+                            0.7,
+                            0.7,
+                            self.project.clone(),
+                        )?)
+                        .await?;
+                    anyhow::bail!("forced provider failure")
+                })
+            }
+        }
+        let config = isolation::fixture().database_config();
+        let connect =
+            async || AgeStore::new(crate::db::connect(&config).await?, config.dbname.clone());
+        let project = format!("snapshot-{}", Uuid::new_v4());
+        let store = connect().await?;
+        let writer = connect().await?;
+        let provider = Writer {
+            reader: store.client.clone(),
+            store: connect().await?,
+            project: project.clone(),
+        };
+        let service = crate::MimirService {
+            store,
+            inference: crate::InferenceEngine::new(),
+            embeddings: Some(Box::new(provider)),
+            retirement_grace_hours: None,
+        };
+        let seed = writer
+            .insert_belief(&Belief::new_in_project(
+                "snapshot seed".into(),
+                0.7,
+                0.7,
+                project.clone(),
+            )?)
+            .await?
+            .id;
+        let read = service.with_retrieval("snapshot", Some(&project), async |client, rows| {
+            assert!(rows
+                .beliefs
+                .iter()
+                .any(|b| b.content == "snapshot during provider"));
+            let late = writer
+                .insert_belief(&Belief::new_in_project(
+                    "snapshot late".into(),
+                    0.7,
+                    0.7,
+                    project.clone(),
+                )?)
+                .await?
+                .id;
+            writer
+                .insert_edge(&Edge::new(seed, late, EdgeType::Supports, 0.7)?)
+                .await?;
+            let view = service
+                .store
+                .list_beliefs_by_project_on(client, &project)
+                .await?;
+            assert!(!view.iter().any(|b| b.id == late));
+            let answer = service
+                .rank_snapshot(client, "snapshot", 10, Some(&project), None, rows)
+                .await?;
+            assert!(answer.beliefs.iter().any(|b| b.id == seed));
+            assert!(!answer.beliefs.iter().any(|b| b.id == late));
+            Ok(late)
+        });
+        let late = tokio::time::timeout(std::time::Duration::from_secs(30), read).await??;
+        let blank = service.query_relevant("", 10, Some(&project), None).await?;
+        assert!(blank.beliefs.is_empty());
+        // Repeat the same lexical search without another provider-side insert.
+        let mut service = service;
+        service.embeddings = None;
+        let next = service
+            .query_relevant("snapshot", 10, Some(&project), None)
+            .await?;
+        assert!(next.beliefs.iter().any(|b| b.id == late));
+        writer.delete_project(&project).await?;
+        Ok(())
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
     async fn unscoped_batch_matches_individual_database_closures() -> Result<()> {
         let config = isolation::fixture().database_config();
         let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;

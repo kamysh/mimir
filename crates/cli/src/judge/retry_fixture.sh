@@ -75,7 +75,12 @@ while IFS= read -r request; do
                     else
                         value="[$(state)]"
                     fi ;;
-                get_experience) value=$(state) ;;
+                get_experience)
+                    if [[ "$mode" == "broken-read" ]]; then
+                        value='{}'
+                    else
+                        value=$(state)
+                    fi ;;
                 review_experience)
                     if [[ "$mode" == "user-feedback" ]]; then
                         jq -c '.params.arguments.review' <<< "$request" >> "$review_log.payload"

@@ -301,3 +301,47 @@ acceptedClearsOnlyQueuedAlert now before a with Alert.kind a
 ... | failure = refl
 ... | recovery = refl
 ```
+
+## A different remedy for the same review
+
+Selecting a backend and restoring a client can be consecutive steps
+toward saving one review. Changing the advice must preserve its clock.
+Older outboxes used a separate code per remedy. Translate their active
+codes when reading the outbox, before checking which obligations still
+exist. Keep the queued receipt, delivered code, hold and schedule intact.
+Changing the queued receipt could invalidate an in-flight acknowledgement.
+A human question keeps its own identity and code. No other source changes.
+
+```agda
+repairCode : Text
+repairCode = toList "review_requires_repair"
+
+readCode : Text → Text → Text
+readCode source code with source ≟Text toList "judge-review"
+... | no _ = code
+... | yes _ with code ≟Text toList "review_needs_backend"
+...   | yes _ = repairCode
+...   | no _ with code ≟Text toList "review_needs_client"
+...     | yes _ = repairCode
+...     | no _ with code ≟Text toList "review_needs_readback"
+...       | yes _ = repairCode
+...       | no _ = code
+
+readIncident : Incident → Incident
+readIncident i = record i { activeCode = Data.Maybe.map (readCode (Incident.source i)) (Incident.activeCode i) }
+
+readPreservesSchedule : ∀ i →
+  Incident.reminderPlan (readIncident i) ≡ Incident.reminderPlan i ×
+  Incident.outbox (readIncident i) ≡ Incident.outbox i ×
+  Incident.deliveredCode (readIncident i) ≡ Incident.deliveredCode i
+readPreservesSchedule i = refl , refl , refl
+
+sameObligation : ∀ id now before source key code summary details plan →
+  Incident.activeCode before ≡ just code → Incident.reminderPlan before ≡ just plan →
+  reconcile id now before (event source key (failure code summary) details) ≡
+    refresh before plan summary details
+sameObligation id now before source key code summary details plan active scheduled
+  rewrite active with code ≟Text code
+... | no impossible = ⊥-elim (impossible refl)
+... | yes _ rewrite scheduled = refl
+```

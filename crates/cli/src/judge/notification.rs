@@ -133,11 +133,11 @@ fn review_failure(
         incident_key: review_key(review),
         status: EventStatus::Failure {
             code: match repair.remedy {
-                state::Remedy::EditReview => "review_requires_repair",
                 state::Remedy::AnswerQuestion => "review_needs_answer",
-                state::Remedy::ChooseBackend => "review_needs_backend",
-                state::Remedy::RestoreClient => "review_needs_client",
-                state::Remedy::RestoreRead => "review_needs_readback",
+                state::Remedy::EditReview
+                | state::Remedy::ChooseBackend
+                | state::Remedy::RestoreClient
+                | state::Remedy::RestoreRead => "review_requires_repair",
             }
             .into(),
             summary,
@@ -736,6 +736,28 @@ mod tests {
         let details = event(&held).details.unwrap();
         assert!(!details.contains("--retry"));
         assert!(!details.contains("awaiting PostgreSQL"));
+    }
+
+    #[test]
+    fn ordinary_remedy_changes_keep_the_same_incident_and_code() {
+        use state::Remedy::*;
+        let id = Uuid::new_v4();
+        for remedy in [EditReview, ChooseBackend, RestoreClient, RestoreRead] {
+            let held = DeferredReview {
+                id,
+                revision: 7,
+                repair: Some(state::RepairCase::new(
+                    remedy,
+                    "Correct the review",
+                    String::new(),
+                )),
+            };
+            let event = review_failure("config".as_ref(), "state".as_ref(), &held).unwrap();
+            assert_eq!(event.incident_key, format!("review/{id}/7"));
+            assert!(
+                matches!(event.status, EventStatus::Failure {code, ..} if code == "review_requires_repair")
+            );
+        }
     }
 
     #[test]

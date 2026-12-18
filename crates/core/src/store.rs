@@ -456,6 +456,10 @@ pub struct AgeStore {
 }
 
 impl AgeStore {
+    pub(crate) async fn retrieval_client(&self) -> tokio::sync::MutexGuard<'_, Client> {
+        self.client.lock().await
+    }
+
     pub(crate) async fn connection_is_closed(&self) -> bool {
         self.client.lock().await.is_closed()
     }
@@ -977,7 +981,7 @@ $$) AS (id ag_catalog.agtype)"#
         self.list_beliefs_on(&client).await
     }
 
-    async fn list_beliefs_on(&self, client: &Client) -> Result<Vec<Belief>> {
+    pub(crate) async fn list_beliefs_on(&self, client: &Client) -> Result<Vec<Belief>> {
         let g = &self.graph_name;
         let sql = format!(
             r#"SELECT
@@ -1015,7 +1019,7 @@ $$) {BELIEF_RETURN_COLUMNS}"#
         self.list_beliefs_by_project_on(&client, project).await
     }
 
-    async fn list_beliefs_by_project_on(
+    pub(crate) async fn list_beliefs_by_project_on(
         &self,
         client: &Client,
         project: &str,
@@ -1354,6 +1358,15 @@ $$) {PATTERN_RETURN_COLUMNS}"#
     /// Like `list_patterns`, but scoped to a project (same `project =
     /// $project OR project IS NULL` semantics as `list_beliefs_by_project`).
     pub async fn list_patterns_by_project(&self, project: &str) -> Result<Vec<Pattern>> {
+        let client = self.client.lock().await;
+        self.list_patterns_by_project_on(&client, project).await
+    }
+
+    pub(crate) async fn list_patterns_by_project_on(
+        &self,
+        client: &Client,
+        project: &str,
+    ) -> Result<Vec<Pattern>> {
         let g = &self.graph_name;
         let agtype_json = format!(r#"{{"project": "{}"}}"#, json_esc(project));
         let stmt = format!("age_list_patterns_proj_{}", Uuid::new_v4().simple());
@@ -1367,8 +1380,7 @@ $$) {PATTERN_RETURN_COLUMNS}"#
              $$, $1) {PATTERN_RETURN_COLUMNS}"
         );
 
-        let client = self.client.lock().await;
-        let rows = age_query_rows(&client, &stmt, &prepare, &agtype_json).await?;
+        let rows = age_query_rows(client, &stmt, &prepare, &agtype_json).await?;
         let mut patterns = Vec::with_capacity(rows.len());
         for row in &rows {
             patterns.push(pattern_from_simple_row(row)?);
@@ -2146,13 +2158,13 @@ $$) AS (ok ag_catalog.agtype)"#
     }
 
     /// Rank every eligible belief whose stored vector has a cosine direction.
-    pub(crate) async fn rank_eligible_belief_vectors(
+    pub(crate) async fn rank_eligible_belief_vectors_on(
         &self,
+        client: &Client,
         query_vec: &[f32],
         eligible_ids: &[Uuid],
     ) -> Result<Vec<Uuid>> {
         let vec = Vector::from(query_vec.to_vec());
-        let client = self.client.lock().await;
         let rows = client
             .query(
                 "SELECT belief_id FROM public.belief_embeddings \
@@ -2395,6 +2407,16 @@ $$) AS (belief_id ag_catalog.agtype, chunk_id ag_catalog.agtype, weight ag_catal
         belief_ids: &[Uuid],
         limit: Option<usize>,
     ) -> Result<HashMap<Uuid, Vec<crate::EvidenceRef>>> {
+        let client = self.client.lock().await;
+        self.read_evidence_on(&client, belief_ids, limit).await
+    }
+
+    pub(crate) async fn read_evidence_on(
+        &self,
+        client: &Client,
+        belief_ids: &[Uuid],
+        limit: Option<usize>,
+    ) -> Result<HashMap<Uuid, Vec<crate::EvidenceRef>>> {
         let mut by_belief = HashMap::<_, Vec<_>>::new();
         if belief_ids.is_empty() {
             return Ok(by_belief);
@@ -2416,10 +2438,7 @@ $$) AS (
   section_path text, content text, weight text
 )"#
         );
-        let rows = {
-            let client = self.client.lock().await;
-            client.query(&sql, &[]).await?
-        };
+        let rows = client.query(&sql, &[]).await?;
         for row in rows {
             let belief_id = Uuid::parse_str(row.get("belief_id"))?;
             let content: &str = row.get("content");
@@ -2478,7 +2497,16 @@ $$) AS (weight ag_catalog.agtype)"#
 
     /// One observation of the propagation graph for unscoped retrieval.
     /// Keep both endpoints even when a node cannot itself appear in results.
+    #[cfg(test)]
     pub(crate) async fn retrieval_links(&self) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+        let client = self.client.lock().await;
+        self.retrieval_links_on(&client).await
+    }
+
+    pub(crate) async fn retrieval_links_on(
+        &self,
+        client: &Client,
+    ) -> Result<HashMap<Uuid, Vec<Uuid>>> {
         let arms = ["SUPPORTS", "CAUSES", "DEFEATS"]
             .iter()
             .map(|label| format!("MATCH (s:Belief)-[:{label}]->(n:Belief) RETURN s.id, n.id"))
@@ -2488,13 +2516,7 @@ $$) AS (weight ag_catalog.agtype)"#
             "SELECT source, target FROM ag_catalog.cypher('{}', $$ {arms} $$) AS (source text, target text)",
             self.graph_name
         );
-        let rows = {
-            let mut client = self.client.lock().await;
-            let tx = locked_learning_transaction(&mut client).await?;
-            let rows = tx.query(&sql, &[]).await?;
-            tx.commit().await?;
-            rows
-        };
+        let rows = client.query(&sql, &[]).await?;
         let mut links = HashMap::<Uuid, Vec<Uuid>>::new();
         for row in rows {
             let source = Uuid::parse_str(row.try_get(0)?)?;
@@ -2544,6 +2566,17 @@ $$) AS (weight ag_catalog.agtype)"#
         start_id: Uuid,
         project: &str,
     ) -> Result<Vec<Belief>> {
+        let client = self.client.lock().await;
+        self.get_direct_downstream_by_project_on(&client, start_id, project)
+            .await
+    }
+
+    pub(crate) async fn get_direct_downstream_by_project_on(
+        &self,
+        client: &Client,
+        start_id: Uuid,
+        project: &str,
+    ) -> Result<Vec<Belief>> {
         let g = &self.graph_name;
         let id_str = start_id.to_string();
         let agtype_json = format!(r#"{{"project": "{}"}}"#, json_esc(project));
@@ -2568,8 +2601,7 @@ $$) AS (weight ag_catalog.agtype)"#
              $$, $1) {BELIEF_RETURN_COLUMNS}"
         );
 
-        let client = self.client.lock().await;
-        let rows = age_query_rows(&client, &stmt, &prepare, &agtype_json).await?;
+        let rows = age_query_rows(client, &stmt, &prepare, &agtype_json).await?;
         let mut beliefs = Vec::with_capacity(rows.len());
         for row in &rows {
             beliefs.push(belief_from_simple_row(row)?);
@@ -2581,6 +2613,17 @@ $$) AS (weight ag_catalog.agtype)"#
     /// one database observation. Empty sources remain present in the result.
     pub async fn get_direct_downstream_batch_by_project(
         &self,
+        sources: &[Uuid],
+        project: &str,
+    ) -> Result<HashMap<Uuid, Vec<Belief>>> {
+        let client = self.client.lock().await;
+        self.get_direct_downstream_batch_by_project_on(&client, sources, project)
+            .await
+    }
+
+    pub(crate) async fn get_direct_downstream_batch_by_project_on(
+        &self,
+        client: &Client,
         sources: &[Uuid],
         project: &str,
     ) -> Result<HashMap<Uuid, Vec<Belief>>> {
@@ -2604,8 +2647,7 @@ $$) AS (weight ag_catalog.agtype)"#
         let prepare = format!(
             "PREPARE {stmt}(agtype) AS SELECT id::text, content::text, probability::text, confidence::text, alpha::text, beta::text, alpha0::text, beta0::text, created_at::text, last_activated_at::text, memory_type::text, project::text, source::text FROM ag_catalog.cypher('{g}', $$ {clauses} $$, $1) AS (id text, content text, probability text, confidence text, alpha text, beta text, alpha0 text, beta0 text, created_at text, last_activated_at text, memory_type text, project text, source text)"
         );
-        let client = self.client.lock().await;
-        for row in age_query_rows(&client, &stmt, &prepare, &params).await? {
+        for row in age_query_rows(client, &stmt, &prepare, &params).await? {
             let source = Uuid::parse_str(
                 row.get("source")
                     .ok_or_else(|| anyhow::anyhow!("missing source"))?,

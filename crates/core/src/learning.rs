@@ -488,6 +488,19 @@ pub(crate) fn check_review_revision(expected: i64, current: i64) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_context_project(project: &str) -> Result<()> {
+    use crate::validation::{Code, Refusal, Segment};
+    if project.trim().is_empty() {
+        return Err(Refusal::invalid(
+            Code::EmptyText,
+            vec![Segment::Key("project".into())],
+            "Choose a nonblank project for the experiences to search and resubmit.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 impl crate::MimirService {
     pub async fn lesson_assessment(
         &self,
@@ -651,14 +664,7 @@ impl crate::MimirService {
         limit: Option<usize>,
     ) -> Result<LearningContext> {
         use crate::validation::{Code, Refusal, Segment};
-        if project.trim().is_empty() {
-            return Err(Refusal::invalid(
-                Code::EmptyText,
-                vec![Segment::Key("project".into())],
-                "Choose a nonblank project for the experiences to search and resubmit.",
-            )
-            .into());
-        }
+        validate_context_project(project)?;
         if limit == Some(0) {
             return Err(Refusal::invalid(
                 Code::InvalidNumber,
@@ -667,50 +673,71 @@ impl crate::MimirService {
             )
             .into());
         }
-        let report = self
-            .query_relevant(context, limit.unwrap_or_default(), Some(project), None)
-            .await?;
-        let beliefs = report.beliefs;
-        let terms: std::collections::HashSet<_> = context
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| !t.is_empty())
-            .map(str::to_lowercase)
-            .collect();
-        let mut ranked = Vec::new();
-        for pattern in self.list_patterns(Some(project)).await? {
-            let tokens: std::collections::HashSet<_> = pattern
-                .situation
+        self.with_retrieval(context, Some(project), async |client, rows| {
+            let report = self
+                .rank_snapshot(
+                    client,
+                    context,
+                    limit.unwrap_or_default(),
+                    Some(project),
+                    None,
+                    rows,
+                )
+                .await?;
+            let beliefs = report.beliefs;
+            let terms: std::collections::HashSet<_> = context
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|t| !t.is_empty())
                 .map(str::to_lowercase)
                 .collect();
-            let hits = terms.intersection(&tokens).count();
-            if hits > 0 {
-                let result = self.store.pattern_outcomes(pattern, project).await?;
-                ranked.push((hits, result));
+            let mut ranked = Vec::new();
+            for pattern in self
+                .store
+                .list_patterns_by_project_on(client, project)
+                .await?
+            {
+                let tokens: std::collections::HashSet<_> = pattern
+                    .situation
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_lowercase)
+                    .collect();
+                let hits = terms.intersection(&tokens).count();
+                if hits > 0 {
+                    let result = self
+                        .store
+                        .pattern_outcomes_on(client, pattern, project)
+                        .await?;
+                    ranked.push((hits, result));
+                }
             }
-        }
-        ranked.sort_by(|(a, x), (b, y)| {
-            b.cmp(a).then_with(|| {
-                y.observed_success_probability
-                    .total_cmp(&x.observed_success_probability)
+            ranked.sort_by(|(a, x), (b, y)| {
+                b.cmp(a).then_with(|| {
+                    y.observed_success_probability
+                        .total_cmp(&x.observed_success_probability)
+                })
+            });
+            let (assessments, assessments_truncated) = self
+                .store
+                .assessments_for_beliefs_on(
+                    client,
+                    project,
+                    &beliefs.iter().map(|b| b.id).collect::<Vec<_>>(),
+                )
+                .await?;
+            if let Some(limit) = limit {
+                ranked.truncate(limit);
+            }
+            let patterns = ranked.into_iter().map(|(_, result)| result).collect();
+            Ok(LearningContext {
+                beliefs,
+                semantic_search: report.semantic_search,
+                patterns,
+                assessments,
+                assessments_truncated,
             })
-        });
-        let (assessments, assessments_truncated) = self
-            .store
-            .assessments_for_beliefs(project, &beliefs.iter().map(|b| b.id).collect::<Vec<_>>())
-            .await?;
-        if let Some(limit) = limit {
-            ranked.truncate(limit);
-        }
-        let patterns = ranked.into_iter().map(|(_, result)| result).collect();
-        Ok(LearningContext {
-            beliefs,
-            semantic_search: report.semantic_search,
-            patterns,
-            assessments,
-            assessments_truncated,
         })
+        .await
     }
 }
 

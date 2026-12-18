@@ -236,7 +236,27 @@ fn queue_reminder(incident: &mut Incident, current: u64) -> bool {
 #[serde(deny_unknown_fields)]
 struct Outbox {
     schema_version: u32,
+    #[serde(deserialize_with = "read_incidents")]
     incidents: BTreeMap<String, Incident>,
+}
+
+// Normalize before verified delivery and reconciliation. Keep the existing
+// queued alert and its receipt intact, including any consumed retry budget.
+fn read_incidents<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Incident>, D::Error> {
+    let mut map = BTreeMap::<String, Incident>::deserialize(d)?;
+    for incident in map.values_mut() {
+        if incident.source == "judge-review"
+            && matches!(
+                incident.active_code.as_deref(),
+                Some("review_needs_backend" | "review_needs_client" | "review_needs_readback")
+            )
+        {
+            incident.active_code = Some("review_requires_repair".into());
+        }
+    }
+    Ok(map)
 }
 
 impl Default for Outbox {

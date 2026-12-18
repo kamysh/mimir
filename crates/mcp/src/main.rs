@@ -282,6 +282,47 @@ mod admission_tests {
     }
 
     #[test]
+    fn admission_uses_the_declared_first_fault_and_code() {
+        use mimir_core::validation::{Code, Segment};
+        for tool in super::tools_list().as_array().unwrap() {
+            let error = super::admit_tool_arguments(
+                tool["name"].as_str().unwrap(),
+                &json!({"unknown_test_field":1}),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<Refusal>().unwrap().fault.path,
+                [Segment::Key("unknown_test_field".into())]
+            );
+        }
+        for (tool, args, key, code) in [
+            (
+                "list_beliefs",
+                json!({"limit":0}),
+                "limit",
+                Code::InvalidNumber,
+            ),
+            (
+                "query_relevant",
+                json!({"context":"test","evidence_per_belief":0}),
+                "evidence_per_belief",
+                Code::InvalidNumber,
+            ),
+            (
+                "query_learning_context",
+                json!({"context":"test","project":" \t"}),
+                "project",
+                Code::EmptyText,
+            ),
+        ] {
+            let error = super::admit_tool_arguments(tool, &args).unwrap_err();
+            let fault = &error.downcast_ref::<Refusal>().unwrap().fault;
+            assert_eq!(fault.path, [Segment::Key(key.into())]);
+            assert_eq!(fault.code, code);
+        }
+    }
+
+    #[test]
     fn incorrect_fields_are_actionable_and_corrected_requests_are_admitted() {
         for arguments in [
             json!({}),
@@ -641,6 +682,9 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
     let properties = schema["properties"]
         .as_object()
         .expect("advertised tool properties are objects");
+    if let Some(field) = object.keys().find(|key| !properties.contains_key(*key)) {
+        return Err(reject(field, format!("Unknown field '{field}' for '{name}'. Remove it or use a field advertised by tools/list.")).into());
+    }
     if let Some(required) = schema["required"].as_array() {
         for field in required.iter().filter_map(Value::as_str) {
             if !object.contains_key(field) {
@@ -649,7 +693,7 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
         }
     }
     for (field, value) in object {
-        let property = properties.get(field).ok_or_else(|| reject(field, format!("Unknown field '{field}' for '{name}'. Remove it or use a field advertised by tools/list.")))?;
+        let property = &properties[field];
         let matches = |kind: &str| match kind {
             "string" => value.is_string(),
             "number" => value.is_number(),
@@ -684,6 +728,19 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                     return Err(reject(field, format!("Field '{field}' must contain the stored record's UUID. Read the record identity and resubmit; do not invent a numeric ID.")).into());
                 }
             }
+        }
+        if name == "query_learning_context" && field == "project" {
+            mimir_core::learning::validate_context_project(
+                value.as_str().expect("checked string"),
+            )?;
+        }
+        if matches!(field.as_str(), "limit" | "evidence_per_belief") && value.as_u64() == Some(0) {
+            return Err(Refusal::invalid(
+                Code::InvalidNumber,
+                vec![Segment::Key(field.clone())],
+                "Supply a positive count or omit the field to return all matches.",
+            )
+            .into());
         }
         if let Some(number) = value.as_f64() {
             if property["minimum"]

@@ -103,6 +103,33 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    // Only preparation can use a confirmed pending row immediately.
+    pub fn pending_resolution(&self) -> Option<Resolution> {
+        match &self.task {
+            Task::Prepare => None,
+            Task::VerifySource => Some(Resolution::Requeue(Self {
+                task: Task::Prepare,
+                ..self.clone()
+            })),
+            Task::VerifyOutcome(obstacle) => {
+                Some(obstacle.clone().after_pending_read(self.clone()))
+            }
+        }
+    }
+
+    // A failed initial read earns one verification turn. A failed
+    // verification needs read access restored before any more model work.
+    pub fn failed_read(&self, detail: String) -> Resolution {
+        match self.task {
+            Task::Prepare => Resolution::Requeue(Self { task: Task::VerifySource, ..self.clone() }),
+            Task::VerifySource | Task::VerifyOutcome(_) => Resolution::Repair(RepairCase::new(
+                Remedy::RestoreRead,
+                "The review result could not be read. Restore source access and verify the revision.",
+                detail,
+            )),
+        }
+    }
+
     pub fn first(state: &ExperienceState) -> Self {
         Self {
             id: state.experience.id,
@@ -150,5 +177,51 @@ impl Session {
             self.retry_yielded = false;
             self.scope = Some(scope);
         }
+    }
+}
+
+#[test]
+fn failed_reads_keep_the_pin_and_stop_after_verification() {
+    let entry = Entry {
+        id: Uuid::new_v4(),
+        project: "test".into(),
+        revision: 6,
+        prior_review: 4,
+        preparation: Preparation::Ordinary,
+        discussion: None,
+        fresh: true,
+        task: Task::Prepare,
+    };
+    let Resolution::Requeue(mut verify) = entry.failed_read("offline".into()) else {
+        panic!("missing verification")
+    };
+    assert!(matches!(verify.task, Task::VerifySource));
+    let Some(Resolution::Requeue(retry)) = verify.pending_resolution() else {
+        panic!("a restored source must return to the queue")
+    };
+    assert_eq!(
+        (retry.id, retry.revision, retry.prior_review),
+        (entry.id, entry.revision, entry.prior_review)
+    );
+    assert!(retry.pending_resolution().is_none());
+    assert_eq!(
+        (
+            verify.id,
+            verify.revision,
+            verify.prior_review,
+            verify.fresh
+        ),
+        (entry.id, entry.revision, entry.prior_review, entry.fresh)
+    );
+    for task in [
+        Task::VerifySource,
+        Task::VerifyOutcome(Obstacle::Tool("lost".into())),
+    ] {
+        verify.task = task;
+        let Resolution::Repair(case) = verify.failed_read("read failed".into()) else {
+            panic!("verification must stop")
+        };
+        assert!(matches!(case.remedy, Remedy::RestoreRead));
+        assert_eq!(case.detail, "read failed");
     }
 }

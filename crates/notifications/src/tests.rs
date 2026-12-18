@@ -1693,3 +1693,57 @@ fn unverified_reviews_are_paused_independently_and_disabled_recovery_retires_the
     assert!(disabled.active_failures("judge-review").unwrap().is_empty());
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn legacy_review_remedies_refresh_without_resetting_delivery() {
+    for old in [
+        "review_needs_backend",
+        "review_needs_client",
+        "review_needs_readback",
+        "review_requires_repair",
+    ] {
+        for sent in [true, false] {
+            let mut mail = Outbox::default();
+            let event = |code: &str| Event {
+                source: "judge-review".into(),
+                incident_key: "review/id/1".into(),
+                status: EventStatus::Failure {
+                    code: code.into(),
+                    summary: code.into(),
+                },
+                details: None,
+            };
+            let i = mail.incidents.entry("key".into()).or_default();
+            i.source = "judge-review".into();
+            i.incident_key = "review/id/1".into();
+            reconcile(i, &event(old), 100);
+            i.held = true;
+            if sent {
+                i.outbox = None;
+                i.delivered_code = Some(old.into());
+            } else {
+                i.outbox.as_mut().unwrap().attempts = 2;
+            }
+            let receipt = i
+                .outbox
+                .as_ref()
+                .map(|a| (a.id.clone(), a.attempts, a.next_due));
+            let mut loaded: Outbox =
+                serde_json::from_slice(&serde_json::to_vec(&mail).unwrap()).unwrap();
+            let i = loaded.incidents.get_mut("key").unwrap();
+            reconcile(i, &event("review_requires_repair"), 900);
+            assert!(i.held);
+            assert_eq!(i.reminder.as_ref().unwrap().next_due, 3700);
+            assert_eq!(
+                i.outbox
+                    .as_ref()
+                    .map(|a| (a.id.clone(), a.attempts, a.next_due)),
+                receipt
+            );
+            assert_eq!(i.delivered_code.as_deref(), sent.then_some(old));
+            reconcile(i, &event("review_needs_answer"), 950);
+            assert_eq!(i.reminder.as_ref().unwrap().started, 950);
+            assert!(!i.held);
+        }
+    }
+}

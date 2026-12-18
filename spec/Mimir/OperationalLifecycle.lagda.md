@@ -62,6 +62,9 @@ data Step : State → Event → State → Set where
   degraded : ∀ configurationValue (observed : LogAttempt configurationValue) error files →
     LogAttempt.outcome observed ≡ LogAt.failed {configurationValue} error files →
     Step (logging configurationValue) (logCompleted configurationValue observed) (reviewing configurationValue)
+  damaged : ∀ configurationValue (observed : LogAttempt configurationValue) a b →
+    LogAttempt.outcome observed ≡ LogAt.uncertain {configurationValue} a b →
+    Step (logging configurationValue) (logCompleted configurationValue observed) (reviewing configurationValue)
   completed : ∀ configurationValue → Step (reviewing configurationValue) batchFinished reading
   retryBlocked : ∀ error → Step (blocked error) retry reading
 
@@ -69,6 +72,7 @@ reviewRequiresLog : ∀ before event configurationValue → Step before event (r
   before ≡ logging configurationValue
 reviewRequiresLog _ _ _ (ready _ _ _ _) = refl
 reviewRequiresLog _ _ _ (degraded _ _ _ _ _) = refl
+reviewRequiresLog _ _ _ (damaged _ _ _ _ _) = refl
 
 logSuccessExact : ∀ configurationValue (observed : LogAttempt configurationValue) files →
   LogAttempt.outcome observed ≡ LogAt.written {configurationValue} files →
@@ -89,6 +93,7 @@ logCompletionDeterminesReview : ∀ configurationValue observed next →
   next ≡ reviewing configurationValue
 logCompletionDeterminesReview _ _ _ (ready _ _ _ _) = refl
 logCompletionDeterminesReview _ _ _ (degraded _ _ _ _ _) = refl
+logCompletionDeterminesReview _ _ _ (damaged _ _ _ _ _) = refl
 
 reviewRequiresCompatible : ∀ before event configurationValue → Step before event (reviewing configurationValue) →
   C.Settings.version (C.Admitted.value (Schema.Config.operations configurationValue)) ≡ C.formatVersion

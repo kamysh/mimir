@@ -8,8 +8,8 @@ protocol requires the writer to hold the lock across the read and append.
 ```agda
 {-# OPTIONS --safe #-}
 -- Complete log entries are appended without rotation, truncation or retention
--- deletion. A failed append restores the previous contents before releasing
--- its owned handle; an acquisition failure owns no handle to clean up.
+-- deletion. Restoration needs a receipt. A failed restoration leaves
+-- the length unknown until another writer measures the file.
 module Mimir.OperationalLogProtocol where
 
 open import Data.List using (List; []; _∷_; _++_)
@@ -28,21 +28,28 @@ module For (directory : Text) where
     read : Text → Contents → Event
     appended : Text → List Byte → Event
     appendFailed : Text → List Byte → Text → Event
+    restoreFailed : Text → Text → Event
     restored : Text → Contents → Event
     released : Text → Event
 
   data Outcome : Set where
     written : Contents → Outcome
     failed : Text → Contents → Outcome
+    uncertain : Text → Text → Outcome
 
 ```
 
-Compare the two failure paths. A writer refused the lock owns nothing. If the
-append fails after acquisition, the trace must show restoration of the original
-contents before release. On success the new contents are exactly the old bytes
-followed by the entire entry. That guarantee rules out clipping the message to fit
-a quota. The model has no rotation or size limit and assumes the storage layer can
-supply the restoration receipt.
+A successful append leaves every old byte followed by the entire entry.
+A failed append may have written a prefix. While holding the lock, the
+writer tries to restore the previous length. Only a successful restoration
+justifies saying the old bytes survived intact.
+
+If storage refuses both writes, record both errors and release ownership.
+For example, a disk failure can leave half a line in the file. Replaying
+that line might duplicate it. Truncating later from the old length could
+erase another worker's report. The next writer measures the file under
+its own lock and appends only its new entry. It cannot certify or replay
+the damaged entry. Logging failure leaves review available.
 
 ```agda
   data Attempt (entry : List Byte) : List Event → Outcome → Set where
@@ -53,6 +60,11 @@ supply the restoration receipt.
         (acquired directory handle ∷ read handle before ∷
          appendFailed handle entry error ∷ restored handle before ∷ released handle ∷ [])
         (failed error before)
+    restorationRejected : ∀ handle before appendError restoreError →
+      Attempt entry
+        (acquired directory handle ∷ read handle before ∷
+         appendFailed handle entry appendError ∷ restoreFailed handle restoreError ∷ released handle ∷ [])
+        (uncertain appendError restoreError)
     appendedComplete : ∀ handle before →
       Attempt entry
         (acquired directory handle ∷ read handle before ∷
@@ -80,4 +92,17 @@ supply the restoration receipt.
   failureHasReleasedOwnership entry events error after (acquisitionFailed before error) = Data.Sum.inj₁ refl
   failureHasReleasedOwnership entry events error after (appendRejected handle before error) =
     Data.Sum.inj₂ (handle , before , refl , refl)
+
+  bothFailuresReported : ∀ entry events a b → Attempt entry events (uncertain a b) →
+    Σ Text (λ h → Σ Contents (λ old → events ≡
+      (acquired directory h ∷ read h old ∷ appendFailed h entry a ∷
+       restoreFailed h b ∷ released h ∷ [])))
+  bothFailuresReported _ _ _ _ (restorationRejected h old _ _) = h , old , refl
+
+  freshAppend : ∀ damaged events a b entry later after →
+    Attempt damaged events (uncertain a b) → Attempt entry later (written after) →
+    Σ Text (λ h → Σ Contents (λ observed →
+      later ≡ (acquired directory h ∷ read h observed ∷ appended h entry ∷ released h ∷ []) ×
+      after ≡ observed ++ entry))
+  freshAppend _ _ _ _ _ _ _ _ (appendedComplete h observed) = h , observed , refl , refl
 ```

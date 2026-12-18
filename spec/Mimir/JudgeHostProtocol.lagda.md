@@ -445,6 +445,10 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterLog mode watch loadedConfiguration observed with Operational.LogAttempt.outcome observed
   ... | OperationalLog.For.failed detail files = ask (reportDiagnostic detail) (λ _ →
     ask (queueAction (Host.restoreLogAccess detail)) (λ _ → afterLogging mode watch loadedConfiguration))
+  ... | OperationalLog.For.uncertain a b = ask (reportDiagnostic detail) (λ _ →
+    ask (queueAction (Host.restoreLogAccess detail)) (λ _ → afterLogging mode watch loadedConfiguration))
+    where detail = toList "Log append failed: " Data.List.++ a Data.List.++
+            toList ". Restoring the original log length also failed: " Data.List.++ b
   ... | OperationalLog.For.written files = afterLogging mode watch loadedConfiguration
 
   logFailureContinues : ∀ mode watch loadedConfiguration observed detail files events result →
