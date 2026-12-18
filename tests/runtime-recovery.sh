@@ -12,21 +12,27 @@ root=$(mktemp -d "$MIMIR_TEST_ROOT/recovery.XXXXXXXX")
         '{"jsonrpc":"2.0","id":"missing","method":"tools/call","params":{"name":"get_belief","arguments":{}}}' \
         '{"jsonrpc":"2.0","id":"wrong","method":"tools/call","params":{"name":"list_beliefs","arguments":{"limti":1}}}' \
         '{"jsonrpc":"2.0","id":"zero","method":"tools/call","params":{"name":"pending_experiences","arguments":{"limit":0}}}' \
+        '{"jsonrpc":"2.0","id":"boolean","method":"tools/call","params":{"name":"pending_experiences","arguments":{"limit":false}}}' \
         '{"jsonrpc":"2.0","id":"unknown","method":"tools/call","params":{"name":"list_belief","arguments":{}}}' \
         '{"jsonrpc":"2.0","id":"tools","method":"tools/list"}' \
         '{"jsonrpc":"2.0","id":"corrected","method":"tools/call","params":{"name":"list_beliefs","arguments":{}}}' \
         '{"jsonrpc":"2.0","id":"check-no-write","method":"tools/call","params":{"name":"list_patterns","arguments":{"project":"admission-fixture"}}}'
 } > "$root/requests.jsonl"
 "$MIMIR_TEST_MCP" < "$root/requests.jsonl" > "$root/replies.jsonl" 2> "$root/stderr"
-jq -se 'length == 10 and .[0].error.code == -32700 and .[1].error.code == -32700 and (.[1].error.message | contains("probability")) and .[2].error.code == -32600' "$root/replies.jsonl" >/dev/null
-for case in missing:id wrong:limti zero:limit; do
-    jq -se --arg id "${case%:*}" --arg field "${case#*:}" '
+jq -se 'length == 11 and .[0].error.code == -32700 and .[1].error.code == -32700 and (.[1].error.message | contains("probability")) and .[2].error.code == -32600' "$root/replies.jsonl" >/dev/null
+assert_correction() {
+    jq -se --arg id "$1" --arg field "$2" --arg code "$3" '
         map(select(.id == $id))[0].result.content[0].text | fromjson |
         .status == "needs_correction" and .path == [$field] and
-        .fault.path == .path and .fault.code == "malformed_input" and
+        .fault.path == .path and .fault.code == $code and
         .fault.message == .reason and (.next_action | length > 0)
     ' "$root/replies.jsonl" >/dev/null
-done
+}
+assert_correction missing id malformed_input
+assert_correction wrong limti malformed_input
+# PublicRequest.positive distinguishes a numeric range error from a type error.
+assert_correction zero limit invalid_number
+assert_correction boolean limit malformed_input
 jq -se '
     (map(select(.id == "unknown"))[0].result.content[0].text | fromjson |
         .status == "needs_correction" and .tool == "list_belief" and
