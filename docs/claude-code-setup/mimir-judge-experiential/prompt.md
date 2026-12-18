@@ -50,5 +50,5 @@ reviews. Do not invoke a shell, read credential files, contact services, or send
 messages.
 
 This is reference prompt text. The active Rust `mimir judge` adapters use their
-built-in shared guidance rather than loading this file. The optional `run.sh`
-launches one bounded `mimir judge run` batch and does not install a schedule.
+built-in shared guidance rather than loading this file. The
+`mimir judge watch` command processes pending work automatically.

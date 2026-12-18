@@ -43,14 +43,17 @@ if [[ -f "$MIMIR_ADAPTER_FIXTURE_ROOT/failing-source" ]]; then
     printf '%s\n' "$selected" >> "$MIMIR_ADAPTER_FIXTURE_ROOT/attempt-order"
     if [[ $selected == "$(<"$MIMIR_ADAPTER_FIXTURE_ROOT/failing-source")" ]]; then exit 7; fi
 fi
-if jq -e '.history | length > 0' <<< "$payload" >/dev/null; then
-    reply='{"calls":[]}'
+jq -e 'all(.tools[]; .name!="review_experience")' <<<"$payload" >/dev/null
+if jq -e 'any(.tools[]; .name=="prepare_review")' <<<"$payload" >/dev/null; then
+    reply="$(jq -c '.experience as $row |
+        {message:{kind:"call",name:"prepare_review",arguments_json:({
+          expected_review_revision:$row.review_revision,
+          review:{experience_id:$row.experience.id,experience_revision:$row.revision,
+           reviewer:"fixture",rationale:"Prepared for operator approval"}}|tojson)},following_messages:[]}' <<<"$payload")"
 else
-    id="$(jq -er '.experience.experience.id' <<< "$payload")"
-    revision="$(jq -er '.experience.revision' <<< "$payload")"
-    review_revision="$(jq -er '.experience.review_revision' <<< "$payload")"
-    call="$(jq -cn --arg id "$id" --argjson revision "$revision" --argjson review_revision "$review_revision" '{expected_review_revision:$review_revision,review:{experience_id:$id,experience_revision:$revision,reviewer:"untrusted-fixture",rationale:"fixture review of isolated observation"}}')"
-    reply="$(jq -cn --arg call "$call" '{calls:[{name:"review_experience",arguments_json:$call}]}')"
+    jq -e '(.instructions|contains("changes_json")) and
+        any(.response_schema.properties.message.anyOf[]; .properties.kind.enum==["review"])' <<<"$payload" >/dev/null
+    reply='{"message":{"kind":"review","rationale":"Fixture review of isolated observation","changes_json":"{}"},"following_messages":[]}'
 fi
 if [[ "$kind" == claude ]]; then
     jq -cn --argjson reply "$reply" '{is_error:false,structured_output:$reply}'
@@ -95,7 +98,16 @@ call_tool() {
 
 current_config=
 current_project=
+server_pid=
+stop_server() {
+    if [[ -n "$server_pid" ]]; then
+        kill -TERM "$server_pid" 2>/dev/null || true
+        wait "$server_pid"
+        server_pid=
+    fi
+}
 cleanup_current() {
+    stop_server || true
     if [[ -n "$current_project" ]]; then
         call_tool "$current_config" delete_project "$(jq -nc --arg project "$current_project" '{project:$project}')" >/dev/null || true
     fi
@@ -109,6 +121,27 @@ seed() {
     call_tool "$config" record_experience "$args" | jq -er 'select(.revision == 1) | .experience.id'
 }
 
+start_server() {
+    local label="$1" config="$2"
+    PATH="$base/bin:$PATH" "$bin" judge watch --config "$config" --state-dir "$base/state-$label" \
+        > "$base/$label-serve.stdout" 2> "$base/$label-serve.stderr" &
+    server_pid=$!
+}
+
+wait_for_report() {
+    local label="$1" condition="$2"
+    for ((i=0; i<1200; i++)); do
+        if [[ -e "$base/state-$label/judge-status.json" ]] &&
+            jq -e "$condition" "$base/state-$label/judge-status.json" >/dev/null; then
+            return 0
+        fi
+        kill -0 "$server_pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    cat "$base/$label-serve.stderr" >&2
+    return 1
+}
+
 for kind in claude-code codex command; do
     project="step6-${kind}-$(uuidgen)"
     config="$base/${kind}.toml"
@@ -116,10 +149,18 @@ for kind in claude-code codex command; do
     current_project="$project"
     make_config "$kind" "$project" "$config" "$base/bin/custom"
     id="$(seed "$config" "$project")"
-    PATH="$base/bin:$PATH" "$bin" judge run --config "$config" --state-dir "$base/state-${kind}" > "$base/${kind}-report.json"
-    jq -e '.status == "complete" and .confirmed == 1' "$base/${kind}-report.json" >/dev/null
-    history="$(call_tool "$config" experience_history "$(jq -nc --arg id "$id" '{id:$id}')")"
-    jq -e '.reviews[0].payload.reviewer == "mimir-judge"' <<< "$history" >/dev/null
+    start_server "$kind" "$config"
+    args=$(jq -nc --arg id "$id" '{id:$id}')
+    for ((i=0; i<1200; i++)); do
+        history=$(call_tool "$config" experience_history "$args")
+        if jq -e '.reviews[0].payload.reviewer == "mimir-judge"' <<< "$history" >/dev/null; then
+            break
+        fi
+        kill -0 "$server_pid"
+        sleep 0.05
+    done
+    ((i < 1200))
+    stop_server
     call_tool "$config" delete_project "$(jq -nc --arg project "$project" '{project:$project}')" >/dev/null
     current_project=
 done
@@ -133,20 +174,19 @@ for mode in crash malformed oversized slow fork 'done'; do
     seed "$config" "$project" >/dev/null
     export MIMIR_JUDGE_FIXTURE_MODE="$mode"
     export MIMIR_JUDGE_FIXTURE_PID_FILE="$base/descendant.pid"
-    status=0
     if [[ "$mode" == slow || "$mode" == fork ]]; then
         # The test driver cancels deliberately stalled fixtures. Mimir itself
         # does not impose model/tool-call budgets or review timeouts.
         export MIMIR_JUDGE_FIXTURE_READY_FILE="$base/${mode}.ready"
         bash "$repo/tests/support/fixture.sh" cancel --ready "$MIMIR_JUDGE_FIXTURE_READY_FILE" \
-            --report "$base/${mode}-report.json" -- "$bin" judge run --config "$config" \
+            --report "$base/${mode}-report.json" -- "$bin" judge watch --config "$config" \
             --state-dir "$base/state-${mode}"
         unset MIMIR_JUDGE_FIXTURE_READY_FILE
         test ! -s "$base/${mode}-report.json"
     else
-        "$bin" judge run --config "$config" --state-dir "$base/state-${mode}" > "$base/${mode}-report.json" || status=$?
-        test "$status" -eq 3
-        jq -e '.status == "blocked" and .confirmed == 0' "$base/${mode}-report.json" >/dev/null
+        start_server "$mode" "$config"
+        wait_for_report "$mode" '.status == "blocked" and .confirmed == 0'
+        stop_server
     fi
     if [[ "$mode" == fork ]]; then
         pid="$(cat "$base/descendant.pid")"
@@ -168,10 +208,11 @@ current_project="$project"
 make_config claude-code "$project" "$config"
 seed "$config" "$project" >/dev/null
 rm -f "$base/incompatible-invoked-model"
-status=0
-MIMIR_JUDGE_FIXTURE_MODE=incompatible PATH="$base/bin:$PATH" "$bin" judge run --config "$config" --state-dir "$base/state-incompatible" > "$base/incompatible-report.json" || status=$?
-test "$status" -eq 3
-jq -e '.status == "blocked" and .confirmed == 0' "$base/incompatible-report.json" >/dev/null
+export MIMIR_JUDGE_FIXTURE_MODE=incompatible
+start_server incompatible "$config"
+wait_for_report incompatible '.status == "blocked" and .confirmed == 0'
+stop_server
+unset MIMIR_JUDGE_FIXTURE_MODE
 test ! -e "$base/incompatible-invoked-model"
 call_tool "$config" delete_project "$(jq -nc --arg project "$project" '{project:$project}')" >/dev/null
 current_project=
@@ -199,7 +240,15 @@ diagnostic=$("$bin" judge diagnostics --list --json --config "$config" --state-d
     | jq -e '.trace.transcript.events | any(.kind == "model_error")' >/dev/null
 # The operator restores the backend, opens the emailed command and chooses verification.
 rm "$base/failing-source"
-printf 'v\n' | "$bin" judge repair --config "$config" --state-dir "$base/state-watch" --experience "$broken" --revision 1 > "$base/operator-repair"
+start_server watch "$config"
+for ((i=0; i<1200; i++)); do
+    if jq -e --argjson pid "$server_pid" '.pid == $pid' "$base/state-watch/judge-runtime.json" >/dev/null; then break; fi
+    kill -0 "$server_pid"
+    sleep 0.05
+done
+((i < 1200))
+printf 'v\na\n' | "$bin" judge repair --config "$config" --state-dir "$base/state-watch" --experience "$broken" --revision 1 > "$base/operator-repair"
+stop_server
 call_tool "$config" get_experience "$(jq -nc --arg id "$broken" '{id:$id}')" | jq -e '.reviewed_revision == 1' >/dev/null
 call_tool "$config" delete_project "$(jq -nc --arg project "$project" '{project:$project}')" >/dev/null
 current_project=

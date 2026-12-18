@@ -1,20 +1,21 @@
 use super::{
-    api, cases, config, harness,
+    config,
+    lifecycle::{self, Effect, Opening, Phase, Receipt, Request},
     mcp::Client,
-    notification,
-    runner::{self, UnavailableBackend},
-    state::{self, DeferredReview, Remedy, State},
+    notification, runner,
+    state::{self, DeferredReview},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mimir_core::{
     assessment::{Assessment, LearningItem},
-    graph::MemoryType,
     learning::{BeliefTarget, Candidate, ExperienceState, Review},
     learning_sources::CoverageStatus,
     validation::{Code, Fault, Segment},
 };
 use serde_json::{json, Value};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+pub(super) mod terminal;
+mod tui;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -24,6 +25,7 @@ pub(super) async fn run(
     id: Uuid,
     revision: i64,
     retry: bool,
+    selected: Option<(&str, i64, &state::RepairCase)>,
     review: Option<&Path>,
 ) -> Result<i32> {
     ensure!(
@@ -32,50 +34,123 @@ pub(super) async fn run(
     );
     let mut settings = config::load(config_path)?;
     let directory = state::resolve(state_path)?;
-    let held = cases::lookup(&settings.core.database, id, revision)
-        .await?
-        .or_else(|| {
-            state::read(&directory)
-                .ok()
-                .flatten()
-                .filter(|r| !r.database_cases && r.guided_repair)
-                .and_then(|r| {
-                    r.deferred_reviews
-                        .into_iter()
-                        .find(|h| h.id == id && h.revision == revision && h.repair.is_some())
-                })
-        });
-    let mut retry = retry;
-    if let Some(case) = held.as_ref().and_then(|h| h.repair.as_ref()) {
-        println!("{}\n{}", case.explanation, case.detail);
-        if !retry && review.is_none() && case.remedy != Remedy::EditReview {
-            // Check for a racing save before offering a configuration or account change.
-            let db = cases::connect(&settings.core.database).await?;
-            let current = db.query_opt("SELECT revision, reviewed_revision, project FROM mimir_experiences WHERE id=$1", &[&id]).await?;
-            let Some(row) = current else {
-                println!("This experience has been removed.");
-                return Ok(0);
-            };
-            let project: &str = row.get(2);
-            ensure!(
-                settings
-                    .judge
-                    .project
-                    .as_deref()
-                    .is_none_or(|p| p == project),
-                "This experience belongs to another project."
-            );
-            let version: i64 = row.get(0);
-            let reviewed: i64 = row.get(1);
-            if version != revision || reviewed == revision {
-                println!("Current source revision {version}, last reviewed revision {reviewed}. This case needs no further action.");
-                return Ok(0);
+    let inspection = dispatch(
+        &settings,
+        &directory,
+        super::mailbox::Command::InspectRepair { id, revision },
+    )
+    .await?;
+    let super::mailbox::Reply::Inspection { current, held } = inspection else {
+        bail!("The judge watcher returned an unexpected inspection reply.");
+    };
+    let mut held = held.map(|held| *held);
+    if let Some((project, prior, expected)) = selected {
+        ensure!(
+            current
+                .as_deref()
+                .is_some_and(|row| row.experience.project == project
+                    && row.review_revision == prior
+                    && row.revision == revision)
+                && held.as_ref().and_then(|pin| pin.repair.as_ref()) == Some(expected),
+            "This case changed. Reopen it before choosing an action."
+        );
+    }
+    let inspected_review = current
+        .as_deref()
+        .map(|row| (row.experience.project.clone(), row.review_revision));
+    let scripted = review.is_some();
+    if let (Some(pin), Some(row)) = (held.as_mut(), current.as_deref()) {
+        let db = super::cases::connect(&settings.core.database).await?;
+        let mut phase = lifecycle::observe(&db, pin, row.revision, row.reviewed_revision).await?;
+        drop(db);
+        if lifecycle::opening(phase, retry) == Opening::Deny {
+            println!("This case needs inspection, an answer or a service check. Open it with judge diagnose. No review was saved.");
+            return Ok(super::INCOMPLETE);
+        }
+        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        if !scripted {
+            loop {
+                let case = pin.repair.as_ref().context("No current repair case.")?;
+                let selected = selection(row, pin);
+                let opening = lifecycle::opening(phase, retry);
+                let decision =
+                    if terminal && matches!(opening, Opening::Conversation | Opening::Preview) {
+                        let previous = if phase == Phase::Edit {
+                            historical_edit(&settings, row, pin).await?
+                        } else {
+                            Historical::Absent
+                        };
+                        match previous {
+                            Historical::Absent => {
+                                tui::conversation(
+                                    &settings, &directory, row, case, &selected, phase, opening,
+                                )
+                                .await?
+                            }
+                            Historical::Cancelled => None,
+                            Historical::Approved(review) => Some(tui::Decision::Submit(review)),
+                        }
+                    } else {
+                        println!("Review case for experience {id}, source revision {revision}.");
+                        println!("{}", case_summary(case));
+                        if lifecycle::admit(phase, Request::Answer) != Effect::RecordAnswer {
+                            break;
+                        }
+                        prompt("Your answer (empty leaves the question open) > ")?
+                            .filter(|text| !text.trim().is_empty())
+                            .map(tui::Decision::Answer)
+                    };
+                match decision {
+                    None => {
+                        println!(
+                            "The incident remains pending. No learning changes were submitted."
+                        );
+                        return Ok(super::INCOMPLETE);
+                    }
+                    Some(tui::Decision::Submit(review)) => {
+                        println!("Saving the selected proposal and checking PostgreSQL…");
+                        let receipt = dispatch(&settings, &directory, replacement(selected, *review)).await
+                        .context("Save could not be confirmed. Reopen the case to check its state before retrying")?;
+                        ensure!(
+                            matches!(receipt, super::mailbox::Reply::Report { code: 0, .. }),
+                            "Unexpected save response. Reopen the case to check its state."
+                        );
+                        println!("Saved the selected proposal for {id}, revision {revision}.");
+                        return Ok(0);
+                    }
+                    Some(tui::Decision::Answer(answer)) => {
+                        let receipt = dispatch(
+                            &settings,
+                            &directory,
+                            super::mailbox::Command::Answer {
+                                selection: selected,
+                                answer,
+                            },
+                        )
+                        .await?;
+                        let super::mailbox::Reply::Answered(saved) = receipt else {
+                            bail!("The watcher did not confirm this answer. Reopen the case.");
+                        };
+                        *pin = *saved;
+                        phase = lifecycle::advance(phase, Receipt::Answered);
+                        println!("Your answer is saved.");
+                        if phase == Phase::Closed {
+                            return Ok(0);
+                        }
+                    }
+                }
             }
-            match case.remedy {
-                Remedy::ChooseBackend => println!("The configured judge uses model {}. Edit [llm] to select another available backend/model or change its credentials. If you restored the existing account, choose verify.", settings.llm.model),
-                Remedy::RestoreClient => println!("The configured review tool is {}. Edit [judge].mcp_command or restore that program, then verify it.", settings.judge.mcp_command),
-                Remedy::RestoreRead => println!("Restore the review tool's database access, then verify that it can read this source."),
-                Remedy::EditReview => unreachable!(),
+        }
+        if phase == Phase::InspectOnly && !scripted {
+            println!("This record has no valid question. Inspect the evidence and supply a corrected review.");
+            return Ok(super::INCOMPLETE);
+        }
+        if !scripted && lifecycle::opening(phase, retry) == Opening::ServiceCheck {
+            match phase {
+                Phase::Backend => println!("The configured judge uses model {}. Edit [llm] to select another available backend/model or change its credentials. If you restored the existing account, choose verify.", settings.llm.model),
+                Phase::Client => println!("The configured review tool is {}. Edit [judge].mcp_command or restore that program, then verify it.", settings.judge.mcp_command),
+                Phase::Access => println!("Restore the review tool's database access, then verify that it can read this source."),
+                _ => bail!("This case has no service to verify."),
             }
             match prompt("[e]dit settings, [v]erify the corrected service, [q]uit > ")?.as_deref() {
                 Some("e" | "edit") => {
@@ -101,7 +176,6 @@ pub(super) async fn run(
                 Some("v" | "verify") => {}
                 _ => return Ok(super::INCOMPLETE),
             }
-            retry = case.remedy == Remedy::ChooseBackend;
         }
     }
     let mut client = Client::start(
@@ -130,102 +204,196 @@ pub(super) async fn run(
             revision,
             repair: None,
         };
-        announce_confirmed(&settings, &directory, &key, review.is_none() && !retry);
+        announce_confirmed(&settings, &directory, &key, !scripted);
         return Ok(0);
     }
     let held = held.ok_or_else(|| anyhow!(
         "No deferred review for this revision. The watcher can select it normally. Use `mimir judge status` to inspect the latest attempt."
     ))?;
+    ensure!(
+        inspected_review == Some((current.experience.project.clone(), current.review_revision)),
+        "The review changed. Reopen this case."
+    );
+    let selection = selection(&current, &held);
     let command = notification::repair_command(&settings, &directory, &held);
-    if !retry
-        && review.is_none()
-        && held
-            .repair
-            .as_ref()
-            .is_some_and(|case| matches!(case.remedy, Remedy::RestoreClient | Remedy::RestoreRead))
-    {
-        let db = cases::connect(&settings.core.database).await?;
-        cases::close(&db, &held).await?;
-        println!("The review tool read the current pending source. The watcher can now review this revision.");
-        return Ok(0);
-    }
-
     if let Some(path) = review {
-        let corrected: Review = serde_json::from_slice(&tokio::fs::read(path).await?).context(
-            "Supply a complete corrected review JSON object using the review_experience schema",
-        )?;
+        let source = tokio::fs::read(path)
+            .await
+            .with_context(|| format!("Cannot read the corrected review at {}", path.display()))?;
+        let corrected: Review = serde_json::from_slice(&source).with_context(|| {
+            format!(
+                "{} does not contain a valid review_experience JSON object",
+                path.display()
+            )
+        })?;
         ensure!(
             corrected.experience_id == id && corrected.experience_revision == revision,
             "The corrected review must name the experience UUID and source revision from this repair case."
         );
-        submit(&mut client, &current, corrected).await?;
+        dispatch(&settings, &directory, replacement(selection, corrected)).await?;
         announce_confirmed(&settings, &directory, &held, false);
         return Ok(0);
     }
 
-    if retry {
-        client.stop().await;
-        // Use a separate lock for this explicit repair. The main
-        // watcher can keep processing other work; PostgreSQL checks revisions.
-        let path = directory.join("repair").join(format!("{id}-{revision}"));
-        let state =
-            State::lock(path.clone())?.ok_or_else(|| anyhow!("This repair is already running."))?;
-        let report = match settings.llm.backend {
-            config::Backend::Api => match api::ApiBackend::new(&settings.llm)? {
-                Some(mut backend) => {
-                    runner::run_selected(&settings, &state, &mut backend, Some(current)).await
-                }
-                None => {
-                    runner::run_selected(&settings, &state, &mut UnavailableBackend, Some(current))
-                        .await
-                }
-            },
-            _ => {
-                let mut backend = harness::Harness::new(&settings.llm)?;
-                runner::run_selected(&settings, &state, &mut backend, Some(current)).await
+    client.stop().await;
+    println!("Preparing a review from the recorded evidence for source revision {revision}.");
+    let response = dispatch(
+        &settings,
+        &directory,
+        super::mailbox::Command::Prepare {
+            selection: selection.clone(),
+            discussion: None,
+            disconnect: None,
+        },
+    )
+    .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            println!("The judge could not prepare a review. The case is still pending. {error:#}");
+            return Ok(super::INCOMPLETE);
+        }
+    };
+    let report = match response {
+        super::mailbox::Reply::Prepared(draft) => {
+            ensure!(
+                draft.review.experience_id == id
+                    && draft.review.experience_revision == revision
+                    && draft.expected_review == current.review_revision,
+                "The revision changed during preparation. Reopen the repair. No review was saved."
+            );
+            show_prepared(&current, &draft.review)?;
+            if !matches!(
+                prompt("[a] approve this review, [Enter] leave pending > ")?.as_deref(),
+                Some("a" | "approve")
+            ) {
+                println!("The case is still pending. No review was saved.");
+                return Ok(super::INCOMPLETE);
             }
-        };
-        if report.confirmed == 1 {
-            announce_confirmed(&settings, &directory, &held, false);
+            dispatch(&settings, &directory, replacement(selection, draft.review)).await?;
+            announce_confirmed(&settings, &directory, &held, true);
             return Ok(0);
         }
-        if let Some(diagnostic) = report.diagnostic {
-            println!("Repair attempt: {}", diagnostic.detail);
-        } else if let Some(detail) = report.failure_detail {
-            println!("Repair attempt: {detail}");
+        super::mailbox::Reply::Repaired => {
+            println!("A review has already been saved for source revision {revision}.");
+            return Ok(0);
         }
-        if let Some(id) = report.diagnostics_id {
-            println!(
-                "Transcript: {}",
-                notification::diagnostic_command(&settings.path, &directory, id)
-            );
-        } else if report.transcripts_pending != 0 {
-            eprintln!(
-                "The transcript could not be saved to PostgreSQL before this command exited."
-            );
-        }
-        if report.corrected > 0 {
-            bail!("The source changed during repair. Read the current revision and prepare a fresh review.");
-        }
-        eprintln!("The review remains pending. Run {command} to inspect the case and submit a corrected review.");
-        return Ok(super::INCOMPLETE);
+        super::mailbox::Reply::Report { report, .. } => report,
+        _ => bail!("The judge did not report the preparation outcome."),
+    };
+    if report.corrected > 0 {
+        bail!("The source changed during preparation. Open the current revision. No review was saved.");
     }
-
-    println!("Repairing the failed review for source revision {revision}.");
-    let corrected = match rejected_draft(&settings, &held).await? {
-        Some(draft) => interactive(&mut client, &current, draft).await?,
-        None => supply_review(&current)?,
-    };
-    let Some(corrected) = corrected else {
-        println!("Repair cancelled. The review is still pending.");
-        return Ok(super::INCOMPLETE);
-    };
-    submit(&mut client, &current, corrected).await?;
-    announce_confirmed(&settings, &directory, &held, true);
-    Ok(0)
+    println!("The judge did not prepare a review. The case is still pending.");
+    let current_case = report
+        .deferred_reviews
+        .iter()
+        .find(|case| case.id == id && case.revision == revision)
+        .and_then(|case| case.repair.as_ref());
+    if let Some(case) = current_case {
+        println!("{}", case_summary(case));
+    } else if let Some(diagnostic) = &report.diagnostic {
+        println!("Why preparation stopped: {}", diagnostic.detail);
+    } else if let Some(detail) = &report.failure_detail {
+        println!("Why preparation stopped: {detail}");
+    } else if let Some(reason) = &report.block_reason {
+        println!("The watcher reported {reason}.");
+    }
+    if let Some(attempt) = report.diagnostics_id {
+        println!(
+            "Inspect this attempt: {}",
+            notification::diagnostic_command(&settings.path, &directory, attempt)
+        );
+    }
+    if current_case.is_some_and(|case| case.dialogue.is_some()) {
+        println!("Answer the question with {command}");
+    }
+    Ok(super::INCOMPLETE)
 }
 
-async fn submit(client: &mut Client, current: &ExperienceState, mut review: Review) -> Result<()> {
+fn show_prepared(current: &ExperienceState, review: &Review) -> Result<()> {
+    println!(
+        "\nProposed review for source revision {}",
+        review.experience_revision
+    );
+    println!("{}", preview_text(&review.rationale));
+    println!("\nRecorded evidence for this revision");
+    for (index, evidence) in current.experience.evidence.iter().enumerate() {
+        println!("[{index}] {}", preview_text(evidence));
+        if let Some(source) = current.experience.source_records.get(index) {
+            println!("    {}", preview_text(&source.text));
+        }
+    }
+    println!("\nApproval applies to this incident and source revision. Enter leaves it pending and saves nothing further.");
+    if current.review_revision > 0 {
+        println!("Approval replaces the prior review and recomputes its learning effects.");
+    }
+    let serialized = serde_json::to_value(review)?;
+    let changes: serde_json::Map<String, Value> = serialized
+        .as_object()
+        .expect("review object")
+        .iter()
+        .filter(|(_, value)| value.as_array().is_some_and(|entries| !entries.is_empty()))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    if changes.is_empty() {
+        println!("This draft proposes no new beliefs or patterns.");
+    } else {
+        println!("Approval also saves the review details below, including any proposed learning changes.");
+        println!("{}", serde_json::to_string_pretty(&changes)?);
+    }
+    Ok(())
+}
+
+fn preview_text(value: &str) -> String {
+    let mut rendered = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() && !matches!(ch, '\n' | '\t') {
+            rendered.extend(ch.escape_default());
+        } else {
+            rendered.push(ch);
+        }
+    }
+    rendered
+}
+
+fn selection(current: &ExperienceState, held: &DeferredReview) -> Box<super::mailbox::Selection> {
+    Box::new(super::mailbox::Selection {
+        held: held.clone(),
+        project: current.experience.project.clone(),
+        prior_review: current.review_revision,
+    })
+}
+
+fn replacement(
+    selection: Box<super::mailbox::Selection>,
+    review: Review,
+) -> super::mailbox::Command {
+    super::mailbox::Command::Replace {
+        selection,
+        review: Box::new(review),
+    }
+}
+
+async fn dispatch(
+    settings: &config::RuntimeConfig,
+    directory: &Path,
+    command: super::mailbox::Command,
+) -> Result<super::mailbox::Reply> {
+    use super::mailbox::{self, Reply};
+    let scope = mailbox::Scope::new(settings, directory);
+    let mut stream = mailbox::connect(settings).await?;
+    match mailbox::call(&mut stream, &scope, &command).await? {
+        Reply::Refused(reason) => bail!("{reason}"),
+        reply => Ok(reply),
+    }
+}
+
+pub(super) async fn submit(
+    client: &mut Client,
+    current: &ExperienceState,
+    mut review: Review,
+) -> Result<()> {
     review.reviewer = "mimir-operator".into();
     review
         .validate()
@@ -258,39 +426,6 @@ async fn submit(client: &mut Client, current: &ExperienceState, mut review: Revi
     }
 }
 
-async fn rejected_draft(
-    settings: &config::RuntimeConfig,
-    held: &DeferredReview,
-) -> Result<Option<Review>> {
-    let db = &settings.core.database;
-    for id in super::transcript::for_revision(db, held.id, held.revision).await? {
-        let Some(value) = super::transcript::lookup(db, Some(id), false).await? else {
-            continue;
-        };
-        if value["trace"]["experience_id"] != json!(held.id)
-            || value["trace"]["source_revision"] != held.revision
-        {
-            continue;
-        }
-        if let Some(events) = value["trace"]["transcript"]["events"].as_array() {
-            for event in events.iter().rev().filter(|event| {
-                event["kind"] == "tool_request" && event["tool"] == "review_experience"
-            }) {
-                if let Ok(review) =
-                    serde_json::from_value::<Review>(event["detail"]["review"].clone())
-                {
-                    if review.experience_id == held.id
-                        && review.experience_revision == held.revision
-                    {
-                        return Ok(Some(review));
-                    }
-                }
-            }
-        }
-    }
-    Ok(None)
-}
-
 fn prompt(label: &str) -> Result<Option<String>> {
     print!("{label}");
     io::stdout().flush()?;
@@ -298,33 +433,153 @@ fn prompt(label: &str) -> Result<Option<String>> {
     Ok((io::stdin().read_line(&mut answer)? != 0).then(|| answer.trim().to_owned()))
 }
 
-fn supply_review(current: &ExperienceState) -> Result<Option<Review>> {
-    println!(
-        "Source: {}\nAction: {}\nEvidence:\n{}",
-        current.experience.context,
-        current.experience.action,
-        current.experience.evidence.join("\n")
-    );
-    let Some(file) =
-        prompt("Enter the path to your corrected review, or press Enter to leave it pending > ")?
-    else {
-        return Ok(None);
+fn case_summary(case: &state::RepairCase) -> String {
+    use super::interaction::Message;
+    let (owner, next) = super::diagnose::action_for_case(case);
+    let detail = match &case.dialogue {
+        _ if case.awaiting_draft() => "Your answer is saved. The review still needs approval.".into(),
+        Some(Message::Question {
+            question, context, ..
+        }) => {
+            format!("Question for {owner}: {question}\nContext: {context}")
+        }
+        Some(Message::Obstacle {
+            reason,
+            requested_remedy,
+            ..
+        }) => {
+            format!(
+                "Why the judge stopped: {reason}\nRequested action ({owner}): {requested_remedy}"
+            )
+        }
+        _ if case.explanation == "The judge finished a fresh attempt without submitting a review. Supply or correct the review." => {
+            "The judge reached the end of a fresh attempt without submitting a review. There is no draft to correct from that attempt.".into()
+        }
+        _ if !case.detail.is_empty() && case.detail != case.explanation => {
+            format!("{}\n{}", case.explanation, case.detail)
+        }
+        _ => case.explanation.clone(),
     };
-    if file.is_empty() {
-        return Ok(None);
+    format!("{detail}\nNext action ({owner}): {next}")
+}
+
+enum Historical {
+    Absent,
+    Cancelled,
+    Approved(Box<Review>),
+}
+
+async fn historical_edit(
+    settings: &config::RuntimeConfig,
+    row: &ExperienceState,
+    held: &DeferredReview,
+) -> Result<Historical> {
+    let db = mimir_core::db::connect(&settings.core.database).await?;
+    let Some(trace) = super::cases::latest_attempt(&db, held).await? else {
+        return Ok(Historical::Absent);
+    };
+    let Some(request) = trace["events"].as_array().and_then(|events| {
+        events
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "tool_request" && e["tool"] == "review_experience")
+    }) else {
+        return Ok(Historical::Absent);
+    };
+    let Ok(mut review) = serde_json::from_value::<Review>(request["detail"]["review"].clone())
+    else {
+        return Ok(Historical::Absent);
+    };
+    if review.experience_id != held.id
+        || review.experience_revision != held.revision
+        || review.assessments.is_empty()
+    {
+        return Ok(Historical::Absent);
     }
-    let review: Review = serde_json::from_slice(&std::fs::read(file)?)
-        .context("The selected file must contain a complete review")?;
-    ensure!(
-        review.experience_id == current.experience.id
-            && review.experience_revision == current.revision,
-        "The selected review must name this experience and its current source revision."
-    );
-    println!("Proposed review: {}", review.rationale);
-    Ok(
-        (prompt("Submit this review? Type yes to save > ")?.as_deref() == Some("yes"))
-            .then_some(review),
-    )
+    let project = row.experience.project.as_str();
+    let store = mimir_core::store::AgeStore::new(db, settings.core.database.dbname.clone())?;
+    let mut visible = store.list_beliefs_by_project(project).await?;
+    visible.sort_by_key(|b| (b.content.clone(), b.id));
+    let choices: Vec<_> = visible
+        .iter()
+        .filter(|b| b.project.as_deref() == Some(project))
+        .collect();
+    let mut changed = false;
+    let mut index = 0;
+    while index < review.assessments.len() {
+        let assessment = &review.assessments[index];
+        let valid = match &assessment.target {
+            BeliefTarget::Existing { belief_id } => visible.iter().any(|b| b.id == *belief_id),
+            BeliefTarget::Candidate { candidate_key } => review
+                .candidates
+                .iter()
+                .any(|c| matches!(c,Candidate::Belief{key,..} if key==candidate_key)),
+        };
+        if valid {
+            index += 1;
+            continue;
+        }
+        println!("Assessment {} has no matching belief. Procedures cannot be assessed as beliefs.\nTarget {}\n{}",index+1,serde_json::to_string(&assessment.target)?,preview_text(&assessment.rationale));
+        for &i in &assessment.evidence_indices {
+            if let Some(text) = row.experience.evidence.get(i) {
+                println!("Evidence {i}  {}", preview_text(text));
+            }
+        }
+        for item in row
+            .experience
+            .learning_items
+            .iter()
+            .chain(&review.extracted_items)
+            .filter(|i| refers_to(assessment, i))
+        {
+            println!(
+                "Source {}  {}",
+                preview_text(&item.source_ref),
+                preview_text(&item.statement)
+            );
+        }
+        for (n, b) in choices.iter().enumerate() {
+            println!("{}  {}  [{}]", n + 1, preview_text(&b.content), b.id);
+        }
+        let Some(answer) = prompt(
+            "Choose a project belief by number, r to remove this assessment, Enter to cancel > ",
+        )?
+        else {
+            return Ok(Historical::Cancelled);
+        };
+        if answer == "r" {
+            for source in remove_assessment(&mut review, index) {
+                println!("Source {} will be unresolved. Its extracted statement loses its last assessment.",preview_text(&source));
+            }
+        } else if answer.is_empty() {
+            return Ok(Historical::Cancelled);
+        } else if let Some(b) = answer
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| choices.get(n))
+        {
+            review.assessments[index].target = BeliefTarget::Existing { belief_id: b.id };
+            index += 1;
+        } else {
+            println!("No such choice.");
+            continue;
+        }
+        changed = true;
+    }
+    if !changed {
+        return Ok(Historical::Absent);
+    }
+    review.reviewer = "mimir-operator".into();
+    review.validate()?;
+    show_prepared(row, &review)?;
+    if prompt("Type approve to save these corrections, Enter to cancel > ")?.as_deref()
+        == Some("approve")
+    {
+        Ok(Historical::Approved(Box::new(review)))
+    } else {
+        Ok(Historical::Cancelled)
+    }
 }
 
 fn refers_to(assessment: &Assessment, item: &LearningItem) -> bool {
@@ -397,151 +652,6 @@ pub(super) fn correct_pattern_assessments(arguments: &Value, fault: &Fault) -> O
     Some(corrected)
 }
 
-async fn choose_belief(client: &mut Client, selected: &ExperienceState) -> Result<Option<Uuid>> {
-    let Some(query) = prompt("Search this project's stored beliefs by text (blank to go back) > ")?
-    else {
-        return Ok(None);
-    };
-    if query.is_empty() {
-        return Ok(None);
-    }
-    let project = &selected.experience.project;
-    let response = client
-        .tool("query_relevant", json!({"context":query,"project":project}))
-        .await?;
-    let matches = response
-        .as_array()
-        .or_else(|| response["beliefs"].as_array())
-        .ok_or_else(|| {
-            anyhow!(
-                "Cannot search stored beliefs. {}",
-                response["reason"]
-                    .as_str()
-                    .unwrap_or("Check the database connection.")
-            )
-        })?;
-    for belief in matches {
-        let (Some(id), Some(content)) = (belief["id"].as_str(), belief["content"].as_str()) else {
-            continue;
-        };
-        if belief["project"] != *project
-            || !matches!(
-                serde_json::from_value(belief["memory_type"].clone()),
-                Ok(MemoryType::Fact | MemoryType::Experiential)
-            )
-        {
-            continue;
-        }
-        println!("Stored belief: {content}");
-        match prompt("Use this belief? [y]es, [n]ext, [b]ack > ")?.as_deref() {
-            Some("y" | "yes") => return Ok(Some(id.parse()?)),
-            Some("n" | "next") => {}
-            _ => return Ok(None),
-        }
-    }
-    println!("No further matching beliefs are eligible for assessment in this project.");
-    Ok(None)
-}
-
-async fn interactive(
-    client: &mut Client,
-    current: &ExperienceState,
-    mut draft: Review,
-) -> Result<Option<Review>> {
-    let mut changes = 0;
-    while let Some((index, key)) =
-        draft
-            .assessments
-            .iter()
-            .enumerate()
-            .find_map(|(index, assessment)| {
-                let BeliefTarget::Candidate { candidate_key } = &assessment.target else {
-                    return None;
-                };
-                (!draft.candidates.iter().any(|candidate| {
-                    matches!(candidate,
-            Candidate::Belief {key, ..} if key == candidate_key)
-                }))
-                .then(|| (index, candidate_key.clone()))
-            })
-    {
-        let assessment = &draft.assessments[index];
-        println!("\nAssessment: {}", assessment.rationale);
-        if let Some(Candidate::Pattern {
-            situation,
-            approach,
-            ..
-        }) = draft
-            .candidates
-            .iter()
-            .find(|candidate| candidate.key() == key)
-        {
-            println!("It points to a proposed procedure, but an assessment needs a belief.\nSituation: {situation}\nApproach: {approach}");
-        } else {
-            println!("It points to {key:?}, which the judge never defined as a belief.");
-        }
-        for item in draft
-            .extracted_items
-            .iter()
-            .chain(&current.experience.learning_items)
-            .filter(|item| refers_to(assessment, item))
-        {
-            println!("Cited statement by {}: {}", item.actor, item.statement);
-        }
-        for index in &assessment.evidence_indices {
-            if let Some(evidence) = current.experience.evidence.get(*index) {
-                println!("Evidence: {evidence}");
-            }
-        }
-        match prompt("[r]emove assessment, [b]elief search, [q]uit > ")?.as_deref() {
-            Some("r" | "remove") => {
-                let mut edited = draft.clone();
-                let sources = remove_assessment(&mut edited, index);
-                println!("This removes only the assessment. The extracted statements and proposed procedures are kept.");
-                if !sources.is_empty() {
-                    println!(
-                        "These sources will be marked as still needing assessment: {}",
-                        sources.join(", ")
-                    );
-                }
-                if matches!(
-                    prompt("Keep this edit? [y]es / [n]o > ")?.as_deref(),
-                    Some("y" | "yes")
-                ) {
-                    draft = edited;
-                    changes += 1;
-                }
-            }
-            Some("b" | "belief") => {
-                if let Some(belief_id) = choose_belief(client, current).await? {
-                    draft.assessments[index].target = BeliefTarget::Existing { belief_id };
-                    changes += 1;
-                }
-            }
-            Some("q" | "quit") | None => return Ok(None),
-            _ => println!("Choose r, b, or q."),
-        }
-    }
-    if changes == 0 {
-        println!("Saved draft: {}", draft.rationale);
-        return supply_review(current);
-    }
-    println!("Ready to submit {changes} confirmed assessment edits. Other review entries will be preserved.");
-    let unresolved = draft
-        .source_coverage
-        .iter()
-        .filter(|source| source.status == CoverageStatus::Unresolved)
-        .count();
-    if unresolved > 0 {
-        println!("{unresolved} source records will still be marked as needing assessment after the save.");
-    }
-    Ok(matches!(
-        prompt("Save the corrected review? Type yes to save > ")?.as_deref(),
-        Some("yes")
-    )
-    .then_some(draft))
-}
-
 fn announce_confirmed(
     settings: &config::RuntimeConfig,
     directory: &Path,
@@ -559,5 +669,58 @@ fn announce_confirmed(
     } else {
         let result = json!({"status":"confirmed","experience_id":review.id,"experience_revision":review.revision});
         println!("{result}");
+    }
+}
+
+pub(super) fn dialogue_text(message: &super::interaction::Message) -> String {
+    use super::interaction::Message;
+    match message {
+        Message::Question {
+            context, question, ..
+        } => format!("{context}\n{question}"),
+        Message::Obstacle {
+            reason,
+            requested_remedy,
+            ..
+        } => format!("{reason}\n{requested_remedy}"),
+        _ => "The judge did not provide a question.".into(),
+    }
+}
+
+#[cfg(test)]
+mod historical_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_assessment_removal_reopens_coverage() {
+        let assessment = json!({
+            "target":{"candidate_key":"procedure"}, "scope":"fixture", "rubric":"fixture",
+            "correctness":{"value":null,"weight":0}, "usefulness":{"value":null,"weight":0},
+            "evidence_indices":[0],"item_keys":["k"],"rationale":"unverified"
+        });
+        let mut other = assessment.clone();
+        other["target"] = json!({"belief_id":Uuid::new_v4()});
+        let mut review: Review = serde_json::from_value(json!({
+            "experience_id":Uuid::new_v4(),"experience_revision":1,"reviewer":"fixture",
+            "rationale":"assess the suggestion",
+            "assessments":[assessment,other],
+            "extracted_items":[{"key":"k","kind":"suggestion","source_ref":"s","actor":"user",
+                "statement":"Check the receipt.","conditions":"After the save."}],
+            "source_coverage":[{"source_ref":"s","status":"complete","reason":"covered"}]
+        }))
+        .unwrap();
+        let before = serde_json::to_value(&review).unwrap();
+        assert!(remove_assessment(&mut review, 0).is_empty());
+        assert_eq!(
+            serde_json::to_value(&review.assessments[0]).unwrap(),
+            before["assessments"][1]
+        );
+        assert_eq!(review.source_coverage[0].status, CoverageStatus::Complete);
+        assert_eq!(remove_assessment(&mut review, 0), ["s"]);
+        assert_eq!(review.source_coverage[0].status, CoverageStatus::Unresolved);
+        assert_eq!(
+            serde_json::to_value(&review.extracted_items).unwrap(),
+            before["extracted_items"]
+        );
     }
 }

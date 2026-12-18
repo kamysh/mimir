@@ -373,7 +373,14 @@ async fn run_local_worker(
         download_key: download_key.clone(),
     };
     let model_dir = local_model_root(cache_dir)?.join(HF_MODEL_ID.replace('/', "--"));
-    let child = std::process::Command::new(std::env::current_exe()?)
+    // A running MCP session can outlive its installation. Execute the kernel's
+    // link directly: resolving it first can yield a "(deleted)" pathname, and
+    // the new file at the old location may speak a different worker protocol.
+    #[cfg(target_os = "linux")]
+    let executable = "/proc/self/exe";
+    #[cfg(not(target_os = "linux"))]
+    let executable = std::env::current_exe()?;
+    let child = std::process::Command::new(executable)
         .arg("--mimir-local-embedding-worker")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

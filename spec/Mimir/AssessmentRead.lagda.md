@@ -13,10 +13,23 @@ the replacement. A history page orders entries by review creation time and
 then review revision. An omitted count selects all entries after the offset.
 The scope and rubric keep unrelated assessments separate.
 
-Score calculation is defined by [AssessmentEvaluation](AssessmentEvaluation.agda).
-The [read protocol](LearningQueryProtocol.agda) connects the current score
+Score calculation is defined by [AssessmentEvaluation](AssessmentEvaluation.lagda.md).
+The [read protocol](LearningQueryProtocol.lagda.md) connects the current score
 and history to MCP. [The Rust queries](../../crates/core/src/store/learning.rs)
 read revision-owned rows and return the evidence references with history.
+
+Two first reviews share a timestamp. Use the experience ID to
+settle their order.
+
+Without the final comparison an offset page can repeat one review
+and omit the other.
+
+For two assessments with equal creation time and review revision, order by experience ID. Otherwise page two could show the last assessment on page one again.
+
+Looking at history and calculating current scores require different selections from
+the same world. A historical entry can explain a decision even after losing its
+authority to affect the score. `Entry` therefore includes the revision and activity
+information the reader needs.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -36,7 +49,7 @@ import Data.Integer.Properties as Integer
 open import Relation.Nullary using (does; yes; no)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text; nonblank)
-open import Mimir.UUIDGroups using (UUID; _≟UUID_)
+open import Mimir.UUIDGroups using (earlierID; UUID; _≟UUID_)
 open import Mimir.SourceReview using (_≟Text_)
 import Mimir.AssessmentWrites as Writes
 import Mimir.AssessmentSelection as Selection
@@ -120,7 +133,9 @@ beforeAt first second a b with first Integer.<? second
 ... | yes earlier = true
 ... | no notEarlier with first Integer.≟ second
 ...   | no different = false
-...   | yes same = does (Writes.Row.revision (Entry.contribution a) ≤? Writes.Row.revision (Entry.contribution b))
+...   | yes same with Writes.Row.revision (Entry.contribution a) ≟ Writes.Row.revision (Entry.contribution b)
+...     | yes _ = earlierID (Writes.Row.experience (Entry.contribution a)) (Writes.Row.experience (Entry.contribution b))
+...     | no _ = does (Writes.Row.revision (Entry.contribution a) <? Writes.Row.revision (Entry.contribution b))
 
 before : Entry → Entry → Bool
 before a b with Entry.timestamp a | Entry.timestamp b
@@ -170,6 +185,13 @@ history q w offset limit with validSelection limit ∧ does (offset ≤? Bounds.
 payload : Entry → Schema.Assessment
 payload e = Writes.Row.payload (Entry.contribution e)
 
+```
+
+Hiding an inactive row from the display would not prevent an accumulator from using
+it. This law targets contribution eligibility directly. `readPreservesState`
+separately checks that asking for a score cannot reactivate the row.
+
+```agda
 inactiveCannotContribute : ∀ e es → Entry.active e ≡ false → activeRows (e ∷ es) ≡ activeRows es
 inactiveCannotContribute e es proof rewrite proof = refl
 

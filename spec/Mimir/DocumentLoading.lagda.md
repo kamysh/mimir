@@ -9,7 +9,19 @@ The caller can search the new passages after commit. Similarity helps
 rank search results. Loading does not create evidence links or assign
 evidence weight based on similarity.
 
-[Rust loading entry point](../../crates/core/src/lib.rs#L975) · [Weighted evidence](GroundingPublication.lagda.md)
+[Rust loading entry point](../../crates/core/src/lib.rs#L943) · [Weighted evidence](GroundingPublication.lagda.md)
+
+A replacement guide has two passages. If preparing the second
+fails, readers still need the previous guide.
+
+Publishing passages as they arrive lowers peak storage but
+exposes an incomplete guide.
+
+A replacement can fail at path discovery, file reading or vector preparation.
+Clearing the old index before those stages finish would turn any transient error
+into loss of search results. `Operations` first identifies the affected beliefs and
+prepares the intended plan. The effect sequence makes the eventual publication point
+explicit.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -17,6 +29,8 @@ evidence weight based on similarity.
 -- The existing paired-storage law governs failure behavior. Indexing completes
 -- after publication; it never attaches sources to beliefs automatically.
 module Mimir.DocumentLoading where
+
+import Mimir.DatabaseAdvisoryLock as SharedLock
 
 open import Data.Bool using (Bool; true; false; _∧_)
 open import Data.Float.Base using (_<ᵇ_)
@@ -61,7 +75,7 @@ links just because their embeddings match a belief. A zero-weight
 citation is removed with its old passage and contributes no change to
 belief values.
 
-[Paired index storage](DocumentPublication.agda) · [Rust replacement transaction](../../crates/core/src/store/conformance.rs#L145)
+[Paired index storage](DocumentPublication.lagda.md) · [Rust replacement transaction](../../crates/core/src/store/conformance.rs#L145)
 
 ```agda
 data Failure : Set where
@@ -71,7 +85,7 @@ data Failure : Set where
 
 module Operations (database dimension : ℕ) (calculation : Posterior.Calculation) where
   module P = Publication.Publication dimension
-  module T = Transaction.Over Store.World (ℕ × P.D.Store) Failure database 671942183
+  module T = Transaction.Over Store.World (ℕ × P.D.Store) Failure database SharedLock.learningKey
 
   affectedBeliefs : Text → Store.World → List UUID
   affectedBeliefs path before = map Store.Ground.belief
@@ -158,6 +172,14 @@ that contribution.
   indexingFinishesAtPublication outcome .[] .(replaceOutcome outcome)
     (E.returned .(replaceOutcome outcome)) = refl , refl
 
+```
+
+A successful embedding call with the wrong association is still an unusable
+replacement. Follow the chunk construction and identity checks back to `afterFile`.
+Compare the separate `clear` path, where removal is the requested outcome rather
+than a side effect of failed loading.
+
+```agda
   afterEmbedding : Text → List Documents.Chunk → Text ⊎ List Store.Vector → Script Result
   afterEmbedding path chunks (inj₁ error) = done (failed error)
   afterEmbedding path chunks (inj₂ vectors) with P.align chunks vectors

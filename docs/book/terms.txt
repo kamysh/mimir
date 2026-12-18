@@ -1,0 +1,21 @@
+Assessment|Assessment|A judgment about a lesson in light of a particular observation. Agreement and usefulness can differ.
+Belief|BeliefExplanation|A claim a reader may have reason to trust, question or revise.
+Candidate|CandidateReview|A proposed lesson awaiting a decision about how it belongs in memory.
+Citation|GroundingPublication|A link to a passage. With zero weight it records a source without changing belief values.
+Commit|CommitProtocol|The point at which a prepared group of changes becomes visible together.
+Embedding|EmbeddingWorker|A numerical representation of a specific input, used to compare meaning across texts.
+Evaluator|ReviewDecision|The participant that examines permitted evidence and supplies a finding or identifies a missing decision.
+Experience|ExperienceRecord|A record of what someone tried, under which conditions and with what outcome.
+Graph|Graph|Stored items and the relationships connecting them.
+Hold|ReminderHold|A reason to pause work on a particular revision until its outstanding obligation is resolved.
+Host|JudgeHost|The part of Mimir responsible for carrying out allowed actions and handling their results.
+MCP|McpEnvelope|Model Context Protocol, the interface through which clients request tools and receive results.
+Procedure|LearningContext|A course of action someone can choose to try. Looking it up supplies no evidence that it worked.
+Provenance|IndependentProvenance|The origin of a claim and the evidence that ties it to its source.
+Readback|JudgeConfirmationLedger|Consulting durable state to establish what actually happened after an attempt.
+Replay|CandidateReplay|Repeating a request with the same meaning so an accepted result can be recognized.
+Request ID|McpClientRequest|A string or integer matching one request with its reply.
+Review revision|ReviewRecord|The version of the judgment. The expected prior revision is zero for the first review.
+Scope|RetrievalRanking|The boundary determining which material is eligible for an operation.
+Source revision|JudgeRevisionPolicy|The version of the observation that a reviewer is entitled to assess.
+Vector|Reembedding|An ordered sequence of numbers. A search vector must stay associated with the text that produced it.

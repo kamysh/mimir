@@ -31,7 +31,7 @@ Back up the database and affected configuration before starting the new
 binaries: startup applies the additive learning-ledger and review-candidate
 migrations. Coordinate both binaries and client guidance. Validate any configured
 scheduled judge against the current
-[runtime setup](runtime/README.md#configure-a-scheduled-judge), including its
+[runtime setup](runtime/README.md#configure-the-judge-watcher), including its
 model account, service environment and actual run report. Old database/embedding
 settings
 remain usable, and the Rust judge stays opt-in. A binary rollback does not
@@ -194,7 +194,7 @@ Run the setup script (creates role, DB, extensions, grants — but
 **not** the AGE graph, which mimir's migrations create on first run):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v3.3.4/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v4.0.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container "$CONTAINER" --port "$PORT" \
                 --user "$DB_USER" --db "$DB_NAME"
 ```
@@ -206,7 +206,15 @@ psql -h localhost -p "$PORT" -U "$DB_USER" -d "$DB_NAME" -c '\conninfo' >/dev/nu
 
 ## Step 3 — Install binaries
 
+For an upgrade, stop the existing watcher before replacing the executables.
+Check the [4.0.0 release notes](docs/releases/4.0.0.md) for automation
+changes. Verify that the download block succeeds and that both commands
+report 4.0.0 before continuing.
+
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
+(
+set -eu
 mkdir -p "$HOME/.local/bin"
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
@@ -214,12 +222,31 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64) TARBALL=mimir-linux-arm64.tar.gz ;;
   *) echo "Unsupported platform: $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
-curl -fsSL "https://github.com/kamysh/mimir/releases/download/v3.3.4/${TARBALL}" \
-  | tar -xz -C "$HOME/.local/bin"
-chmod +x "$HOME/.local/bin/mimir" "$HOME/.local/bin/mimir-mcp"
+work=$(mktemp -d "$HOME/.local/bin/.mimir-4.0.0.XXXXXXXX")
+cd "$work"
+base="https://github.com/kamysh/mimir/releases/download/v4.0.0"
+curl -fsSL "$base/$TARBALL" -o "$TARBALL"
+curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
+case "$(uname -s)" in
+  Darwin) shasum -a 256 -c "$TARBALL.sha256" ;;
+  Linux)  sha256sum -c "$TARBALL.sha256" ;;
+esac
+tar -xzf "$TARBALL" mimir mimir-mcp
+chmod +x mimir mimir-mcp
+for name in mimir mimir-mcp; do
+  test "$("./$name" --version)" = "$name 4.0.0"
+done
+mv -f mimir "$HOME/.local/bin/mimir"
+mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
+rm "$TARBALL" "$TARBALL.sha256"
+cd "$HOME/.local/bin"
+rmdir "$work"
+./mimir --version
+./mimir-mcp --version
+)
 ```
 
-(The 3.3.4 release workflow builds Apple Silicon, Linux x86_64 and Linux ARM64.
+(The 4.0.0 release workflow builds Apple Silicon, Linux x86_64 and Linux ARM64.
 Intel Macs require a source build.)
 
 Do **not** run `xattr -d com.apple.quarantine` on these files. The
@@ -317,14 +344,10 @@ The Rust judge is part of the `mimir` binary installed in Step 3. Its settings
 belong in the private `~/.config/mimir/config.toml`; use
 [`runtime/config.example.toml`](runtime/config.example.toml) and
 [`runtime/README.md`](runtime/README.md) to choose a model, backend, and optional
-notification settings. Validate with `mimir judge check-config`, then run one
-bounded batch with `mimir judge run`. The optional
-[`run.sh`](docs/claude-code-setup/mimir-judge-experiential/run.sh) is only a Bash
-launcher for that command; the adjacent prompt is reference text, not a file
-loaded by the Rust runner. `mimir judge watch` can repeat batches while running,
-but this installer does not enable a service or timer. When a scheduled judge
-is requested, follow the complete
-[schedule and verification procedure](runtime/README.md#configure-a-scheduled-judge).
+notification settings. Validate with `mimir judge check-config`. Start
+`mimir judge watch` to process pending work automatically. When the judge service is
+requested, follow the
+[configuration and verification procedure](runtime/README.md#configure-the-judge-watcher).
 Do not run the judge as
 part of agent installation or use a live account to verify this guide.
 

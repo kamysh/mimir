@@ -7,11 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repository root")
+fn root() -> Result<PathBuf> {
+    let current = std::env::current_dir()?;
+    current
+        .ancestors()
+        .find(|path| path.join("spec/Mimir.lagda.md").is_file())
+        .map(Path::to_path_buf)
+        .context("run the inventory check from the Mimir source tree")
 }
 fn read(root: &Path, path: &str) -> Result<String> {
     fs::read_to_string(root.join(path)).with_context(|| path.to_string())
@@ -193,13 +195,17 @@ fn check_migrations(
 }
 
 pub fn check() -> Result<()> {
-    let root = root();
+    let root = root()?;
+    check_agent_interaction(
+        &read(&root, "spec/Mimir/AgentInteraction.lagda.md")?,
+        &read(&root, "crates/cli/src/judge/interaction.rs")?,
+    )?;
     let coverage: Value =
         serde_json::from_str(&read(&root, "docs/FORMAL-BEHAVIOR-COVERAGE.json")?)?;
     let inventory: Value = serde_json::from_str(&read(&root, "docs/FORMAL-INVENTORY.json")?)?;
     let formal = captures(
         r#"(?m)^wireName\s+\w+\s*=\s*"([a-z_]+)""#,
-        &read(&root, "spec/Mimir/ToolCatalog.agda")?,
+        &read(&root, "spec/Mimir/ToolCatalog.lagda.md")?,
     )?;
     let mut advertised = Vec::new();
     for path in ["crates/mcp/src/main.rs", "crates/mcp/src/learning.rs"] {
@@ -263,6 +269,11 @@ pub fn check() -> Result<()> {
     )?;
     let mut modules = BTreeMap::new();
     for path in &agda {
+        ensure!(
+            path.to_string_lossy().ends_with(".lagda.md"),
+            "expected literate Agda: {}",
+            path.display()
+        );
         let name = module_name(path.strip_prefix(&root)?)?;
         let source = fs::read_to_string(path)?;
         let code = if path.extension().is_some_and(|ext| ext == "md") {
@@ -316,6 +327,18 @@ pub fn check() -> Result<()> {
             .as_array()
             .with_context(|| category.to_string())?
         {
+            for reference in item["existing_modules"]
+                .as_array()
+                .context("existing modules")?
+            {
+                let entry = reference.as_str().context("existing module")?;
+                let path = if entry.starts_with("spec/") {
+                    entry.to_owned()
+                } else {
+                    format!("spec/Mimir/{entry}.lagda.md")
+                };
+                referenced.insert(path);
+            }
             let paths = item["completion_modules"]
                 .as_array()
                 .context("completion modules")?;
@@ -334,9 +357,11 @@ pub fn check() -> Result<()> {
         }
     }
     let inventory_files = inventory["files"].as_array().context("source inventory")?;
+    let mut listed = BTreeSet::new();
     for item in inventory_files {
         let path = item["path"].as_str().context("artifact path")?;
-        ensure!(root.join(path).exists(), "missing artifact {path}");
+        ensure!(listed.insert(path), "duplicate source artifact {path}");
+        ensure!(root.join(path).is_file(), "missing artifact {path}");
         if item["classification"] == "production-behavior" {
             let specs = item["behavioral_specification"]
                 .as_array()
@@ -350,13 +375,35 @@ pub fn check() -> Result<()> {
             }
         }
     }
+    for entry in fs::read_dir(root.join("crates"))? {
+        let src = entry?.path().join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        let mut sources = Vec::new();
+        files(
+            &src,
+            &|p| p.extension().is_some_and(|e| e == "rs"),
+            &mut sources,
+        )?;
+        for source in sources {
+            let relative = source
+                .strip_prefix(&root)?
+                .to_str()
+                .context("source path")?;
+            ensure!(
+                listed.contains(relative),
+                "unlisted runtime source {relative}"
+            );
+        }
+    }
     for path in &referenced {
         ensure!(root.join(path).exists(), "missing referenced path {path}");
         let name = module_name(Path::new(path))?;
         ensure!(reached.contains(&name), "unreachable module {path}");
     }
-    let binding = read(&root, "spec/Mimir/MigrationScriptBinding.agda")?;
-    let manifest = read(&root, "spec/Mimir/Migrations.agda")?;
+    let binding = read(&root, "spec/Mimir/MigrationScriptBinding.lagda.md")?;
+    let manifest = read(&root, "spec/Mimir/Migrations.lagda.md")?;
     let mut paths = Vec::new();
     files(
         &root.join("crates/core/migrations"),
@@ -379,10 +426,88 @@ pub fn check() -> Result<()> {
     Ok(())
 }
 
+/// Fail CI when a transport's vocabulary, fields or prompt instruction diverges
+/// from the closed Agda contract. The Rust macro derives schema and decoding
+/// from this very declaration; Agda proves its encoder and dispatcher laws.
+fn check_agent_interaction(spec: &str, implementation: &str) -> Result<()> {
+    let wire = Regex::new(r#"(?m)^wireName (\w+) = toList "([^"]+)"$"#)?;
+    let slots = Regex::new(r#"slot "([^"]+)" (\w+)"#)?;
+    let declaration =
+        Regex::new(r#"(?s)(\w+)\s*=>\s*"([^"]+)",\s*("(?:\\.|[^"\\])*")\s*\{([^}]+)\};"#)?;
+    let field = Regex::new(r"(\w+)\s*:\s*(String|Audience|Option<Need>)")?;
+    let mut expected = BTreeMap::new();
+    for entry in wire.captures_iter(spec) {
+        let kind = &entry[1];
+        let layout = spec
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("layout {kind} = ")))
+            .with_context(|| format!("missing layout for {kind}"))?;
+        let instruction = spec
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("instruction {kind} = toList ")))
+            .with_context(|| format!("missing instruction for {kind}"))?;
+        let fields = slots
+            .captures_iter(layout)
+            .map(|slot| {
+                let ty = match &slot[2] {
+                    "text" => "String",
+                    "audience" => "Audience",
+                    "needField" => "Option<Need>",
+                    other => other,
+                };
+                (slot[1].to_owned(), ty.to_owned())
+            })
+            .collect::<Vec<_>>();
+        expected.insert(
+            entry[2].to_owned(),
+            (fields, serde_json::from_str::<String>(instruction)?),
+        );
+    }
+    ensure!(
+        !expected.is_empty(),
+        "missing Agda interaction capabilities"
+    );
+    let mut actual = BTreeMap::new();
+    for entry in declaration.captures_iter(implementation) {
+        let fields = field
+            .captures_iter(&entry[4])
+            .map(|item| (item[1].to_owned(), item[2].to_owned()))
+            .collect::<Vec<_>>();
+        ensure!(
+            actual
+                .insert(
+                    entry[2].to_owned(),
+                    (fields, serde_json::from_str::<String>(&entry[3])?)
+                )
+                .is_none(),
+            "duplicate interaction kind"
+        );
+    }
+    ensure!(actual == expected, "Agent interaction fields or instructions differ from the Agda contract. Update both and verify the affected proofs.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{check_migrations, markdown_agda, module_name};
+    use super::{check_agent_interaction, check_migrations, markdown_agda, module_name};
     use std::path::Path;
+
+    #[test]
+    fn interaction_correspondence_rejects_a_missing_capability_or_changed_field() {
+        let spec = include_str!("../../../spec/Mimir/AgentInteraction.lagda.md");
+        let implementation = include_str!("../../../crates/cli/src/judge/interaction.rs");
+        check_agent_interaction(spec, implementation).unwrap();
+        assert!(check_agent_interaction(
+            spec,
+            &implementation.replace("recipient: Audience", "recipient: String")
+        )
+        .is_err());
+        assert!(check_agent_interaction(
+            spec,
+            &implementation.replace("=> \"question\"", "=> \"another_question\"")
+        )
+        .is_err());
+    }
 
     #[test]
     fn literate_modules_use_agda_names_and_scan_agda_fences() {

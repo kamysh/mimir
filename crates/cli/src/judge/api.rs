@@ -1,6 +1,7 @@
 //! Stateless provider transports. The host, never the provider, executes MCP tools.
 use super::{
     config::{Backend as Kind, LlmConfig, Provider},
+    interaction,
     runner::{Action, Backend},
     state::SourceFailure,
 };
@@ -20,6 +21,7 @@ enum Wire {
     Chat,
 }
 
+#[derive(Clone)]
 struct Call {
     id: String,
     name: String,
@@ -29,10 +31,14 @@ struct Call {
 impl Call {
     fn into_action(self) -> Action {
         match self.arguments {
+            Ok(arguments) if self.name == interaction::FUNCTION => {
+                interaction::native_action(arguments)
+            }
             Ok(arguments) => Action::Tool {
                 name: self.name,
                 arguments,
             },
+            Err(source) if self.name == interaction::FUNCTION => Action::RejectedMessage { source },
             Err(source) => Action::RejectedTool {
                 name: self.name,
                 source,
@@ -53,6 +59,7 @@ pub struct ApiBackend<'a> {
     pending: VecDeque<Call>,
     awaiting: Option<String>,
     results: Vec<Value>,
+    feedback: Vec<Value>,
 }
 
 impl<'a> ApiBackend<'a> {
@@ -120,10 +127,11 @@ impl<'a> ApiBackend<'a> {
             pending: VecDeque::new(),
             awaiting: None,
             results: Vec::new(),
+            feedback: Vec::new(),
         }))
     }
 
-    fn reset(&mut self, selected: &ExperienceState) -> Result<()> {
+    fn reset(&mut self, selected: &ExperienceState, tools: &[Value]) -> Result<()> {
         if self.selected_id == Some(selected.experience.id) {
             return Ok(());
         }
@@ -131,6 +139,7 @@ impl<'a> ApiBackend<'a> {
         self.pending.clear();
         self.awaiting = None;
         self.results.clear();
+        self.feedback.clear();
         let content = serde_json::to_string(selected)?;
         self.history = match self.wire {
             Wire::OpenAi => vec![json!({"role":"user","content":content})],
@@ -138,25 +147,26 @@ impl<'a> ApiBackend<'a> {
                 vec![json!({"role":"user","content":[{"type":"text","text":content}]})]
             }
             Wire::Chat => vec![
-                json!({"role":"system","content":Self::instructions(selected)}),
+                json!({"role":"system","content":Self::instructions(selected, tools)}),
                 json!({"role":"user","content":content}),
             ],
         };
         Ok(())
     }
 
-    fn instructions(selected: &ExperienceState) -> String {
-        format!(
-            "Review only this pinned experience. Use the supplied functions for evidence and review; never claim database completion in text. {} The host enforces project {}, experience {}, source revision {}, and review revision {}. Stop after the review is submitted.",
-            super::review_guidance(selected),
-            selected.experience.project,
-            selected.experience.id,
-            selected.revision,
-            selected.review_revision
-        )
+    fn instructions(selected: &ExperienceState, tools: &[Value]) -> String {
+        format!("Review only this pinned experience. Use read functions for evidence. Return a review or question via mimir_interaction. Text replies must be one JSON message matching its schema. {}", super::review_guidance(selected, tools))
     }
 
     fn definitions(&self, tools: &[Value]) -> Result<Vec<Value>> {
+        let schema = interaction::response_schema(tools);
+        let mut tools: Vec<_> = super::contract::visible(tools)
+            .into_iter()
+            .cloned()
+            .collect();
+        tools.push(json!({"name":interaction::FUNCTION,
+            "description":"Return the review or ask the user for a missing fact.",
+            "inputSchema":schema["properties"]["message"]}));
         tools
             .iter()
             .map(|tool| {
@@ -199,7 +209,7 @@ impl<'a> ApiBackend<'a> {
         let request = match self.wire {
             Wire::OpenAi => json!({
                 "model":self.config.model,
-                "instructions":Self::instructions(selected),
+                "instructions":Self::instructions(selected, tools),
                 "input":self.history,
                 "tools":definitions,
                 "parallel_tool_calls":true,
@@ -208,7 +218,7 @@ impl<'a> ApiBackend<'a> {
             }),
             Wire::Anthropic => json!({
                 "model":self.config.model,
-                "system":Self::instructions(selected),
+                "system":Self::instructions(selected, tools),
                 "messages":self.history,
                 "tools":definitions,
                 "max_tokens":self.native_output_maximum.ok_or_else(|| anyhow!("missing provider model output capacity"))?
@@ -292,9 +302,12 @@ impl<'a> ApiBackend<'a> {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            if status.as_u16() == 413 || super::window::refused(&String::from_utf8_lossy(&bytes)) {
+                return Err(super::window::TooLarge.into());
+            }
             bail!("{}", classify_error(status, &bytes));
         }
-        serde_json::from_slice(&bytes)
+        mimir_core::json_input::value(&bytes)
             .map_err(|error| SourceFailure::json("invalid provider JSON", &bytes, error).into())
     }
 
@@ -322,13 +335,15 @@ impl<'a> ApiBackend<'a> {
                         .as_str()
                         .ok_or_else(|| anyhow!("missing OpenAI function name"))?;
                     let arguments = match item["arguments"].as_str() {
-                        Some(encoded) => serde_json::from_str(encoded).map_err(|error| {
-                            SourceFailure::json(
-                                "invalid OpenAI function arguments",
-                                encoded.as_bytes(),
-                                error,
-                            )
-                        }),
+                        Some(encoded) => {
+                            mimir_core::json_input::value(encoded.as_bytes()).map_err(|error| {
+                                SourceFailure::json(
+                                    "invalid OpenAI function arguments",
+                                    encoded.as_bytes(),
+                                    error,
+                                )
+                            })
+                        }
                         None => Err(SourceFailure::input(
                             "invalid OpenAI function arguments",
                             item["arguments"].to_string().as_bytes(),
@@ -345,7 +360,20 @@ impl<'a> ApiBackend<'a> {
                         arguments,
                     });
                 }
-                Some("reasoning" | "message") => {}
+                Some("message") => {
+                    for content in item["content"]
+                        .as_array()
+                        .ok_or_else(|| anyhow!("invalid OpenAI message content"))?
+                    {
+                        if let Some(text) = content["text"]
+                            .as_str()
+                            .or_else(|| content["refusal"].as_str())
+                        {
+                            calls.push_back(Self::text_response(text));
+                        }
+                    }
+                }
+                Some("reasoning") => {}
                 _ => bail!("unexpected OpenAI output item"),
             }
         }
@@ -402,13 +430,21 @@ impl<'a> ApiBackend<'a> {
                         "invalid Anthropic reasoning block"
                     );
                 }
-                Some("text") => {}
+                Some("text") => {
+                    let text = block["text"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("invalid Anthropic text"))?;
+                    calls.push_back(Self::text_response(text));
+                }
                 _ => bail!("unexpected Anthropic content block"),
             }
         }
         match reply["stop_reason"].as_str() {
             Some("tool_use") => ensure!(!calls.is_empty(), "Anthropic tool stop without calls"),
-            Some("end_turn") => ensure!(calls.is_empty(), "Anthropic calls without tool stop"),
+            Some("end_turn") => ensure!(
+                calls.iter().all(|call| call.id.is_empty()),
+                "Anthropic calls without tool stop"
+            ),
             _ => bail!("Anthropic response is incomplete"),
         }
         // Preserve thinking/signatures and their original order verbatim.
@@ -441,6 +477,9 @@ impl<'a> ApiBackend<'a> {
         }
         let mut seen = HashSet::new();
         let mut calls = VecDeque::new();
+        if let Some(content) = message["content"].as_str().filter(|text| !text.is_empty()) {
+            calls.push_back(Self::text_response(content));
+        }
         for call in raw_calls {
             let id = call["id"]
                 .as_str()
@@ -453,13 +492,14 @@ impl<'a> ApiBackend<'a> {
                 "invalid chat function call"
             );
             let arguments = match &call["function"]["arguments"] {
-                Value::String(encoded) => serde_json::from_str(encoded).map_err(|error| {
-                    SourceFailure::json(
-                        "invalid chat function arguments",
-                        encoded.as_bytes(),
-                        error,
-                    )
-                }),
+                Value::String(encoded) => mimir_core::json_input::value(encoded.as_bytes())
+                    .map_err(|error| {
+                        SourceFailure::json(
+                            "invalid chat function arguments",
+                            encoded.as_bytes(),
+                            error,
+                        )
+                    }),
                 Value::Object(object) if self.config.provider == Some(Provider::Zai) => {
                     Ok(Value::Object(object.clone()))
                 }
@@ -482,13 +522,32 @@ impl<'a> ApiBackend<'a> {
         Ok(())
     }
 
+    fn text_response(text: &str) -> Call {
+        // Text and native function arguments use the same checked vocabulary.
+        // Never infer intent from prose or from the provider's end-of-turn flag.
+        Call {
+            id: String::new(),
+            name: interaction::FUNCTION.into(),
+            arguments: mimir_core::json_input::value(text.as_bytes()).map_err(|error| {
+                SourceFailure::json("invalid agent message", text.as_bytes(), error)
+            }),
+        }
+    }
+
+    fn dispatch(&mut self, call: Call) -> Action {
+        if !call.id.is_empty() {
+            self.awaiting = Some(call.id.clone());
+        }
+        call.into_action()
+    }
+
     async fn step(
         &mut self,
         selected: &ExperienceState,
         last: Option<&Value>,
         tools: &[Value],
     ) -> Result<Action> {
-        self.reset(selected)?;
+        self.reset(selected, tools)?;
         match (self.awaiting.take(), last) {
             (Some(id), Some(result)) => {
                 let content = serde_json::to_string(result)?;
@@ -503,10 +562,9 @@ impl<'a> ApiBackend<'a> {
                 });
             }
             (None, None) => {}
-            (None, Some(feedback)) if feedback["error"] == "review_not_saved" => {
-                // Completing without a saved review has no provider tool call
-                // to attach a result to. The host asks for a submission.
-                self.history.push(json!({
+            (None, Some(feedback)) => {
+                // A rejected turn has no retained call ID. Deliver the error as user feedback.
+                self.feedback.push(json!({
                     "role":"user",
                     "content":serde_json::to_string(feedback)?
                 }));
@@ -514,23 +572,49 @@ impl<'a> ApiBackend<'a> {
             _ => bail!("provider tool result sequence is invalid"),
         }
         if let Some(call) = self.pending.pop_front() {
-            self.awaiting = Some(call.id.clone());
-            return Ok(call.into_action());
+            return Ok(self.dispatch(call));
         }
         self.flush_results()?;
+        self.history.append(&mut self.feedback);
         self.model_capacity().await?;
         let request = self.request(selected, tools)?;
         let reply = self.send(request).await?;
-        match self.wire {
-            Wire::OpenAi => self.parse_openai(&reply)?,
-            Wire::Anthropic => self.parse_anthropic(&reply)?,
-            Wire::Chat => self.parse_chat(&reply)?,
+        let prior = self.history.len();
+        let parsed = match self.wire {
+            Wire::OpenAi => self.parse_openai(&reply),
+            Wire::Anthropic => self.parse_anthropic(&reply),
+            Wire::Chat => self.parse_chat(&reply),
+        };
+        let checked = parsed
+            .map_err(|err| {
+                anyhow::Error::new(SourceFailure::input(
+                    "invalid provider reply",
+                    &[],
+                    &err.to_string(),
+                ))
+            })
+            .and_then(|()| {
+                let actions: Vec<_> = self
+                    .pending
+                    .iter()
+                    .cloned()
+                    .map(Call::into_action)
+                    .collect();
+                super::contract::validate(actions.iter(), selected, tools)?;
+                Ok(())
+            });
+        if let Err(error) = checked {
+            // Remove unpaired native call IDs along with the invalid turn.
+            self.pending.clear();
+            self.history.truncate(prior);
+            return Err(error);
         }
         if let Some(call) = self.pending.pop_front() {
-            self.awaiting = Some(call.id.clone());
-            Ok(call.into_action())
+            Ok(self.dispatch(call))
         } else {
-            Ok(Action::Done)
+            Ok(Action::RejectedMessage { source: SourceFailure::input(
+                "invalid agent message", &[],
+                "The provider returned no message. Use mimir_interaction to return a finding or a specific question.") })
         }
     }
 }
@@ -543,6 +627,23 @@ impl ApiBackend<'_> {
 }
 
 impl Backend for ApiBackend<'_> {
+    fn restart(&mut self) {
+        // The next turn needs full admission even if a refused batch had
+        // queued reads or a follow-up question.
+        self.pending.clear();
+        self.selected_id = None;
+    }
+    fn ownership_checks(&self, first: &Action) -> Vec<super::runner::Ownership> {
+        super::runner::ownership(0, first)
+            .into_iter()
+            .chain(self.pending.iter().enumerate().filter_map(|(index, item)| {
+                super::runner::ownership(index + 1, &item.clone().into_action())
+            }))
+            .collect()
+    }
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
     fn next<'a>(
         &'a mut self,
         selected: &'a ExperienceState,
@@ -703,6 +804,37 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn every_native_transport_preserves_questions_and_rejects_malformed_messages() {
+        let question = json!({"kind":"question","recipient":"user","need":"missing_fact", "question":"Which source supports this?", "context":"No indexed passage matched."});
+        for provider in [Provider::Openai, Provider::Anthropic, Provider::Openrouter] {
+            let config = config(provider, "http://127.0.0.1:1".into());
+            let mut backend = ApiBackend::new(&config).unwrap().unwrap();
+            let definitions = backend.definitions(&tools()).unwrap();
+            assert!(definitions
+                .iter()
+                .any(|definition| definition["name"] == interaction::FUNCTION
+                    || definition["function"]["name"] == interaction::FUNCTION));
+            for arguments in [
+                question.clone(),
+                json!({"kind":"question", "recipient":"user"}),
+            ] {
+                match backend.wire {
+                    Wire::OpenAi => backend.parse_openai(&json!({"status":"completed", "output":[{"type":"function_call", "call_id":"dialogue", "name":interaction::FUNCTION, "arguments":arguments.to_string()}]})),
+                    Wire::Anthropic => backend.parse_anthropic(&json!({"stop_reason":"tool_use", "content":[{"type":"tool_use", "id":"dialogue", "name":interaction::FUNCTION, "input":arguments}]})),
+                    Wire::Chat => backend.parse_chat(&json!({"choices":[{"finish_reason":"tool_calls", "message":{"role":"assistant", "tool_calls":[{"id":"dialogue", "type":"function", "function":{"name":interaction::FUNCTION, "arguments":arguments.to_string()}}]}}]})),
+                }.unwrap();
+                let action = backend.pending.pop_front().unwrap().into_action();
+                if arguments == question {
+                    assert!(matches!(action, Action::Question { question, context, .. }
+                        if question == "Which source supports this?" && context == "No indexed passage matched."));
+                } else {
+                    assert!(matches!(action, Action::RejectedMessage { .. }));
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn openai_replays_multiple_calls_and_encrypted_reasoning() {
         let selected = selected();
@@ -736,9 +868,7 @@ mod tests {
         assert!(matches!(
             backend
                 .next(&selected, Some(&json!({"two":2})), &tools)
-                .await
-                .unwrap(),
-            Action::Done
+                .await, Err(e) if e.is::<SourceFailure>()
         ));
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 2);
@@ -771,6 +901,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_native_batch_is_discarded_before_the_review_is_released() {
+        let review = json!({"kind":"review","rationale":"Verified outcome","changes_json":"{}"});
+        let good = json!({"type":"function_call","call_id":"one","name":interaction::FUNCTION,"arguments":review.to_string()});
+        let malformed =
+            json!({"type":"function_call","call_id":"two","name":"get_experience","arguments":"{"});
+        let (url, server) = fixture(vec![
+            (200, json!({"status":"completed","output":[good,malformed]})),
+            (200, json!({"status":"completed","output":[good]})),
+        ])
+        .await;
+        let config = config(Provider::Openai, url);
+        let mut backend = ApiBackend::new(&config).unwrap().unwrap();
+        let selected = selected();
+        let mut tools = tools();
+        tools.push(json!({"name":"review_experience","inputSchema":{"type":"object"}}));
+        let err = backend.next(&selected, None, &tools).await.err().unwrap();
+        assert!(err.to_string().contains("following_messages[0]"));
+        assert!(backend.pending.is_empty() && backend.awaiting.is_none());
+        let feedback = json!({"error":"invalid_judge_reply","message":err.to_string()});
+        assert!(matches!(
+            backend
+                .next(&selected, Some(&feedback), &tools)
+                .await
+                .unwrap(),
+            Action::Review { .. }
+        ));
+        let requests = server.await.unwrap();
+        assert!(requests[0].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["name"] != "review_experience"));
+        assert_eq!(requests[1].body["input"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn premature_completion_feedback_starts_a_new_provider_turn() {
         let selected = selected();
         let done = json!({"status":"completed","output":[
@@ -781,20 +947,16 @@ mod tests {
         let mut backend = ApiBackend::new(&config).unwrap().unwrap();
         let tools = tools();
         assert!(matches!(
-            backend.next(&selected, None, &tools).await.unwrap(),
-            Action::Done
+            backend.next(&selected, None, &tools).await, Err(e) if e.is::<SourceFailure>()
         ));
         let feedback = json!({
-            "error":"review_not_saved",
-            "experience_id":selected.experience.id,
-            "guidance":"Submit review_experience for the selected revision."
+            "error":"invalid_judge_reply",
+            "guidance":"Return a review with rationale and changes_json."
         });
         assert!(matches!(
             backend
                 .next(&selected, Some(&feedback), &tools)
-                .await
-                .unwrap(),
-            Action::Done
+                .await, Err(e) if e.is::<SourceFailure>()
         ));
         let requests = server.await.unwrap();
         let message = requests[1].body["input"]
@@ -849,9 +1011,7 @@ mod tests {
         assert!(matches!(
             backend
                 .next(&selected, Some(&json!({"two":2})), &tools)
-                .await
-                .unwrap(),
-            Action::Done
+                .await, Err(e) if e.is::<SourceFailure>()
         ));
         let captured = server.await.unwrap();
         assert_eq!(captured.len(), 3);
@@ -926,9 +1086,7 @@ mod tests {
             assert!(matches!(
                 backend
                     .next(&selected, Some(&json!({"two":2})), &tools)
-                    .await
-                    .unwrap(),
-                Action::Done
+                    .await, Err(e) if e.is::<SourceFailure>()
             ));
             let requests = server.await.unwrap();
             assert_eq!(requests.len(), 2);
@@ -1163,19 +1321,22 @@ mod tests {
         let (url, server) = fixture(vec![(
             200,
             json!({"status":"completed","output":[
-                {"type":"message","status":"completed","role":"assistant","content":large}
+                {"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":large}]}
             ]}),
         )])
         .await;
         let config = config(Provider::Openai, url);
         let mut backend = ApiBackend::new(&config).unwrap().unwrap();
         assert!(matches!(
-            backend.next(&selected, None, &tools()).await.unwrap(),
-            Action::Done
+            backend.next(&selected, None, &tools()).await, Err(e) if e.is::<SourceFailure>()
         ));
         let requests = server.await.unwrap();
         assert!(serde_json::to_vec(&requests[0].body).unwrap().len() > 2 * 1024 * 1024);
-        assert_eq!(backend.history.last().unwrap()["content"], large);
+        assert_eq!(
+            backend.history.len(),
+            1,
+            "invalid turn must not be replayed"
+        );
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
@@ -1205,15 +1366,13 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let (url, server) = fixture(vec![(
-            200,
+        let claim = |id| {
             json!({"status":"completed","output":[
-                {"type":"message","role":"assistant","content":[
-                    {"type":"output_text","text":"I reviewed it"}
-                ]}
-            ]}),
-        )])
-        .await;
+                {"type":"function_call","call_id":id,"name":interaction::FUNCTION,
+                    "arguments":json!({"kind":"completion_claim","explanation":"I reviewed it"}).to_string()}
+            ]})
+        };
+        let (url, server) = fixture(vec![(200, claim("claim_1")), (200, claim("claim_2"))]).await;
         settings.llm = config(Provider::Openai, url);
         let mut backend = ApiBackend::new(&settings.llm).unwrap().unwrap();
         let report = super::super::runner::run(&settings, &state, &mut backend).await;
@@ -1221,10 +1380,14 @@ mod tests {
         assert_eq!(report.confirmed, 0);
         assert_eq!(
             report.block_reason.as_deref(),
-            Some("review_deferred"),
-            "a pending readback joins the deferred set"
+            Some("invalid_judge_reply"),
+            "a model completion claim cannot replace the database receipt"
         );
-        assert_eq!(report.deferred_reviews.len(), 1);
+        assert_eq!(report.pending, 1);
+        assert!(
+            report.deferred_reviews.is_empty(),
+            "the first interrupted attempt remains eligible for a fresh turn"
+        );
         assert_eq!(
             service
                 .get_experience(selected.experience.id)
@@ -1236,11 +1399,8 @@ mod tests {
         );
         server.await.unwrap();
 
-        // The deferred pin is excluded until corrected or reviewed by another
-        // caller. A correction with changed content (revision 2) drops the
-        // deferral, so the receipt path below exercises the same arc end to
-        // end. An identical re-record is an idempotent no-op and would not
-        // bump the revision.
+        // A correction changes the source revision. The receipt below must
+        // confirm that new revision rather than the earlier model claim.
         let mut corrected = selected.experience.clone();
         corrected.outcome = Outcome::Failure;
         corrected.evidence = vec!["another caller corrected the observed result".into()];
@@ -1256,23 +1416,19 @@ mod tests {
             "the correction must bump the revision before the deferral drops"
         );
 
-        let review = json!({"expected_review_revision":0,"review":{
-            "experience_id":selected.experience.id,"experience_revision":2,
-            "reviewer":"untrusted-provider","rationale":"local API fixture review"
-        }});
-        let (url, server) = fixture(vec![(
-            200,
-            json!({"status":"completed","output":[
+        let review =
+            json!({"kind":"review","rationale":"local API fixture review","changes_json":"{}"});
+        let (url, server) = fixture(vec![
+            (200,json!({"status":"completed","output":[
                 {"type":"function_call","call_id":"call_read","name":"get_experience",
-                    "arguments":json!({"id":selected.experience.id}).to_string()},
-                {"type":"function_call","call_id":"call_review","name":"review_experience",
-                    "arguments":review.to_string()}
-            ]}),
-        )])
-        .await;
+                    "arguments":json!({"id":selected.experience.id}).to_string()}
+            ]})),
+            (200,json!({"status":"completed","output":[
+                {"type":"function_call","call_id":"call_review","name":interaction::FUNCTION,"arguments":review.to_string()}
+            ]})),
+        ]).await;
         settings.llm = config(Provider::Openai, url);
-        // One provider response supplies both tools. The database receipt ends
-        // the review without another model request or completion message.
+        // The model provides content only. The host owns publication and readback.
         let mut backend = ApiBackend::new(&settings.llm).unwrap().unwrap();
         let report = super::super::runner::run(&settings, &state, &mut backend).await;
         assert_eq!(
@@ -1295,7 +1451,7 @@ mod tests {
                 .reviewed_revision,
             2
         );
-        assert_eq!(server.await.unwrap().len(), 1);
+        assert_eq!(server.await.unwrap().len(), 2);
         service.delete_project(&project).await.unwrap();
         drop(state);
         std::fs::remove_dir_all(state_path).unwrap();

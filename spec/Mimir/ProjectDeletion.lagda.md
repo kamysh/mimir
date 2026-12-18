@@ -10,12 +10,31 @@ The reported count is the number of beliefs and document passages
 deleted. A project with only patterns or learning records can be
 successfully deleted with a count of zero.
 
+Delete owned knowledge, documents, history and dependent links together. Keep the
+records belonging to other projects. Report the documented count even when other
+kinds of owned data were also removed.
+
+A project contains a procedure and no beliefs or passages. Forgetting
+it removes the procedure even though the reported count is zero.
+
+Hiding records behind a filter would make undo easier but leave the
+information accessible through other reads. Deletion is harder to reverse and
+provides a real boundary for future retrieval.
+
+Imagine deleting a project whose belief shares an edge with a surviving project.
+Filtering only rows tagged with the deleted project's name would leave the surviving
+belief pointing at a missing endpoint. Equally, following the link and deleting both
+beliefs would destroy the other project's data. The choice is to remove the
+relationship and preserve the other endpoint.
+
 ```agda
 {-# OPTIONS --safe #-}
 -- Project deletion removes all owned data in one transaction. Its returned
 -- count is the belief count plus the chunk count from the transaction's view;
 -- patterns are removed but do not contribute to that count.
 module Mimir.ProjectDeletion where
+
+import Mimir.DatabaseAdvisoryLock as SharedLock
 
 open import Data.Bool using (Bool; true; false; not; _∧_)
 open import Data.Float.Base using (_<ᵇ_)
@@ -123,6 +142,14 @@ projectChunks project w = map Documents.Chunk.identity
 
 -- Capture both sets of ownership keys from the same transaction view, before
 -- removing anything that would make those keys undiscoverable.
+```
+
+Take the inventory while ownership can still be read. Once a parent is gone its
+children may carry only a key. The lists of keys let each collection use the same
+original boundary. `deletedCount` reports beliefs and chunks. A count of zero alone
+cannot certify that history, patterns or associated links were cleared.
+
+```agda
 intended : Text → Store.World → Store.World
 intended project w = forgetLearning project
   (Store.removeNodes patternIDs false
@@ -149,6 +176,14 @@ retry argument use the original keys throughout.
 
 ```agda
 -- Records owned by the project must be absent after deletion.
+```
+
+A successful deletion needs a negative guarantee. Every remaining row must have a
+key outside the removed set. The two constructors make this check local to each list
+cell, so later filtering can reuse the argument without reconstructing the original
+scan.
+
+```agda
 data NoRows {A : Set} (key : A → UUID) (ids : List UUID) : List A → Set where
   noRows : NoRows key ids []
   keptRow : ∀ {row rest} → Ranking.member (key row) ids ≡ false →
@@ -197,6 +232,13 @@ edgesStayCleared key ids removed edges = rowsSurviveFilter key ids
   (λ relation → not (Ranking.member (Edges.Edge.from relation) removed Data.Bool.∨
                            Ranking.member (Edges.Edge.to relation) removed)) edges
 
+```
+
+A vector can remain searchable after its source row disappears if indexes are
+updated separately. Here absence is checked against the keys of the removed objects.
+This is the extra obligation a row count would miss.
+
+```agda
 NoVectors : ∀ {A : Set} → List UUID → List (UUID × A) → Set
 NoVectors = NoRows proj₁
 
@@ -229,6 +271,14 @@ chunkVectorsRemainCleared : ∀ project before ids →
 chunkVectorsRemainCleared project before ids cleared =
   vectorsRemainCleared ids (projectChunks project before) (Store.World.chunkVectors before) cleared
 
+```
+
+The graph has two ways to retain a deleted identity. It may still be a node, or
+another object may still refer to it. The following predicates separate these
+questions so that checking the surviving nodes alone cannot stand in for checking
+their relationships.
+
+```agda
 NoNodes : List UUID → List Graph.Node → Set
 NoNodes = NoRows Graph.nodeID
 
@@ -626,11 +676,11 @@ The proof uses the application's transaction contract. A committed
 transaction succeeds and the caller receives its result. PostgreSQL
 provides atomic commit.
 
-[Rust deletion transaction](../../crates/core/src/store.rs#L661) · [PostgreSQL rollback test](../../crates/core/src/store/conformance.rs#L477)
+[Rust deletion transaction](../../crates/core/src/store.rs#L762) · [PostgreSQL rollback test](../../crates/core/src/store/conformance.rs#L1401)
 
 ```agda
 module Operation (database : ℕ) (calculation : Posterior.Calculation) where
-  module T = Transaction.Over Store.World ℕ Text database 671942183
+  module T = Transaction.Over Store.World ℕ Text database SharedLock.learningKey
 
   outcome : Text → Store.World → Store.World
   outcome = published calculation
@@ -669,7 +719,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
     Σ ℕ (λ tx → Σ Store.World (λ before →
       events ≡
         (learning (T.begin database) , inj₂ tx) ∷
-        (learning (T.acquire tx 671942183) , inj₂ tt) ∷
+        (learning (T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
         (learning (T.read tx) , inj₂ before) ∷
         (learning (T.write tx (outcome project before)) , inj₂ tt) ∷
         (learning (T.commit tx) , T.committed) ∷ [] ×
@@ -694,7 +744,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
   possibleSuccess : ∀ project tx before →
     Runs (start project)
       ((learning (T.begin database) , inj₂ tx) ∷
-       (learning (T.acquire tx 671942183) , inj₂ tt) ∷
+       (learning (T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (learning (T.read tx) , inj₂ before) ∷
        (learning (T.write tx (outcome project before)) , inj₂ tt) ∷
        (learning (T.commit tx) , T.committed) ∷ [])
@@ -730,7 +780,7 @@ module Operation (database : ℕ) (calculation : Posterior.Calculation) where
     completed : ∀ tx →
       Runs (start project)
         ((learning (T.begin database) , inj₂ tx) ∷
-         (learning (T.acquire tx 671942183) , inj₂ tt) ∷
+         (learning (T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
          (learning (T.read tx) , inj₂ before) ∷
          (learning (T.write tx (outcome project before)) , inj₂ tt) ∷
          (learning (T.commit tx) , T.committed) ∷ [])
@@ -912,7 +962,7 @@ neither the deletion nor the new belief values can survive the abort.
 The retry proof still uses the original ownership keys because
 recalculation changes values without changing record identities.
 
-[Rust transaction](../../crates/core/src/store.rs#L661) · [PostgreSQL rollback and retry test](../../crates/core/src/store/conformance.rs#L477)
+[Rust transaction](../../crates/core/src/store.rs#L762) · [PostgreSQL rollback and retry test](../../crates/core/src/store/conformance.rs#L1401)
 
 ```agda
 -- The operation's outcome is stated against the initial project ownership.
@@ -1084,7 +1134,7 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
   committedEvents : ∀ before after tx snapshot →
     R.Applied
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) before after →
@@ -1097,7 +1147,7 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
   committedSnapshot : ∀ before after tx snapshot →
     R.Applied
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) before after →
@@ -1110,13 +1160,13 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
     count ≡ deletedCount project snapshot →
     P.E.Runs (P.start project)
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) (P.deleted count) →
     R.Applied
       ((P.learning (P.T.begin database) , inj₂ tx) ∷
-       (P.learning (P.T.acquire tx 671942183) , inj₂ tt) ∷
+       (P.learning (P.T.acquire tx SharedLock.learningKey) , inj₂ tt) ∷
        (P.learning (P.T.read tx) , inj₂ snapshot) ∷
        (P.learning (P.T.write tx (P.outcome project snapshot)) , inj₂ tt) ∷
        (P.learning (P.T.commit tx) , P.T.committed) ∷ []) before after →
@@ -1274,6 +1324,14 @@ module Standalone (database : ℕ) (calculation : Posterior.Calculation) (projec
     ; achieves = λ input before after completed → converges input before before after R.noAttempts completed
     }
   module CertifiedDeletion = R.Transactional atomicDeletion
+```
+
+Suppose the process stops after computing a filtered list. The intermediate lists in
+the proof are values used to describe one desired world. They are not separately
+committed checkpoints. Applying the recovery result to storage requires the
+transaction guarantees assumed by the model.
+
+```agda
   recovery : R.Recoverable ⊤
   recovery = CertifiedDeletion.transactional
 ```

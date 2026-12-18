@@ -10,7 +10,19 @@ Before embedding a new belief, Mimir checks that the review still
 targets the current experience and review revisions. The commit checks
 again because either revision can change during preparation.
 
-[Review service in Rust](../../crates/core/src/learning.rs#L442) · [Direct belief publication](BeliefEmbedding.lagda.md)
+[Review service in Rust](../../crates/core/src/learning.rs#L540) · [Direct belief publication](BeliefEmbedding.lagda.md)
+
+If one proposed belief lacks its required passage, preparing the
+others alone changes the review.
+
+Publishing the valid subset saves work but separates the decision
+from its intended set of claims.
+
+If a review creates B and also mentions an existing A, preparing one vector per
+mention can overwrite A or leave B without any searchable representation. `Complete`
+compares the preparation with the new beliefs in both directions and requires one
+entry per new belief. It also ties the selected passage to its support. A finite
+vector for an unrelated passage would still be the wrong index entry.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -59,7 +71,7 @@ stores preparation by candidate key, and PostgreSQL prevents two
 candidate keys from sharing a stored identity. The Agda contract requires
 unique belief identities in the prepared entries.
 
-[Candidate validation](../../crates/core/src/learning.rs#L247) · [PostgreSQL candidate identity rule](../../crates/core/migrations/007_review_candidates.sql#L6) · [Material checks before commit](../../crates/core/src/store.rs#L560)
+[Candidate validation](../../crates/core/src/learning.rs#L316) · [PostgreSQL candidate identity rule](../../crates/core/migrations/007_review_candidates.sql#L6) · [Material checks before commit](../../crates/core/src/store.rs#L604)
 
 ```agda
 Material = UUID × Belief.Prepared
@@ -113,7 +125,7 @@ application protocol makes a failed commit leave the original store
 unchanged. That lets the caller restart the original review after
 correcting the cause.
 
-[Agda commit rule](ApplicationProtocol.agda#L280) · [Rust review transaction](../../crates/core/src/store/learning.rs#L520) · [Why the source weight is zero](BeliefEmbedding.lagda.md#why-the-source-link-has-zero-evidence-weight)
+[Agda commit rule](ApplicationProtocol.lagda.md#L321) · [Rust review transaction](../../crates/core/src/store/learning.rs#L598) · [Why the source weight is zero](BeliefEmbedding.lagda.md#why-the-source-link-has-zero-evidence-weight)
 
 ```agda
 vectorRow : Material → UUID × Store.Vector
@@ -125,6 +137,13 @@ sourceRow (id , material) = Store.ground
 
 -- A supporting passage is a source reference, not an agent-selected update
 -- to probability. The proposed belief values are preserved exactly.
+```
+
+Publication adds the vector and source information associated with the prepared
+belief. `beliefValuesUnchanged` protects the assessment itself. Indexing a passage
+supplies a way to retrieve the belief and carries no vote on its truth.
+
+```agda
 publish : List Material → Store.World → Store.World
 publish materials proposed = record proposed
   { beliefVectors = map vectorRow materials ++ Store.World.beliefVectors proposed
@@ -154,7 +173,7 @@ existing candidate IDs without embedding or publishing those beliefs
 again. A correction that introduces a genuinely new belief still
 requires preparation.
 
-[PostgreSQL checks for stale revisions and retry](../../crates/core/src/store/conformance.rs#L391)
+[PostgreSQL checks for stale revisions and retry](../../crates/core/src/store/conformance.rs#L1208)
 
 ```agda
 allNewBeliefsPrepared : ∀ before proposed materials → Complete before proposed materials →

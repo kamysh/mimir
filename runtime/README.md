@@ -10,18 +10,17 @@ Keep that file and its directory private if it contains credentials. See
 Run `mimir config check` after each binary update. Existing configurations need
 `config_version = 1` and `[logging].directory`; use
 `mimir config upgrade --log-directory "$HOME/.local/state/mimir/logs"` to add
-these while preserving other settings. Restart the existing watcher after
+these while preserving other settings. Restart the judge watcher after
 updating its binary. An old running process continues to use its old code.
 
 When an email reports a failure, run `mimir judge diagnose` on that computer.
 See [operations and troubleshooting](../docs/operations.md) for exact recovery
 steps, bounded log retention and private diagnostic handling.
 
-## Configure a scheduled judge
+## Configure the judge watcher
 
-The supported job runs `mimir judge run` from the installed CLI. The model
-subprocess is managed by that runtime; do not make a separate Claude prompt,
-MCP allowlist or direct belief-insertion script part of this job.
+The service runs `mimir judge watch` from the installed CLI. It manages model
+subprocesses and starts work when the database reports a pending experience.
 Configuring skills and startup reminders does not configure the judge.
 
 For an agreed Claude Code setup, merge these sections into the existing private
@@ -75,7 +74,7 @@ Do not silently substitute a different backend or model on an access failure.
 
 Inspect any existing job with this label before replacing it. When replacement
 is authorized, unload its registration and remove the superseded job definition
-and task-specific launcher/prompt; do not leave two scheduled writers active.
+and task-specific launcher before starting the judge watcher.
 Preserve unrelated jobs, application data and credentials. Create
 `~/Library/LaunchAgents/org.mimir.judge.plist` using literal absolute paths:
 
@@ -86,7 +85,7 @@ Preserve unrelated jobs, application data and credentials. Create
   <key>Label</key><string>org.mimir.judge</string>
   <key>ProgramArguments</key><array>
     <string>/ABSOLUTE/HOME/.local/bin/mimir</string>
-    <string>judge</string><string>run</string>
+    <string>judge</string><string>watch</string>
     <string>--config</string><string>/ABSOLUTE/HOME/.config/mimir/config.toml</string>
   </array>
   <key>WorkingDirectory</key><string>/ABSOLUTE/HOME</string>
@@ -94,18 +93,12 @@ Preserve unrelated jobs, application data and credentials. Create
     <key>HOME</key><string>/ABSOLUTE/HOME</string>
     <key>PATH</key><string>/ABSOLUTE/HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
-  <key>StartCalendarInterval</key><dict>
-    <key>Weekday</key><integer>0</integer>
-    <key>Hour</key><integer>5</integer>
-    <key>Minute</key><integer>0</integer>
-  </dict>
-  <key>RunAtLoad</key><false/>
+  <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>/ABSOLUTE/HOME/.local/state/mimir/judge.log</string>
   <key>StandardErrorPath</key><string>/ABSOLUTE/HOME/.local/state/mimir/judge.log</string>
 </dict></plist>
 ```
 
-Adjust the schedule to the agreed time (this example is Sunday 05:00).
 Include the actual directory from `command -v claude` or `command -v codex`,
 as appropriate, in `PATH`; Nix/Home Manager
 commonly uses `/etc/profiles/per-user/YOUR_USER/bin`. Add `NODE_EXTRA_CA_CERTS`
@@ -125,9 +118,9 @@ launchctl print "gui/$(id -u)/org.mimir.judge"
 ```
 
 For a previously loaded job, `launchctl bootout "gui/$(id -u)/org.mimir.judge"`
-must precede bootstrap. A calendar job normally has no PID between runs.
+must precede bootstrap. While the service is running, it has a stable PID.
 
-### Verify the actual scheduled job
+### Verify the judge watcher
 
 A registered job or valid config is not a completed model review. When a live
 bounded batch is authorized, start the actual service and inspect its report:
@@ -139,8 +132,8 @@ tail -n 30 "$HOME/.local/state/mimir/judge.log"
 mimir judge status
 ```
 
-Check the final exit status and the report. An empty pending queue should finish
-without a model call: it verifies scheduling, config, MCP and database access,
+Check the watcher state and `mimir judge status` after startup. An empty scan
+should finish without a model call. It verifies config, MCP and database access,
 but does not verify provider authentication or model/review behavior. For a
 nonempty batch, verify committed database review receipts. Do not manufacture
 an experience merely to make an installation test write to memory. Use
@@ -150,16 +143,20 @@ when a required account or permission step remains unresolved.
 
 ## Runtime behavior
 
-`mimir judge check-config` validates settings locally. `mimir judge run` reviews
-one selected batch through `mimir-mcp`; `mimir judge watch` starts the next
-batch immediately after successful work. An empty queue waits for database
-notifications and makes no model call. A temporary connection failure or lost
-subscription triggers an automatic database retry every five seconds. The
+`mimir judge check-config` validates settings locally. `mimir judge watch` owns
+the judge on the machine, including across different state directories.
+The watcher scans on startup and on PostgreSQL work notifications.
+`mimir judge repair` sends the operator’s correction to the watcher. Use the
+same configuration scope and state directory when opening a repair. An empty
+queue waits for database notifications and makes no model call. A temporary connection failure or lost
+subscription triggers immediate reconnection, with subsequent failed attempts
+spaced five seconds apart. The
 watcher checks pending work immediately after resubscribing. Failed attempts
 release owned work. When a failure needs a repair, edit the configuration or
 send `kill -HUP WATCHER_PID` after correcting the reported problem.
-`mimir judge status` reads the last local report and gives
-the ID of a retained failure trace. `mimir judge diagnostics` reads the first
+`mimir judge status` summarizes the last recorded watcher state and batch.
+Use `mimir judge status --json` for automation or `mimir judge diagnose` for
+repair commands and the ID of a retained failure trace. `mimir judge diagnostics` reads the first
 failure trace of the current incident; `--list` shows retained attempt IDs and
 `--id UUID` selects a specific attempt. The private trace records ordered model
 requests, tool requests and outcomes, cumulative model-request and tool-attempt counts, and the final
@@ -176,7 +173,8 @@ The `claude-code`, `codex`, and `command` LLM backends are implemented. Claude
 Code and Codex use explicit CLI flags for structured output and isolation, and
 reject installed versions whose help lacks required flags. Each model turn is
 one subprocess owned by the judge. Mimir imposes no review deadline, model/tool
-request quota, correction-retry ceiling, or subprocess input/output size ceiling.
+request quota, or subprocess input/output size ceiling. An invalid reply gets one
+correction opportunity as described below.
 Ctrl-C or SIGTERM stops active `run` and `watch` work, including model/tool waits; it cleans up
 its owned model and MCP children. Provider-native limits still apply.
 Select the model with `[llm].model`; for Codex, optional
@@ -224,7 +222,7 @@ by the source change. The Step 11 Codex comparison exercised live judge calls,
 but the new watch mode and API-provider accounts have not been exercised live.
 
 The other API providers use non-streaming Chat Completions and function tools.
-The host replays complete assistant messages before all tool results, retaining
+The host replays accepted assistant messages before their tool results, retaining
 DeepSeek `reasoning_content` and Gemini tool-call thought signatures. A provider
 or model that rejects those requests fails the review; Mimir does not substitute
 another model. OpenAI Responses and Chat Completions omit optional output-token
@@ -269,12 +267,11 @@ arguments and responses, and credentials. Each incident has independent
 failure suppression, recovery and pending delivery. The crate owns
 `notification.lock` and a private atomic `notification-outbox.json` in the Mimir
 state directory; other components can use the same crate and directory without
-depending on the judge. `judge run` saves complete pending messages and returns
-without waiting for SMTP. `judge watch` owns background delivery; start it with
-the same `--config` and `--state-dir` to deliver queued messages. A stalled mail
+depending on the judge. `judge watch` saves pending messages and owns background
+delivery. Use its `--config` and `--state-dir` when requesting repairs. A stalled mail
 server cannot stop reviews. Correct failed delivery settings and edit the
-configuration or send SIGHUP to retry. No delivery timeout or attempt quota is
-imposed. Daily reports require `[email].daily_report_at = "HH:MM"`; no time is
+configuration or send SIGHUP to retry. Delivery uses the configured
+`timeout_seconds`, `retry_seconds` and `max_attempts`. Daily reports require `[email].daily_report_at = "HH:MM"`; no time is
 chosen when unset. A skipped local time uses the first valid time afterward;
 a repeated local time delivers once, at its first occurrence.
 
@@ -366,6 +363,14 @@ reuses its Message-ID. Mail uses the configured `timeout_seconds`,
 `retry_seconds`, and `max_attempts`. Temporary failures retry automatically
 when their configured delay expires, even without new reviews or messages.
 Exhausted messages remain saved and are reported as needing attention.
+Failure mail is queued immediately. An unresolved incident is repeated at
+elapsed 1 hour, 8 hours, 24 hours, then every 24 hours from its first failure.
+One recovery message is queued when the component confirms recovery; future
+reminders stop. Restart preserves the schedule. Missed reminders coalesce
+into one current alert rather than a backlog burst. A reminder cannot replace
+a pending or exhausted delivery or reset its SMTP attempt budget. Database
+retry checks do not generate repeated log entries, and a recovered database
+must pass readback before its recovery email is queued.
 Network delivery runs separately from review work. SMTP acceptance means the
 relay accepted the message, not that it reached an inbox. A crash after relay
 acceptance and before the final outbox write may cause a duplicate; a crash
@@ -378,20 +383,52 @@ sent.
 The custom `command` backend runs the absolute executable from `llm.command`
 with the literal `llm.args`. It receives one JSON object on stdin containing
 `instructions`, the pinned `experience`, the allowed `tools` with their schemas,
-prior `history`, `response_schema`, and `protocol`. It writes one JSON object to
-stdout matching this response shape:
+prior `history`, `response_schema`, `protocol`, and an `example`. It writes a
+single JSON object to stdout. For example, a review of a simple observation
+with no additional learning changes can return
 
 ```json
-{"calls":[{"name":"get_experience","arguments_json":"{\"id\":\"00000000-0000-0000-0000-000000000001\"}"}]}
+{"message":{"kind":"review","rationale":"The recorded test passed on the corrected input.","changes_json":"{}"},"following_messages":[]}
 ```
 
-`calls` contains at most one request. `arguments_json` must be a JSON object
-encoded as a string. `{"calls":[]}` ends the turn. The host executes and checks
-requested tools, then includes the result in the next invocation's `history`.
-The executable must not call Mimir tools itself. The runner blocks malformed,
-oversized, failed, or timed-out replies and kills the subprocess group.
-Per-turn private temporary files are created under `/var/tmp/mimir` and removed
-afterward.
+**Custom adapter migration.** Replace calls to `review_experience` with the
+`review` message above. Put the explanation in `rationale` and encode the
+optional review fields as a JSON object in `changes_json`. For example,
+assessments, candidates, and source coverage go in that object. The instructions
+supply their schema and evidence requirements. Mimir supplies the experience ID,
+source revision, reviewer and expected review revision. It validates the whole
+reply, saves the review and checks the database receipt. During manual repair
+the adapter receives `prepare_review` instead. Returning a draft cannot save it.
+
+For evidence reads, send one or more `call` messages with an advertised
+`name` and an object encoded as a string in `arguments_json`. Put the first in
+`message` and the rest in `following_messages`. Review the results in the next
+turn. Native providers can use their read functions and return the review
+message through `mimir_interaction`.
+
+Use `question` with nonempty `question` and `context`, or `obstacle` with
+nonempty `reason` and `requested_remedy`, when a fact or decision is missing.
+Set `recipient` to `user`. A review can include one follow-up question.
+Standalone explanations, completion claims and requests for the host to submit
+a review are invalid.
+
+If any part fails validation, Mimir rejects the entire reply and returns
+`invalid_judge_reply` with the reason in the next turn. A second invalid reply
+leaves the experience pending. The watcher records the error locally and
+continues with other sources. Changing the source revision or restarting the
+watcher allows a fresh attempt. No review, repair case, failed transcript or
+operator alert is created for the invalid reply.
+
+An unanswered question or obstacle opens a specific dialogue using the existing
+repair command and immediate notification. The command displays the question
+and context, asks for an answer, and stores it in the existing PostgreSQL repair
+record for that source revision. The failed attempt is discarded. A fresh
+attempt reads the original source and the user's answers. No partial execution
+is resumed, and other eligible reviews continue while an answer is awaited.
+
+The executable returns messages to Mimir. Mimir keeps the accepted conversation
+history and supplies validation feedback for rejected messages. Provider capacity failures use the
+normal recovery path. Owned per-turn temporary files are removed afterward.
 
 `tests/judge-adapters.sh` verifies the three adapters with local fake executables
 and an isolated database, including malformed output and descendant cleanup.

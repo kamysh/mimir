@@ -65,6 +65,7 @@ pub struct DeferredReview {
 #[serde(rename_all = "snake_case")]
 pub enum Remedy {
     EditReview,
+    AnswerQuestion,
     ChooseBackend,
     RestoreClient,
     RestoreRead,
@@ -76,9 +77,18 @@ pub struct RepairCase {
     pub remedy: Remedy,
     pub explanation: String,
     pub detail: String,
+    #[serde(default)]
+    pub missing_finding: bool,
     pub diagnostic_id: Option<Uuid>,
     #[serde(default)]
     pub transcript_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<super::interaction::Message>,
+    /// User answers are source information, not saved execution checkpoints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<Uuid>,
 }
 
 impl RepairCase {
@@ -91,8 +101,12 @@ impl RepairCase {
             remedy,
             explanation: explanation.into(),
             detail,
+            missing_finding: false,
             diagnostic_id: None,
             transcript_pending: false,
+            dialogue: None,
+            answers: Vec::new(),
+            question_id: None,
         }
     }
 }
@@ -143,6 +157,8 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub selected_revisions: std::collections::BTreeMap<Uuid, i64>,
     pub selected: usize,
+    #[serde(default)]
+    pub confirmed_ids: Vec<Uuid>,
     pub confirmed: usize,
     pub corrected: usize,
     pub pending: usize,
@@ -165,8 +181,8 @@ pub struct FailureIncident {
     pub first: Report,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<Report>,
-    /// Only a later batch whose database observations confirmed every selected
-    /// review may add entries here. An idle queue alone proves none of them.
+    /// Includes completed workers in a partial batch. Only confirmations for
+    /// the original revisions count. An idle queue alone proves none of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmed_reviews: Vec<ConfirmedReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,6 +269,7 @@ impl Report {
             diagnostics_id: None,
             transcripts_pending: 0,
             selected_ids: Vec::new(),
+            confirmed_ids: Vec::new(),
             selected_revisions: Default::default(),
             selected,
             confirmed,
@@ -363,7 +380,7 @@ fn verify_parents(path: &Path) -> Result<()> {
 
 pub struct State {
     path: PathBuf,
-    lock: File,
+    lock: Option<File>,
 }
 
 impl State {
@@ -377,6 +394,7 @@ impl State {
     /// Let the kernel wake the watcher when the owner releases its lock.
     /// A dedicated thread keeps signal handling responsive. Unlike a Tokio
     /// blocking task, it cannot delay process shutdown if the owner is stuck.
+    #[cfg(test)]
     pub async fn wait_for_release(path: PathBuf) -> Result<()> {
         let (send, received) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
@@ -389,15 +407,8 @@ impl State {
     }
 
     fn acquire(path: PathBuf, flags: libc::c_int) -> Result<Option<Self>> {
-        ensure_parents(&path)?;
-        if !path.exists() {
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(anyhow!("unable to create state directory")),
-            }
-        }
-        verify_dir(&path)?;
+        let mut state = Self::owned(path)?;
+        let path = &state.path;
         let lock_path = path.join("judge.lock");
         let lock = OpenOptions::new()
             .read(true)
@@ -423,7 +434,21 @@ impl State {
             }
             return Err(error.into());
         }
-        Ok(Some(Self { path, lock }))
+        state.lock = Some(lock);
+        Ok(Some(state))
+    }
+
+    pub(super) fn owned(path: PathBuf) -> Result<Self> {
+        ensure_parents(&path)?;
+        if !path.exists() {
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(anyhow!("unable to create state directory")),
+            }
+        }
+        verify_dir(&path)?;
+        Ok(Self { path, lock: None })
     }
 
     pub fn write(&self, report: &Report) -> Result<()> {
@@ -449,7 +474,14 @@ impl State {
                     &FailureIncident {
                         first,
                         latest: None,
-                        confirmed_reviews: Vec::new(),
+                        confirmed_reviews: report
+                            .confirmed_ids
+                            .iter()
+                            .map(|id| ConfirmedReview {
+                                id: *id,
+                                recorded_at: report.recorded_at,
+                            })
+                            .collect(),
                         recovered_at: None,
                     },
                 )
@@ -458,6 +490,20 @@ impl State {
                 let mut item = existing.expect("open incident");
                 let mut latest = report.clone();
                 latest.notification.clear();
+                for id in &report.confirmed_ids {
+                    if item
+                        .first
+                        .selected_revisions
+                        .get(id)
+                        .is_some_and(|rev| report.selected_revisions.get(id) == Some(rev))
+                        && !item.confirmed_reviews.iter().any(|review| review.id == *id)
+                    {
+                        item.confirmed_reviews.push(ConfirmedReview {
+                            id: *id,
+                            recorded_at: report.recorded_at,
+                        });
+                    }
+                }
                 item.latest = Some(latest);
                 self.write_named(FAILURE_FILE, &item)
             }
@@ -585,7 +631,9 @@ fn replace_state_file(temp: &Path, target: &Path, directory: &Path, bytes: &[u8]
 
 impl Drop for State {
     fn drop(&mut self) {
-        let _ = unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+        if let Some(lock) = &self.lock {
+            let _ = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+        }
     }
 }
 
@@ -670,6 +718,28 @@ mod persistence_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_confirmations_can_settle_on_idle() {
+        let dir = std::env::temp_dir().join(format!("mimir-partial-{}", Uuid::new_v4()));
+        let state = State::lock(dir.clone()).unwrap().unwrap();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let mut failure = Report::new("partial", 2, 1, 0, 1, 0);
+        failure.selected_ids = vec![a, b];
+        failure.selected_revisions.extend([(a, 1), (b, 2)]);
+        failure.confirmed_ids.push(a);
+        state.record_incident(&failure).unwrap();
+        let mut later = Report::new("complete", 1, 1, 0, 0, 0);
+        later.selected_ids.push(b);
+        later.selected_revisions.insert(b, 2);
+        state.record_incident(&later).unwrap();
+        state
+            .record_incident(&Report::new("idle", 0, 0, 0, 0, 0))
+            .unwrap();
+        assert!(read_failure(&dir).unwrap().unwrap().recovered_at.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn recovery_evidence_requires_a_completed_batch_for_the_affected_review() {

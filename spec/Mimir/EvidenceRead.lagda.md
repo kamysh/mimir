@@ -6,6 +6,18 @@ section path, trimmed text, and the weight of **that link**. A zero-weight
 source still counts as a citation. The same passage can carry different weights
 for different beliefs.
 
+After one of two links is removed, the remaining citation still
+identifies its own passage.
+
+Returning just a document title is concise but cannot distinguish
+passages in the same file.
+
+If two passages support the same belief, choosing the first row returned by storage
+can hide the stronger source. `LinkedPassage` carries the association and weight
+into the read. `ranked` states the order expected of that evidence before
+`toReference` projects it for a reader. Attaching references is a reporting
+operation and supplies no additional observation.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.EvidenceRead where
@@ -97,7 +109,7 @@ Within a belief, Mimir returns stronger links first. Equal weights retain
 the order of the database reply. Passage UUIDs identify passages and are used
 only to test identity. The optional count applies separately to each belief
 after missing passages have been excluded. Omitting it returns every linked
-passage. The [public request decoder](PublicRequest.agda) requires a positive
+passage. The [public request decoder](PublicRequest.lagda.md) requires a positive
 count when the caller supplies one.
 
 `get_evidence` reads sources for an exact belief UUID and returns the full
@@ -107,8 +119,8 @@ attaches citations in the resulting belief order. The evidence read follows
 ranking. Beliefs with no citations retain their place and carry an empty
 evidence list. The semantic-search status comes from retrieval.
 
-[ApplicationProtocol](ApplicationProtocol.agda) composes these steps.
-[PublicEncoding](PublicEncoding.agda) defines the MCP reply and
+[ApplicationProtocol](ApplicationProtocol.lagda.md) composes these steps.
+[PublicEncoding](PublicEncoding.lagda.md) defines the MCP reply and
 [the service](../../crates/core/src/lib.rs) supplies citations to MCP and the CLI.
 
 ```agda

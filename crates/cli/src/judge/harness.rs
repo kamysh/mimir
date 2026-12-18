@@ -2,13 +2,12 @@
 //! direct access to the database or MCP process.
 use super::{
     config::{Backend as Kind, LlmConfig},
-    process,
+    interaction, process,
     runner::{Action, Backend},
     state::SourceFailure,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mimir_core::learning::ExperienceState;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
@@ -18,8 +17,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use uuid::Uuid;
-
-const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{"calls":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"arguments_json":{"type":"string"}},"required":["name","arguments_json"]}}},"required":["calls"]}"#;
 
 /// A provider-declared usage limit (e.g. the claude.ai 5-hour window). The
 /// judge classifies it separately from an opaque backend failure: the repair
@@ -52,37 +49,6 @@ fn classify_exit(error: &anyhow::Error) -> Option<ProviderLimit> {
     let exit = error.downcast_ref::<process::HarnessExit>()?;
     let envelope = serde_json::from_str::<Value>(&exit.output).ok()?;
     usage_limit_message(&envelope).map(|message| ProviderLimit { message })
-}
-
-/// Bound for a single replayed tool result, and for the whole history.
-/// The review protocol re-sends every tool result with each model turn, so
-/// an unbounded result (query_learning_context can return megabytes) blows
-/// the provider's prompt limit on the next turn.
-const MAX_REPLAY_ENTRY_CHARS: usize = 64 * 1024;
-const MAX_REPLAY_TOTAL_CHARS: usize = 256 * 1024;
-
-/// A tool result within the entry bound is replayed as-is; a larger one is
-/// replayed as a truncated preview with an explicit flag, so the model
-/// never mistakes the preview for the complete result.
-fn bounded_history_entry(result: &Value) -> Value {
-    let text = result.to_string();
-    if text.len() <= MAX_REPLAY_ENTRY_CHARS {
-        return json!({"tool_results":[{"result":result}]});
-    }
-    let preview: String = text.chars().take(MAX_REPLAY_ENTRY_CHARS).collect();
-    json!({"tool_results":[{"truncated":true,"result_preview":preview}]})
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reply {
-    calls: Vec<Call>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    name: String,
-    arguments_json: String,
 }
 
 struct RunDir(PathBuf);
@@ -134,27 +100,7 @@ fn read_answer(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn parse_reply(value: Value) -> Result<(Value, VecDeque<Action>)> {
-    let reply: Reply = serde_json::from_value(value.clone()).map_err(|error| {
-        SourceFailure::json("invalid harness reply", value.to_string().as_bytes(), error)
-    })?;
-    let actions = reply
-        .calls
-        .into_iter()
-        .map(|call| match serde_json::from_str(&call.arguments_json) {
-            Ok(arguments) => Action::Tool {
-                name: call.name,
-                arguments,
-            },
-            Err(error) => Action::RejectedTool {
-                name: call.name,
-                source: SourceFailure::json(
-                    "invalid harness tool arguments",
-                    call.arguments_json.as_bytes(),
-                    error,
-                ),
-            },
-        })
-        .collect();
+    let actions = interaction::decode(value.clone());
     Ok((value, actions))
 }
 
@@ -243,7 +189,8 @@ impl<'a> Harness<'a> {
         Ok(())
     }
 
-    fn arguments(&self, work: &RunDir) -> Result<Vec<String>> {
+    fn arguments(&self, work: &RunDir, schema: &Value) -> Result<Vec<String>> {
+        let schema_json = schema.to_string();
         let model = self.config.model.clone();
         Ok(match self.config.backend {
             Kind::ClaudeCode => {
@@ -271,7 +218,7 @@ impl<'a> Harness<'a> {
                     "--output-format",
                     "json",
                     "--json-schema",
-                    SCHEMA,
+                    &schema_json,
                 ]
                 .into_iter()
                 .map(str::to_owned)
@@ -279,7 +226,7 @@ impl<'a> Harness<'a> {
                 args
             }
             Kind::Codex => {
-                let schema = work.write("schema.json", SCHEMA.as_bytes())?;
+                let schema = work.write("schema.json", schema_json.as_bytes())?;
                 let mut args = vec![
                     "exec".into(),
                     // Machine output avoids duplicating the complete prompt in diagnostics.
@@ -346,63 +293,75 @@ impl<'a> Harness<'a> {
             self.pending.clear();
         }
         if let Some(result) = last {
-            self.history.push(bounded_history_entry(result));
-            // Bound the whole replayed history: drop the oldest entries when
-            // the total exceeds the budget, so a series of large results
-            // cannot push the prompt past the provider's limit.
-            let mut total: usize = self
-                .history
-                .iter()
-                .map(|entry| entry.to_string().len())
-                .sum();
-            while total > MAX_REPLAY_TOTAL_CHARS && !self.history.is_empty() {
-                total -= self.history.remove(0).to_string().len();
-            }
+            self.history
+                .push(json!({"tool_results":[{"result":result}]}));
         }
         if let Some(action) = self.pending.pop_front() {
             return Ok(action);
         }
         let work = RunDir::new()?;
         self.check_capabilities(&work).await?;
+        let schema = interaction::response_schema(tools);
         let payload = json!({
-            "instructions":format!("Review only this pinned experience. Use the supplied tools through calls; do not execute tools yourself. {} The host enforces project {}, experience {}, source revision {}, and review revision {}. Return an empty calls array only when you have finished.",
-                super::review_guidance(selected), selected.experience.project, selected.experience.id, selected.revision, selected.review_revision),
+            "instructions":super::review_guidance(selected,tools),
             "experience":selected,
-            "tools":tools,
+            "tools":super::contract::visible(tools),
             "history":self.history,
-            "response_schema":serde_json::from_str::<Value>(SCHEMA)?,
-            "protocol":"Return one JSON object matching response_schema. Calls are executed in array order, and each receives a result. arguments_json is a JSON object encoded as a string. Never execute tools directly."
+            "response_schema":schema,
+            "protocol":"Return exactly one object matching response_schema. Put the first message in message. Use following_messages: [] unless you have more messages. For calls, arguments_json is an object encoded as a string.",
+            "example":if super::contract::automatic(tools) {
+                json!({"message":{"kind":"review","rationale":"The check passed according to the recorded result.","changes_json":"{}"},"following_messages":[]})
+            } else {
+                json!({"message":{"kind":"question","recipient":"user","need":"missing_fact","question":"Which check passed?","context":"Two checks were recorded without results."},"following_messages":[]})
+            }
         });
         let bytes = serde_json::to_vec(&payload)?;
-        let args = self.arguments(&work)?;
+        let args = self.arguments(&work, &schema)?;
         let output = match process::run(&self.program, &args, work.path(), &bytes).await {
             Ok(output) => output,
             Err(error) => {
+                if error
+                    .downcast_ref::<process::HarnessExit>()
+                    .is_some_and(|exit| {
+                        super::window::refused(&exit.diagnostic)
+                            || super::window::refused(&exit.output)
+                    })
+                {
+                    return Err(error.context(super::window::TooLarge));
+                }
                 if let Some(limit) = classify_exit(&error) {
-                    return Err(limit.into());
+                    return Err(error.context(limit));
                 }
                 return Err(error);
             }
         };
         let reply_value = match self.config.backend {
             Kind::ClaudeCode => {
-                let wrapper: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-                    SourceFailure::json("invalid Claude result", &output.stdout, error)
-                })?;
+                let wrapper: Value =
+                    mimir_core::json_input::value(&output.stdout).map_err(|error| {
+                        SourceFailure::json("invalid Claude result", &output.stdout, error)
+                    })?;
                 if wrapper["is_error"] == true {
                     if let Some(message) = usage_limit_message(&wrapper) {
                         return Err(ProviderLimit { message }.into());
                     }
                     let message = wrapper["result"].as_str().unwrap_or("no detail");
+                    if super::window::refused(message) {
+                        return Err(super::window::TooLarge.into());
+                    }
                     bail!("Claude reported failure: {message}");
                 }
                 if !wrapper["structured_output"].is_null() {
                     wrapper["structured_output"].clone()
                 } else {
-                    let result = wrapper["result"]
-                        .as_str()
-                        .ok_or_else(|| anyhow!("Claude result missing"))?;
-                    serde_json::from_str(result).map_err(|error| {
+                    let result = wrapper["result"].as_str().ok_or_else(|| {
+                        SourceFailure::input(
+                            "invalid Claude result",
+                            &[],
+                            "Expected structured_output or result containing a JSON reply",
+                        )
+                    })?;
+                    mimir_core::json_input::value(result.as_bytes()).map_err(|error| {
                         SourceFailure::json(
                             "invalid Claude structured result",
                             result.as_bytes(),
@@ -413,23 +372,49 @@ impl<'a> Harness<'a> {
             }
             Kind::Codex => {
                 let answer = read_answer(&work.path().join("answer.json"))?;
-                serde_json::from_slice(&answer).map_err(|error| {
+                mimir_core::json_input::value(&answer).map_err(|error| {
                     SourceFailure::json("invalid Codex structured result", &answer, error)
                 })?
             }
-            Kind::Command => serde_json::from_slice(&output.stdout).map_err(|error| {
+            Kind::Command => mimir_core::json_input::value(&output.stdout).map_err(|error| {
                 SourceFailure::json("invalid command result", &output.stdout, error)
             })?,
             Kind::Api => bail!("API backend is not a harness"),
         };
         let (reply, calls) = parse_reply(reply_value)?;
+        super::contract::validate(calls.iter(), selected, tools)?;
         self.history.push(json!({"assistant":reply}));
         self.pending = calls;
-        Ok(self.pending.pop_front().unwrap_or(Action::Done))
+        self.pending
+            .pop_front()
+            .ok_or_else(|| anyhow!("decoded response has no message"))
     }
 }
 
 impl Backend for Harness<'_> {
+    fn owns_process(&self) -> bool {
+        true
+    }
+    fn restart(&mut self) {
+        // The next turn needs full admission even if a refused batch had
+        // queued reads or a follow-up question.
+        self.pending.clear();
+        self.selected_id = None;
+    }
+    fn ownership_checks(&self, first: &Action) -> Vec<super::runner::Ownership> {
+        super::runner::ownership(0, first)
+            .into_iter()
+            .chain(
+                self.pending
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| super::runner::ownership(index + 1, item)),
+            )
+            .collect()
+    }
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
     fn next<'a>(
         &'a mut self,
         selected: &'a ExperienceState,
@@ -445,23 +430,6 @@ mod tests {
     use super::*;
     use crate::judge::state::Report;
     use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn oversized_tool_results_are_replayed_as_bounded_previews() {
-        let small = json!({"ok": true});
-        let entry = bounded_history_entry(&small);
-        assert_eq!(entry["tool_results"][0]["result"], json!({"ok": true}));
-        let large = json!({"blob": "x".repeat(MAX_REPLAY_ENTRY_CHARS + 10)});
-        let entry = bounded_history_entry(&large);
-        assert_eq!(entry["tool_results"][0]["truncated"], true);
-        assert!(
-            entry["tool_results"][0]["result_preview"]
-                .as_str()
-                .unwrap()
-                .len()
-                <= MAX_REPLAY_ENTRY_CHARS
-        );
-    }
 
     #[test]
     fn usage_limit_envelope_yields_the_provider_message() {
@@ -503,6 +471,15 @@ mod tests {
             classified.message,
             "You've hit your 5-hour limit · resets 6:50am (America/Los_Angeles)"
         );
+        let classified = error.context(classified);
+        assert!(classified.downcast_ref::<ProviderLimit>().is_some());
+        assert_eq!(
+            classified
+                .downcast_ref::<process::HarnessExit>()
+                .unwrap()
+                .output,
+            envelope
+        );
         let ordinary: anyhow::Error =
             anyhow!("harness exited with status Some(1): some shell error");
         assert!(classify_exit(&ordinary).is_none());
@@ -536,9 +513,9 @@ case "$model" in
   overflow-stderr) head -c 65537 /dev/zero >&2 ;;
 esac
 if [ "$(wc -c < "${0}.payload")" -gt 65536 ]; then
-  reply='{"calls":[]}'
+  reply='{"message":{"kind":"question","recipient":"user","need":"missing_fact","question":"Which check passed?","context":"The results are missing."},"following_messages":[]}'
 else
-  reply='{"calls":[{"name":"experience_history","arguments_json":"{}"}]}'
+  reply=$(jq -c '{message:{kind:"call",name:"experience_history",arguments_json:({id:.experience.experience.id}|tojson)},following_messages:[]}' "${0}.payload")
 fi
 case "$kind" in
   codex)
@@ -575,8 +552,83 @@ esac
         .unwrap()
     }
 
+    #[test]
+    fn strict_review_contract_rejects_invalid_fields_and_mixed_turns() {
+        let selected = selected();
+        let tools = vec![
+            json!({"name":"review_experience"}),
+            json!({"name":"get_experience","inputSchema":{"required":["id"],"properties":{"id":{"type":"string"}}}}),
+        ];
+        let review = json!({"kind":"review","rationale":"Verified","changes_json":"{}"});
+        let validate = |first: Value, more: Value| {
+            let actions = interaction::decode(json!({"message":first,"following_messages":more}));
+            super::super::contract::validate(actions.iter(), &selected, &tools)
+        };
+        validate(review.clone(), json!([])).unwrap();
+        let args = super::super::contract::review_args(&selected, "Verified", &json!({}));
+        assert_eq!(
+            args["review"]["experience_id"],
+            selected.experience.id.to_string()
+        );
+        assert_eq!(args["review"]["experience_revision"], selected.revision);
+        assert_eq!(args["expected_review_revision"], selected.review_revision);
+        assert_eq!(args["review"]["reviewer"], "mimir-judge");
+        for changes in [
+            "[]",
+            "{",
+            "{\"reviewer\":\"other\"}",
+            "{\"links\":[],\"links\":[]}",
+            "{\"unknown\":true}",
+            "{\"feedback\":false}",
+        ] {
+            let err = validate(
+                json!({"kind":"review","rationale":"ok","changes_json":changes}),
+                json!([]),
+            )
+            .unwrap_err();
+            assert!(err.detail.contains("changes_json"), "{err}");
+        }
+        for bad in [
+            json!({"kind":"review","rationale":" ","changes_json":"{}"}),
+            json!({"kind":"call","name":"review_experience","arguments_json":"{}"}),
+            json!({"kind":"call","name":"get_experience","arguments_json":"{}"}),
+            json!({"kind":"question","recipient":"user","need":"missing_fact","question":" ","context":"no fact"}),
+            json!({"kind":"question","recipient":"user","need":"missing_fact","question":"Could you submit this review?","context":"Ready."}),
+            json!({"kind":"obstacle","recipient":"user","reason":"Waiting","requested_remedy":"Please confirm the review was saved."}),
+            json!({"kind":"obstacle","recipient":"host","reason":"ready","requested_remedy":"submit"}),
+            json!({"kind":"explanation","reasoning":"ready"}),
+            json!({"kind":"completion_claim","explanation":"done"}),
+        ] {
+            assert!(validate(bad.clone(), json!([])).is_err());
+            assert!(validate(review.clone(), json!([bad])).is_err());
+        }
+        assert!(validate(review.clone(), json!([review])).is_err());
+    }
+
+    #[test]
+    fn reject_entire_batch_before_releasing_a_valid_read() {
+        let selected = selected();
+        let tools = [json!({"name":"query_relevant","inputSchema":{"properties":{
+            "project":{"type":"string"},"context":{"type":"string"},"limit":{"type":"integer","minimum":1}}}})];
+        let read = |project: &str, limit: i64| Action::Tool {
+            name: "query_relevant".into(),
+            arguments: json!({"project":project,"context":"evidence","limit":limit}),
+        };
+        let project = &selected.experience.project;
+        let first = read(project, 1);
+        super::super::contract::validate([&first].into_iter(), &selected, &tools).unwrap();
+        for second in [read("foreign", 1), read(project, 0), read(project, -1)] {
+            let error =
+                super::super::contract::validate([&first, &second].into_iter(), &selected, &tools)
+                    .unwrap_err();
+            assert!(error
+                .detail
+                .contains("following_messages[0].arguments_json"));
+        }
+    }
+
     #[tokio::test]
-    async fn oversized_history_is_replayed_as_a_bounded_preview() {
+    async fn complete_history_is_delivered_to_every_harness() {
         for backend in ["codex", "claude-code", "command"] {
             let work = RunDir::new().unwrap();
             let program = fixture(&work);
@@ -593,23 +645,18 @@ esac
                 .step(&selected, Some(&history), &tools)
                 .await
                 .unwrap();
-            assert!(matches!(action, Action::Done));
+            assert!(matches!(action, Action::Question { .. }));
             let delivered: Value = serde_json::from_slice(
                 &fs::read(work.path().join("harness-fixture.payload")).unwrap(),
             )
             .unwrap();
-            // The replay is bounded: an oversized result is delivered as a
-            // truncated preview with an explicit flag, never verbatim.
             assert_eq!(
-                delivered["history"][1]["tool_results"][0]["truncated"],
-                json!(true)
+                delivered["history"][1]["tool_results"][0]["result"],
+                history
             );
-            assert!(
-                delivered["history"][1]["tool_results"][0]["result_preview"]
-                    .as_str()
-                    .unwrap()
-                    .len()
-                    <= MAX_REPLAY_ENTRY_CHARS
+            assert_eq!(
+                delivered["response_schema"],
+                interaction::response_schema(&tools)
             );
             assert_eq!(
                 delivered["experience"]["experience"]["id"],
@@ -650,7 +697,10 @@ esac
             }
             let mut harness = Harness::with_program(&config, program.to_str().unwrap());
             assert!(matches!(
-                harness.step(&selected(), None, &[]).await.unwrap(),
+                harness
+                    .step(&selected(), None, &[json!({"name":"experience_history"})])
+                    .await
+                    .unwrap(),
                 Action::Tool { .. }
             ));
         }
@@ -659,9 +709,10 @@ esac
     #[test]
     fn complete_call_array_is_queued_in_order() {
         let calls: Vec<_> = (0..65)
-            .map(|n| json!({"name":"get_experience","arguments_json":json!({"n":n}).to_string()}))
+            .map(|n| json!({"kind":"call","name":"get_experience","arguments_json":json!({"n":n}).to_string()}))
             .collect();
-        let (_, actions) = parse_reply(json!({"calls":calls})).unwrap();
+        let (_, actions) =
+            parse_reply(json!({"message":calls[0],"following_messages":calls[1..]})).unwrap();
         assert_eq!(actions.len(), 65);
         for (n, action) in actions.into_iter().enumerate() {
             let Action::Tool { arguments, .. } = action else {
@@ -674,14 +725,14 @@ esac
     #[test]
     fn malformed_arguments_are_a_recoverable_tool_request() {
         let (_, mut actions) = parse_reply(json!({
-            "calls": [{"name": "review_experience", "arguments_json": "{\"review\": }"}]
+            "message": {"kind":"call", "name": "review_experience", "arguments_json": "{\"review\": }"}, "following_messages":[]
         }))
         .unwrap();
         let Action::RejectedTool { name, source } = actions.pop_front().unwrap() else {
             panic!("expected rejected tool call")
         };
         assert_eq!(name, "review_experience");
-        assert_eq!(source.stage, "invalid harness tool arguments");
+        assert_eq!(source.stage, "invalid agent tool arguments");
         assert!(source.detail.contains("line 1 column"));
         assert_eq!(source.excerpt, "{\"review\": }");
         let mut report = Report::new("blocked", 1, 0, 0, 1, 0);

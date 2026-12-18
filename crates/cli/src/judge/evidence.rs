@@ -58,6 +58,10 @@ mod tests {
         calls: usize,
     }
     impl crate::judge::runner::Backend for RepairCitation {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a mimir_core::learning::ExperienceState,

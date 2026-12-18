@@ -2,11 +2,12 @@
 use anyhow::{anyhow, ensure, Context, Result};
 use clap::Parser;
 use serde_json::{json, Value};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -182,18 +183,82 @@ fn mcp_call(mcp: &Path, config: &Path, name: &str, args: Value) -> Result<Value>
     serde_json::from_str(text).map_err(|_| anyhow!("invalid MCP tool result"))
 }
 
-fn judge(mimir: &Path, config: &Path, state: &Path) -> Result<Value> {
-    let output = Command::new(mimir)
-        .args(["judge", "run", "--config"])
+fn read_snapshot(path: &Path) -> Result<Option<Value>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn judge(
+    mimir: &Path,
+    mcp: &Path,
+    config: &Path,
+    state: &Path,
+    id: Uuid,
+    revision: i64,
+) -> Result<Value> {
+    let log = state.with_extension("stderr");
+    let mut watcher = Command::new(mimir)
+        .args(["judge", "watch", "--config"])
         .arg(config)
         .arg("--state-dir")
         .arg(state)
-        .output()
-        .context("run judge")?;
-    let mut report: Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| anyhow!("invalid judge report"))?;
-    report["exit_code"] = json!(output.status.code());
-    Ok(report)
+        .stdout(Stdio::null())
+        .stderr(File::create(&log)?)
+        .spawn()
+        .context("start isolated judge watcher")?;
+    let runtime_path = state.join("judge-runtime.json");
+    let report_path = state.join("judge-status.json");
+    let id = id.to_string();
+    let report = (|| -> Result<Option<Value>> {
+        let mut selected = None;
+        loop {
+            ensure!(
+                watcher.try_wait()?.is_none(),
+                "judge watcher exited before settling work; see {}",
+                log.display()
+            );
+            let runtime = read_snapshot(&runtime_path)?;
+            if let Some(report) = read_snapshot(&report_path)? {
+                if report["selected_revisions"][&id] == revision {
+                    selected = Some(report);
+                }
+            }
+            if runtime.as_ref().is_some_and(|runtime| {
+                matches!(
+                    runtime["phase"].as_str(),
+                    Some("waiting_for_work" | "awaiting_repair" | "waiting_for_provider")
+                )
+            }) {
+                return Ok(selected);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    })();
+    // The watcher owns model subprocesses and handles SIGTERM by cancelling
+    // them. Keep its stderr alongside the comparison artifacts.
+    if watcher.try_wait()?.is_none() {
+        if unsafe { libc::kill(watcher.id() as libc::pid_t, libc::SIGTERM) } != 0 {
+            let _ = watcher.kill();
+        }
+        watcher.wait().context("reap judge watcher")?;
+    }
+    let report = report?;
+    // A subsequent empty scan can replace the selected report before this
+    // process sees it. Use the persisted source revision as the receipt.
+    let row = mcp_call(mcp, config, "get_experience", json!({"id": id}))?;
+    let confirmed = row["reviewed_revision"] == revision;
+    Ok(report.unwrap_or_else(|| {
+        json!({
+            "status": if confirmed { "complete" } else { "blocked" },
+            "confirmed": u8::from(confirmed),
+            "experience_id": id,
+            "source_revision": revision,
+            "reviewed_revision": row["reviewed_revision"],
+        })
+    }))
 }
 
 fn actor(arm: &Arm, run: &RunDir, name: &str, context: &Value) -> Result<Value> {
@@ -358,7 +423,7 @@ fn run_case(
             .context("record_experience did not return the saved experience UUID")?
             .parse()
             .context("record_experience returned an invalid experience UUID")?;
-        let first = judge(mimir, &config, &state)?;
+        let first = judge(mimir, mcp, &config, &state, id, 1)?;
         let first_history = mcp_call(
             mcp,
             &config,
@@ -384,7 +449,8 @@ fn run_case(
             )?;
             ensure!(updated["revision"] == 2, "correction revision mismatch");
             let correction = variant(arm, run, &format!("{base}-correction.toml"), &project, mcp)?;
-            second = judge(mimir, &correction, &state)?;
+            let corrected_state = run.0.join(format!("{base}-correction-state"));
+            second = judge(mimir, mcp, &correction, &corrected_state, id, 2)?;
         }
         if matches!(scenario, Scenario::Repeated) {
             let mut repeated = initial;
@@ -400,7 +466,6 @@ fn run_case(
                 "resubmitting the unchanged experience changed its revision"
             );
             // Check the unchanged submission against persisted history below.
-            // A second judge run cannot add evidence for the same incident.
         }
         let history = mcp_call(
             mcp,

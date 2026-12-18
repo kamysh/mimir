@@ -30,6 +30,6 @@ fn main() {
             ready();
             thread::sleep(Duration::from_secs(30));
         }
-        _ => println!("{}", r#"{"calls":[]}"#),
+        _ => println!("{}", r#"{"message":{"kind":"completion_claim","explanation":"Finished."},"following_messages":[]}"#),
     }
 }

@@ -6,6 +6,8 @@ pub mod documents;
 pub mod embed;
 pub mod graph;
 pub mod inference;
+pub mod json_input;
+pub mod judge_coordination;
 pub mod learning;
 pub mod learning_sources;
 mod password;
@@ -27,27 +29,53 @@ fn usable_cosine_vector(vector: &[f32]) -> bool {
     vector.iter().all(|value| value.is_finite()) && vector.iter().any(|value| *value != 0.0)
 }
 
+/// RetrievalProtocol.Batch. Walk every link at most once, but preserve the
+/// UUID order of each seed's closure because stable ranking uses that order.
+fn unscoped_descendants(
+    seeds: &[Uuid],
+    mut links: std::collections::HashMap<Uuid, Vec<Uuid>>,
+) -> Vec<Uuid> {
+    let mut seen: std::collections::HashSet<_> = seeds.iter().copied().collect();
+    let mut result = Vec::new();
+    let mut pending = Vec::new();
+    for &seed in seeds {
+        let start = result.len();
+        pending.push(seed);
+        while let Some(id) = pending.pop() {
+            // Removing a node's outgoing links marks it expanded. A later
+            // seed may be on this path even though it is already in seen.
+            if let Some(children) = links.remove(&id) {
+                for child in children {
+                    if seen.insert(child) {
+                        result.push(child);
+                    }
+                    if links.contains_key(&child) {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        result[start..].sort_unstable();
+    }
+    result
+}
+
 /// Weighted Reciprocal Rank Fusion. Each ranked list contributes
 /// `weight / (K + rank)` (0-based rank, K = 60) to every id it contains; the
 /// per-id contributions sum. Score-agnostic (ranks only), so lists on
 /// incompatible scales — cosine, token-overlap, probability — fuse cleanly, and
 /// the weights set each signal's relative pull. Used by `query_relevant` to
-/// combine the semantic, lexical, and probability-prior rankings.
-fn weighted_rrf(lists: &[(&[Uuid], f32)]) -> std::collections::HashMap<Uuid, f32> {
-    const K: f32 = 60.0;
-    let mut scores: std::collections::HashMap<Uuid, f32> = std::collections::HashMap::new();
+/// combine positions in binary64 even when the embedding components are binary32.
+fn weighted_rrf(lists: &[(&[Uuid], f64)]) -> std::collections::HashMap<Uuid, f64> {
+    const K: f64 = 60.0;
+    let mut scores: std::collections::HashMap<Uuid, f64> = std::collections::HashMap::new();
     for (list, weight) in lists {
         for (rank, id) in list.iter().enumerate() {
-            *scores.entry(*id).or_insert(0.0) += weight / (K + rank as f32);
+            *scores.entry(*id).or_insert(0.0) += weight / (K + rank as f64);
         }
     }
     scores
 }
-
-/// Cosine similarity threshold for automatic GROUNDS edge creation.
-/// A chunk and belief are auto-grounded when their embedding cosine similarity
-/// meets or exceeds this value. Corresponds to `similarEnough` in Evidence.agda.
-const GROUND_THRESHOLD: f64 = 0.80;
 
 /// Drop the source-mean column from `get_incoming_edges` rows, yielding the
 /// `(from, to, EdgeType, weight)` edge tuples the inference engine consumes.
@@ -210,6 +238,14 @@ pub struct MimirService {
     retirement_grace_hours: Option<f64>,
 }
 
+struct SearchRows {
+    beliefs: Vec<Belief>,
+    embedding: EmbeddingReply,
+    superseded: std::collections::HashSet<Uuid>,
+}
+
+type EmbeddingReply = Option<std::result::Result<Vec<Vec<f32>>, String>>;
+
 impl MimirService {
     /// Supply the embedding implementation used by preparation and retrieval.
     pub fn with_embedding_provider(mut self, provider: Box<dyn EmbeddingProvider>) -> Self {
@@ -260,20 +296,22 @@ impl MimirService {
         disconnected || self.store.connection_is_closed().await
     }
 
-    /// Add a new belief. Returns the created Belief.
+    /// Publish a belief with an explicitly selected indexed supporting passage.
     pub async fn add_belief(
         &self,
         content: &str,
         probability: f64,
         confidence: f64,
         memory_type: MemoryType,
+        supporting_passage_id: Uuid,
     ) -> Result<Belief> {
         let belief = Belief::new(content.to_string(), probability, confidence)?
             .with_memory_type(memory_type);
-        self.insert_and_embed_belief(belief, None).await
+        self.publish_supported_belief(belief, None, supporting_passage_id)
+            .await
     }
 
-    /// Add a new belief scoped to a project.
+    /// Publish a project belief with an explicitly selected supporting passage.
     pub async fn add_belief_in_project(
         &self,
         content: &str,
@@ -281,6 +319,7 @@ impl MimirService {
         confidence: f64,
         project: &str,
         memory_type: MemoryType,
+        supporting_passage_id: Uuid,
     ) -> Result<Belief> {
         let belief = Belief::new_in_project(
             content.to_string(),
@@ -289,32 +328,20 @@ impl MimirService {
             project.to_string(),
         )?
         .with_memory_type(memory_type);
-        self.insert_and_embed_belief(belief, None).await
+        self.publish_supported_belief(belief, None, supporting_passage_id)
+            .await
     }
 
     /// Direct library write for a separately established source. The
     /// provenance is stored with the graph node, not inferred from its text.
     pub async fn add_independent_belief(
         &self,
-        content: &str,
-        probability: f64,
-        confidence: f64,
-        project: Option<&str>,
-        memory_type: MemoryType,
+        belief: Belief,
         provenance: &crate::learning::IndependentProvenance,
+        supporting_passage_id: Uuid,
     ) -> Result<Belief> {
-        provenance.validate()?;
-        let belief = match project {
-            Some(project) => Belief::new_in_project(
-                content.to_string(),
-                probability,
-                confidence,
-                project.to_string(),
-            )?,
-            None => Belief::new(content.to_string(), probability, confidence)?,
-        }
-        .with_memory_type(memory_type);
-        self.insert_and_embed_belief(belief, Some(provenance)).await
+        self.publish_supported_belief(belief, Some(provenance), supporting_passage_id)
+            .await
     }
 
     /// Prepare an agent-selected indexed source and embedding before any
@@ -348,35 +375,31 @@ impl MimirService {
         anyhow::ensure!(vectors.len() == 1, "The embedding provider returned the wrong number of vectors. No belief was saved; correct the provider before retrying.");
         self.store
             .publish_supported_belief(belief, provenance, &vectors[0], supporting_passage_id)
-            .await.map_err(|error| error.context("Belief publication did not complete; its transaction is rolled back. No partial belief is kept. Correct the reported problem before resubmitting the original request."))
-    }
-
-    async fn insert_and_embed_belief(
-        &self,
-        belief: Belief,
-        provenance: Option<&crate::learning::IndependentProvenance>,
-    ) -> Result<Belief> {
-        let belief = self
-            .store
-            .insert_belief_with_provenance(&belief, provenance)
-            .await?;
-        if let Some(embedder) = &self.embeddings {
-            let mut vecs = embedder
-                .embed(std::slice::from_ref(&belief.content))
-                .await?;
-            if let Some(v) = vecs.pop() {
-                self.store.insert_belief_embedding(belief.id, &v).await?;
-                self.auto_ground_belief(&belief, &v).await?;
-            }
-        }
-        Ok(belief)
+            .await.map_err(|error| error.context("Belief publication was not confirmed. Check the stored outcome before resubmitting."))
     }
 
     /// Embed a belief's content and upsert the vector into `belief_embeddings`
     /// when an embedding backend is configured. No-op when `[embeddings]` is
     /// absent (the vector half of `query_relevant` simply degrades to empty).
-    /// Called by `add_belief` / `add_belief_in_project` and by the `reembed`
-    /// CLI to backfill existing beliefs.
+    pub async fn reembed_missing(&self) -> Result<usize> {
+        let provider = self
+            .embeddings
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Configure embeddings before backfill."))?;
+        let missing = self.store.missing_vectors().await?;
+        let mut prepared = Vec::with_capacity(missing.len());
+        for (id, text) in missing {
+            let mut reply = provider.embed(std::slice::from_ref(&text)).await?;
+            anyhow::ensure!(
+                reply.len() == 1 && !reply[0].is_empty() && reply[0].iter().all(|x| x.is_finite()),
+                "Invalid embedding response. No vectors were published."
+            );
+            prepared.push((id, text, reply.remove(0)));
+        }
+        self.store.publish_missing_vectors(&prepared).await
+    }
+
+    /// Prepare one belief outside a backfill operation.
     ///
     /// A backfill entry is checked against the store right before its vector
     /// is written: a belief (or its whole project) deleted while the embedding
@@ -392,39 +415,6 @@ impl MimirService {
                     return Ok(());
                 }
                 self.store.insert_belief_embedding(belief.id, &v).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Auto-ground a newly inserted belief against existing document chunks.
-    /// Finds chunks with cosine similarity ≥ GROUND_THRESHOLD that are
-    /// project-compatible (same project, or either side is unscoped), then
-    /// creates GROUNDS edges. No-op when embeddings are not configured.
-    /// Formalised as Evidence.autoGroundBelief in the Agda spec.
-    async fn auto_ground_belief(&self, belief: &Belief, embedding: &[f32]) -> Result<()> {
-        // Find project-scoped chunk IDs to restrict the search, then search
-        // all global (unscoped) chunks too. We do a single scored search over
-        // all chunks, then filter by project compatibility in Rust.
-        let candidates = self
-            .store
-            .query_chunks_by_vector_scored(embedding, 20, None)
-            .await?;
-        for (chunk_id, sim) in candidates {
-            if sim < GROUND_THRESHOLD {
-                break; // results are ordered by similarity desc
-            }
-            // Check project compatibility: fetch the chunk's project tag.
-            if let Some(chunk) = self.store.get_chunk_by_id(chunk_id).await? {
-                let compatible = match (&belief.project, &chunk.project) {
-                    (None, _) | (_, None) => true,
-                    (Some(bp), Some(cp)) => bp == cp,
-                };
-                if compatible {
-                    self.store
-                        .insert_evidence(chunk_id, belief.id, Probability::new(sim)?)
-                        .await?;
-                }
             }
         }
         Ok(())
@@ -670,14 +660,9 @@ impl MimirService {
             grace_hours.is_finite() && grace_hours >= 0.0,
             "Retirement grace must be a finite nonnegative number of hours."
         );
-        let grace = chrono::Duration::try_minutes((grace_hours * 60.0).round() as i64).ok_or_else(
-            || {
-                anyhow::anyhow!(
-                    "The configured retirement period is outside the supported duration range."
-                )
-            },
-        )?;
-        self.store.sweep_defeated(project, threshold, grace).await
+        self.store
+            .sweep_defeated(project, threshold, grace_hours)
+            .await
     }
 
     /// Hybrid retrieval ranked by weighted Reciprocal Rank Fusion.
@@ -704,16 +689,81 @@ impl MimirService {
         project: Option<&str>,
         prefer_type: Option<MemoryType>,
     ) -> Result<RetrievalReport<Belief>> {
-        let (_, superseded) = self.store.learning_overlay().await?;
-        let all: Vec<Belief> = match project {
-            Some(p) => self.store.list_beliefs_by_project(p).await?,
-            None => self.store.list_beliefs().await?,
+        self.with_retrieval(query, project, async |client, rows| {
+            self.rank_snapshot(client, query, limit, project, prefer_type, rows)
+                .await
+        })
+        .await
+    }
+
+    // All database-dependent legs, including the caller's final projection,
+    // use a single repeatable-read view. Never retain a client guard or a
+    // transaction while a provider is running.
+    async fn with_retrieval<T>(
+        &self,
+        query: &str,
+        project: Option<&str>,
+        finish: impl AsyncFnOnce(&tokio_postgres::Client, SearchRows) -> Result<T>,
+    ) -> Result<T> {
+        let mut embedding = None;
+        loop {
+            let mut client = self.store.retrieval_client().await;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+                .start()
+                .await?;
+            let superseded = AgeStore::superseded_in(&tx).await?;
+            let mut beliefs = match project {
+                Some(p) => {
+                    self.store
+                        .list_beliefs_by_project_on(tx.client(), p)
+                        .await?
+                }
+                None => self.store.list_beliefs_on(tx.client()).await?,
+            };
+            beliefs.retain(|b| b.memory_type != MemoryType::Working && !superseded.contains(&b.id));
+            if let Some(provider) = &self.embeddings {
+                if embedding.is_none() && !query.trim().is_empty() && !beliefs.is_empty() {
+                    tx.commit().await?;
+                    drop(client);
+                    drop(beliefs);
+                    drop(superseded);
+                    embedding = Some(
+                        provider
+                            .embed(&[query.to_owned()])
+                            .await
+                            .map_err(|e| e.to_string()),
+                    );
+                    continue;
+                }
+            }
+            let rows = SearchRows {
+                beliefs,
+                superseded,
+                embedding,
+            };
+            let answer = finish(tx.client(), rows).await?;
+            tx.commit().await?;
+            return Ok(answer);
         }
-        .into_iter()
-        // Working memory is task-local scratch, excluded from cross-session
-        // retrieval entirely (see the `MemoryType` doc comment).
-        .filter(|b| b.memory_type != MemoryType::Working && !superseded.contains(&b.id))
-        .collect();
+    }
+
+    async fn rank_snapshot(
+        &self,
+        client: &tokio_postgres::Client,
+        query: &str,
+        limit: usize,
+        project: Option<&str>,
+        prefer_type: Option<MemoryType>,
+        rows: SearchRows,
+    ) -> Result<RetrievalReport<Belief>> {
+        let SearchRows {
+            beliefs: all,
+            superseded,
+            embedding,
+        } = rows;
         if all.is_empty() {
             return Ok(RetrievalReport {
                 context: query.to_string(),
@@ -762,35 +812,31 @@ impl MimirService {
 
         // Rank all eligible embeddings before the response limit is applied.
         // An unusable provider response leaves lexical and graph retrieval available.
-        let (vector_ranked, semantic_search): (Vec<Uuid>, SemanticSearchStatus) =
-            match &self.embeddings {
-                _ if terms.is_empty() => (Vec::new(), SemanticSearchStatus::unsupported_query()),
-                None => (Vec::new(), SemanticSearchStatus::not_configured()),
-                Some(embedder) => match embedder.embed(&[query.to_string()]).await {
-                    Ok(vectors) => match vectors.as_slice() {
-                        [vector] if usable_cosine_vector(vector) => {
-                            let ids: Vec<_> = all.iter().map(|belief| belief.id).collect();
-                            let ranked = self
-                                .store
-                                .rank_eligible_belief_vectors(vector, &ids)
-                                .await?;
-                            (ranked, SemanticSearchStatus::Performed)
-                        }
-                        _ => (Vec::new(), SemanticSearchStatus::invalid_provider_reply()),
-                    },
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            "embedder failed for query — using lexical and graph retrieval. \
-                             Verify [embeddings] config and that the model is reachable."
-                        );
-                        (
-                            Vec::new(),
-                            SemanticSearchStatus::provider_failure(&e.to_string()),
-                        )
+        let (vector_ranked, semantic_search): (Vec<Uuid>, SemanticSearchStatus) = match embedding {
+            _ if terms.is_empty() => (Vec::new(), SemanticSearchStatus::unsupported_query()),
+            None => (Vec::new(), SemanticSearchStatus::not_configured()),
+            Some(reply) => match reply {
+                Ok(vectors) => match vectors.as_slice() {
+                    [vector] if usable_cosine_vector(vector) => {
+                        let ids: Vec<_> = all.iter().map(|belief| belief.id).collect();
+                        let ranked = self
+                            .store
+                            .rank_eligible_belief_vectors_on(client, vector, &ids)
+                            .await?;
+                        (ranked, SemanticSearchStatus::Performed)
                     }
+                    _ => (Vec::new(), SemanticSearchStatus::invalid_provider_reply()),
                 },
-            };
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "embedder failed for query — using lexical and graph retrieval. \
+                         Verify [embeddings] config and that the model is reachable."
+                    );
+                    (Vec::new(), SemanticSearchStatus::provider_failure(&e))
+                }
+            },
+        };
 
         // ── Candidate seed set: the deduplicated union of the token and vector
         //    lists (final order is decided later by weighted RRF, so only
@@ -819,66 +865,58 @@ impl MimirService {
             .filter_map(|id| by_id.get(id).map(|&b| b.clone()))
             .collect();
 
-        // ── Graph expansion: SUPPORTS/CAUSES/DEFEATS reachable beliefs.
-        let matched_ids: Vec<Uuid> = matched.iter().map(|b| b.id).collect();
-        // The seeds are independent first-hop reads. Prefetch them in one
-        // observation, then consume each seed in the original traversal order.
-        let mut prefetched = match project {
-            Some(p) => {
-                self.store
-                    .get_direct_downstream_batch_by_project(&matched_ids, p)
-                    .await?
-            }
-            None => std::collections::HashMap::new(),
-        };
-        for id in matched_ids {
-            match project {
-                Some(p) => {
-                    // Hop-by-hop BFS through in-scope nodes only, so a node
-                    // reached solely via an out-of-scope intermediate is
-                    // correctly excluded — AGE can't express per-hop-node
-                    // filtering inside one variable-length-path query (see
-                    // get_direct_downstream_by_project's doc comment), so the
-                    // unbounded closure `get_downstream_beliefs` + an
-                    // endpoint-only filter would admit that bridging case.
-                    let mut visited: std::collections::HashSet<Uuid> =
-                        matched.iter().map(|m| m.id).collect();
-                    visited.insert(id);
-                    let mut frontier = vec![id];
-                    while !frontier.is_empty() {
-                        let mut next_frontier = Vec::new();
-                        for fid in frontier {
-                            let neighbors = match prefetched.remove(&fid) {
-                                Some(rows) => rows,
-                                None => self.store.get_direct_downstream_by_project(fid, p).await?,
-                            };
-                            for b in neighbors {
-                                if b.memory_type == MemoryType::Working
-                                    || superseded.contains(&b.id)
-                                {
-                                    continue;
-                                }
-                                if visited.insert(b.id) {
-                                    next_frontier.push(b.id);
-                                    matched.push(b);
-                                }
+        if let Some(p) = project {
+            let matched_ids: Vec<Uuid> = matched.iter().map(|b| b.id).collect();
+            let mut prefetched = self
+                .store
+                .get_direct_downstream_batch_by_project_on(client, &matched_ids, p)
+                .await?;
+            for id in matched_ids {
+                // Hop-by-hop BFS through in-scope nodes only, so a node
+                // reached solely via an out-of-scope intermediate is
+                // correctly excluded — AGE can't express per-hop-node
+                // filtering inside one variable-length-path query (see
+                // get_direct_downstream_by_project's doc comment), so the
+                // unbounded closure `get_downstream_beliefs` + an
+                // endpoint-only filter would admit that bridging case.
+                let mut frontier = vec![id];
+                while !frontier.is_empty() {
+                    let mut next_frontier = Vec::new();
+                    for fid in frontier {
+                        let neighbors = match prefetched.remove(&fid) {
+                            Some(rows) => rows,
+                            None => {
+                                self.store
+                                    .get_direct_downstream_by_project_on(client, fid, p)
+                                    .await?
+                            }
+                        };
+                        for b in neighbors {
+                            if b.memory_type == MemoryType::Working || superseded.contains(&b.id) {
+                                continue;
+                            }
+                            // RetrievalProtocol.appendNew keeps one identity set
+                            // across all seeds. Only fresh eligible rows add work.
+                            if seen.insert(b.id) {
+                                next_frontier.push(b.id);
+                                matched.push(b);
                             }
                         }
-                        frontier = next_frontier;
                     }
-                }
-                None => {
-                    let downstream = self.store.get_downstream_beliefs(id).await?;
-                    for b in downstream {
-                        if b.memory_type == MemoryType::Working || superseded.contains(&b.id) {
-                            continue;
-                        }
-                        if !matched.iter().any(|m| m.id == b.id) {
-                            matched.push(b);
-                        }
-                    }
+                    frontier = next_frontier;
                 }
             }
+        } else if matched.len() < by_id.len() {
+            // The eligible pool already excludes working and superseded rows.
+            // They can still connect visible endpoints in an unscoped search.
+            let links = self.store.retrieval_links_on(client).await?;
+            let extra = unscoped_descendants(&seed_ids, links);
+            matched.extend(
+                extra
+                    .iter()
+                    .filter_map(|id| by_id.get(id).copied())
+                    .cloned(),
+            );
         }
 
         // ── Final ranking: weighted Reciprocal Rank Fusion of THREE ranked lists
@@ -899,9 +937,9 @@ impl MimirService {
         // prior is a gentle nudge — enough to reorder similarly-relevant beliefs,
         // never enough to lift an irrelevant-but-confident belief over a strong
         // semantic match (the exact failure of the old `rrf × probability`).
-        const W_VECTOR: f32 = 1.0;
-        const W_TOKEN: f32 = 0.3;
-        const W_PRIOR: f32 = 0.1;
+        const W_VECTOR: f64 = 1.0;
+        const W_TOKEN: f64 = 0.3;
+        const W_PRIOR: f64 = 0.1;
         // Type-preference leg: only present when the caller passes prefer_type.
         // Deliberately higher than W_TOKEN+W_PRIOR combined (0.4), not just
         // W_PRIOR alone: token and prior are both derived from the same
@@ -913,7 +951,7 @@ impl MimirService {
         // test at 0.1 before this was raised. 0.5 clears the combined bias
         // with margin while staying far below W_VECTOR (1.0), so a real
         // semantic match still always wins over type preference alone.
-        const W_TYPE: f32 = 0.5;
+        const W_TYPE: f64 = 0.5;
         // Prior list: the candidate set ranked by probability descending.
         let prob_of: std::collections::HashMap<Uuid, f64> = matched
             .iter()
@@ -949,15 +987,7 @@ impl MimirService {
             (prior_ranked.as_slice(), W_PRIOR),
             (type_ranked.as_slice(), W_TYPE),
         ]);
-        matched.sort_by(|a, b| {
-            let sa = fused.get(&a.id).copied().unwrap_or(0.0);
-            let sb = fused.get(&b.id).copied().unwrap_or(0.0);
-            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        if limit > 0 {
-            matched.truncate(limit);
-        }
+        rank_and_limit(&mut matched, &fused, limit);
         Ok(RetrievalReport {
             context: query.to_string(),
             beliefs: matched,
@@ -1108,40 +1138,100 @@ impl MimirService {
         project: Option<&str>,
         prefer_type: Option<MemoryType>,
     ) -> Result<RetrievalReport<GroundedBelief>> {
-        let report = self
-            .query_relevant(query, limit, project, prefer_type)
-            .await?;
-        let ids: Vec<_> = report.beliefs.iter().map(|belief| belief.id).collect();
-        let mut evidence = self.store.read_evidence(&ids, evidence_per_belief).await?;
-        let beliefs = report
-            .beliefs
-            .into_iter()
-            .map(|belief| GroundedBelief {
-                evidence: evidence.remove(&belief.id).unwrap_or_default(),
-                belief,
+        self.with_retrieval(query, project, async |client, rows| {
+            let report = self
+                .rank_snapshot(client, query, limit, project, prefer_type, rows)
+                .await?;
+            let ids: Vec<_> = report.beliefs.iter().map(|belief| belief.id).collect();
+            let mut evidence = self
+                .store
+                .read_evidence_on(client, &ids, evidence_per_belief)
+                .await?;
+            let beliefs = report
+                .beliefs
+                .into_iter()
+                .map(|belief| GroundedBelief {
+                    evidence: evidence.remove(&belief.id).unwrap_or_default(),
+                    belief,
+                })
+                .collect();
+            Ok(RetrievalReport {
+                context: report.context,
+                beliefs,
+                semantic_search: report.semantic_search,
             })
-            .collect();
-        Ok(RetrievalReport {
-            context: report.context,
-            beliefs,
-            semantic_search: report.semantic_search,
         })
+        .await
     }
 
     /// Collect graph statistics.
     pub async fn stats(&self) -> Result<MimirStats> {
-        let beliefs = self.store.count_beliefs().await?;
-        let patterns = self.store.count_patterns().await?;
-        let (supports, defeats, causes, contradicts) = self.store.count_edges().await?;
-        Ok(MimirStats {
-            beliefs,
-            patterns,
-            supports,
-            defeats,
-            causes,
-            contradicts,
-        })
+        self.store.stats().await
     }
 }
 
 pub mod operations;
+
+fn rank_and_limit(
+    matched: &mut Vec<Belief>,
+    fused: &std::collections::HashMap<Uuid, f64>,
+    limit: usize,
+) {
+    matched.sort_by(|a, b| {
+        let sa = fused.get(&a.id).copied().unwrap_or(0.0);
+        let sb = fused.get(&b.id).copied().unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if limit > 0 {
+        matched.truncate(limit);
+    }
+}
+
+#[cfg(test)]
+mod fusion_tests {
+    use super::*;
+
+    fn belief(text: &str) -> Belief {
+        Belief::new(text.into(), 0.5, 0.5).unwrap()
+    }
+
+    #[test]
+    fn close_scores_are_distinct_before_the_cutoff() {
+        let a = belief("A");
+        let b = belief("B");
+        let ranked = |i: usize, j: usize| {
+            let mut ids: Vec<_> = (0..=i.max(j)).map(|_| Uuid::new_v4()).collect();
+            ids[i] = a.id;
+            ids[j] = b.id;
+            ids
+        };
+        // RetrievalRanking's worked example. Binary32 accumulation ties these two.
+        let scores = weighted_rrf(&[
+            (&ranked(3, 4), 1.0),
+            (&ranked(27, 16), 0.3),
+            (&ranked(8, 22), 0.1),
+        ]);
+        assert_eq!(scores[&a.id], 1.0_f64 / 63.0 + 0.3 / 87.0 + 0.1 / 68.0);
+        assert_eq!(scores[&b.id], 1.0_f64 / 64.0 + 0.3 / 76.0 + 0.1 / 82.0);
+        let winner = b.id;
+        let mut matched = vec![a, b];
+        rank_and_limit(&mut matched, &scores, 1);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, winner);
+    }
+
+    #[test]
+    fn exact_ties_keep_input_order_with_and_without_a_limit() {
+        let a = belief("A");
+        let b = belief("B");
+        let expected = [b.id, a.id];
+        let scores = [(a.id, 0.125), (b.id, 0.125)].into_iter().collect();
+        let mut matched = vec![b, a];
+        rank_and_limit(&mut matched, &scores, 0);
+        assert_eq!([matched[0].id, matched[1].id], expected);
+        rank_and_limit(&mut matched, &scores, 1);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, expected[0]);
+    }
+}

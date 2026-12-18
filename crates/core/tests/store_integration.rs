@@ -631,6 +631,99 @@ async fn test_get_edges_among_excludes_outside_set() {
 }
 
 // ---------------------------------------------------------------------------
+// Unscoped and project-scoped graph expansion
+// ---------------------------------------------------------------------------
+
+#[ignore = "requires serial execution in the disposable MIMIR_TEST_ROOT database"]
+#[tokio::test]
+async fn scoped_search_drains_shared_descendants_and_cycles_once() {
+    let svc = service().await;
+    let ctx = TestCtx::new().await;
+    let term = Uuid::new_v4().simple().to_string();
+    let mut ids = Vec::new();
+    for content in [
+        format!("{term} first"),
+        format!("{term} second"),
+        "shared".into(),
+        "tail".into(),
+    ] {
+        let belief = ctx
+            .store
+            .insert_belief(&ctx.belief(content, 0.8, 0.7))
+            .await
+            .unwrap();
+        ids.push(belief.id);
+    }
+    for (from, to) in [(0, 2), (1, 2), (2, 3), (3, 0)] {
+        ctx.store
+            .insert_edge(&Edge::new(ids[from], ids[to], EdgeType::Supports, 0.6).unwrap())
+            .await
+            .unwrap();
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        svc.query_relevant(&term, 0, Some(&ctx.project), None),
+    )
+    .await;
+    ctx.cleanup().await;
+    let mut actual: Vec<_> = result
+        .expect("scoped traversal did not finish")
+        .unwrap()
+        .beliefs
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    actual.sort_unstable();
+    ids.sort_unstable();
+    assert_eq!(actual, ids);
+}
+
+#[tokio::test]
+async fn unscoped_retrieval_crosses_hidden_bridge_without_returning_it() {
+    let svc = service().await;
+    let ctx = TestCtx::new().await;
+    let term = Uuid::new_v4().simple().to_string();
+    let seed = ctx
+        .store
+        .insert_belief(&ctx.belief(term.clone(), 0.8, 0.7))
+        .await
+        .unwrap();
+    let bridge = ctx
+        .store
+        .insert_belief(
+            &ctx.belief("bridge".into(), 0.5, 0.7)
+                .with_memory_type(mimir_core::graph::MemoryType::Working),
+        )
+        .await
+        .unwrap();
+    let end = ctx
+        .store
+        .insert_belief(&ctx.belief("endpoint".into(), 0.4, 0.7))
+        .await
+        .unwrap();
+    for (a, b, kind) in [
+        (seed.id, bridge.id, EdgeType::Supports),
+        (bridge.id, end.id, EdgeType::Causes),
+    ] {
+        ctx.store
+            .insert_edge(&Edge::new(a, b, kind, 0.6).unwrap())
+            .await
+            .unwrap();
+    }
+    for (scope, limit, expected) in [
+        (None, 0, vec![seed.id, end.id]),
+        (None, 1, vec![seed.id]),
+        (Some(ctx.project.as_str()), 0, vec![seed.id]),
+    ] {
+        let result = svc.query_relevant(&term, limit, scope, None).await.unwrap();
+        assert_eq!(
+            result.beliefs.iter().map(|b| b.id).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    ctx.cleanup().await;
+}
+
 // get_downstream_beliefs
 // ---------------------------------------------------------------------------
 
@@ -1601,4 +1694,32 @@ async fn test_backfill_skips_belief_deleted_during_embedding() {
         "a vector must not be published for a belief deleted during backfill"
     );
     ctx.cleanup().await;
+}
+
+#[ignore = "requires serial execution in the disposable MIMIR_TEST_ROOT database"]
+#[tokio::test]
+async fn publishing_a_pattern_preserves_documents_and_changes_only_the_pattern_count() {
+    let ctx = TestCtx::new().await;
+    let svc = service().await;
+    let chunk = ctx.chunk("evidence.md", "independent observation");
+    let stored = ctx.store.insert_document_chunk(&chunk).await.unwrap();
+    let before = svc.stats().await.unwrap();
+    let draft = ctx.pattern("repair".into(), "recheck".into(), 0.8);
+    let published = ctx.store.insert_pattern(&draft).await.unwrap();
+    let after = svc.stats().await.unwrap();
+    let retained = ctx
+        .store
+        .get_chunk_ids_by_project(&ctx.project)
+        .await
+        .unwrap();
+    ctx.cleanup().await;
+
+    assert_eq!(retained, vec![stored.id]);
+    assert_eq!(published.activation_count, 0);
+    assert_eq!(after.patterns, before.patterns + 1);
+    assert_eq!(after.beliefs, before.beliefs);
+    assert_eq!(after.supports, before.supports);
+    assert_eq!(after.causes, before.causes);
+    assert_eq!(after.defeats, before.defeats);
+    assert_eq!(after.contradicts, before.contradicts);
 }

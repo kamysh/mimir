@@ -242,7 +242,7 @@ enum HookEvent {
 enum EvidenceCmd {
     /// Ground a belief in a document chunk: add a GROUNDS edge.
     Add {
-        /// UUID of the document chunk (from `mimir query-doc` output).
+        /// UUID at the start of a `mimir doc query` result.
         chunk_id: String,
         /// UUID of the belief to ground.
         belief_id: String,
@@ -595,7 +595,7 @@ async fn cmd_query(
 
     if evidence {
         let report = svc
-            .query_relevant_grounded(text, limit, None, project, None)
+            .query_relevant_grounded(text, limit, None, project, prefer_type)
             .await?;
         note_semantic_search(&report.semantic_search);
         if report.beliefs.is_empty() {
@@ -836,8 +836,41 @@ async fn cmd_load(path: &str, project: Option<&str>) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// mimir query-doc
+// mimir doc query
 // ---------------------------------------------------------------------------
+
+fn document_hit(hit: &mimir_core::documents::QueryResult) -> String {
+    let section = if hit.section_path.is_empty() {
+        String::new()
+    } else {
+        format!("  \u{a7} {}", hit.section_path.join(" > "))
+    };
+    format!(
+        "{}  {}{}\n{}\n",
+        hit.id, hit.document_path, section, hit.content
+    )
+}
+
+#[test]
+fn passage_identifier_can_be_used_for_grounding() {
+    let mut hit = mimir_core::documents::QueryResult {
+        id: uuid::Uuid::new_v4().to_string(),
+        document_path: "notes.md".into(),
+        section_path: vec!["Setup".into()],
+        content: "Use the second passage.".into(),
+        parent_content: None,
+    };
+    for _ in 0..2 {
+        let display = document_hit(&hit);
+        let id = display.split_whitespace().next().unwrap();
+        assert_eq!(id, hit.id);
+        assert!(display.contains(&hit.content));
+        assert!(display.contains(&hit.document_path));
+        uuid::Uuid::parse_str(id).unwrap();
+        hit.id = uuid::Uuid::new_v4().to_string();
+        hit.section_path.clear();
+    }
+}
 
 async fn cmd_query_doc(context: &str, project: Option<&str>, limit: Option<usize>) -> Result<()> {
     let svc = connect().await?;
@@ -849,14 +882,7 @@ async fn cmd_query_doc(context: &str, project: Option<&str>, limit: Option<usize
     }
 
     for r in &results {
-        let section = if r.section_path.is_empty() {
-            String::new()
-        } else {
-            format!("  § {}", r.section_path.join(" > "))
-        };
-        println!("{}{}", r.document_path, section);
-        println!("  {}", r.content);
-        println!();
+        println!("{}", document_hit(r));
     }
 
     Ok(())
@@ -886,7 +912,7 @@ async fn cmd_contradictions(project: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    // Deduplicate: keep only (a, b) where a.to_string() < b.to_string().
+    // Canonicalize only the lookup key. Display the first direction seen.
     let mut seen = std::collections::HashSet::new();
     let mut deduped = Vec::new();
     for (a, b) in pairs {
@@ -896,7 +922,7 @@ async fn cmd_contradictions(project: Option<&str>) -> Result<()> {
             (b, a)
         };
         if seen.insert(key) {
-            deduped.push(key);
+            deduped.push((a, b));
         }
     }
 
@@ -922,9 +948,6 @@ async fn cmd_contradictions(project: Option<&str>) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 async fn cmd_reembed() -> Result<()> {
-    // Re-load config to check whether [embeddings] is configured. The
-    // service's `embed_and_store_belief` is a silent no-op when it isn't —
-    // for backfill we want to fail loudly with an actionable message instead.
     let cfg = Config::load()
         .map_err(|e| anyhow::anyhow!("{e}\nRun `mimir init` to create a config file."))?;
     if cfg.embeddings.is_none() {
@@ -936,31 +959,8 @@ async fn cmd_reembed() -> Result<()> {
     }
     let svc = MimirService::connect(&cfg).await?;
 
-    let beliefs = svc.list_beliefs(None).await?;
-    if beliefs.is_empty() {
-        println!("no beliefs to embed.");
-        return Ok(());
-    }
-
-    let embedded_ids: std::collections::HashSet<uuid::Uuid> =
-        svc.list_embedded_belief_ids().await?.into_iter().collect();
-
-    let mut embedded = 0_usize;
-    let mut skipped = 0_usize;
-    for belief in &beliefs {
-        if embedded_ids.contains(&belief.id) {
-            skipped += 1;
-            continue;
-        }
-        svc.embed_and_store_belief(belief).await?;
-        embedded += 1;
-        println!("  embedded {}  {}", belief.id, belief.content);
-    }
-
-    println!(
-        "\nembedded {embedded} belief{}; skipped {skipped} that already had vectors.",
-        if embedded == 1 { "" } else { "s" }
-    );
+    let embedded = svc.reembed_missing().await?;
+    println!("Embedded {embedded} beliefs.");
     Ok(())
 }
 
@@ -1136,6 +1136,17 @@ async fn cmd_hook_stop(project: Option<&str>) -> Result<()> {
     std::process::exit(2);
 }
 
+fn hook_status(status: &mimir_core::SemanticSearchStatus) -> String {
+    match status {
+        mimir_core::SemanticSearchStatus::NotAvailable {
+            reason,
+            next_action,
+            ..
+        } => format!("Semantic search unavailable. {reason} {next_action}\n"),
+        _ => String::new(),
+    }
+}
+
 async fn cmd_hook_prompt() -> Result<()> {
     use std::io::Read;
     let mut input = String::new();
@@ -1152,6 +1163,7 @@ async fn cmd_hook_prompt() -> Result<()> {
     let report = svc
         .query_relevant(&prompt, 0, project.as_deref(), None)
         .await?;
+    print!("{}", hook_status(&report.semantic_search));
     if report.beliefs.is_empty() {
         return Ok(());
     }
@@ -1200,11 +1212,13 @@ async fn cmd_hook_pretooluse() -> Result<()> {
     let report = svc
         .query_relevant(query_raw, 0, project.as_deref(), None)
         .await?;
-    if report.beliefs.is_empty() {
+    let mut lines = hook_status(&report.semantic_search);
+    if report.beliefs.is_empty() && lines.is_empty() {
         return Ok(());
     }
-
-    let mut lines = String::from("Prior knowledge relevant to this action — apply directly:\n");
+    if !report.beliefs.is_empty() {
+        lines.push_str("Prior knowledge relevant to this action:\n");
+    }
     for b in &report.beliefs {
         let proj = b
             .project
@@ -1268,13 +1282,13 @@ mod catalogue_routing_tests {
             "init",
             "config check",
             "config upgrade",
-            "judge run",
-            "judge watch",
             "judge repair",
+            "judge reminder-hold",
             "judge diagnose",
             "judge diagnostics",
             "judge check-config",
             "judge status",
+            "judge watch",
             "stats",
             "hook prompt",
             "hook pretooluse",

@@ -45,7 +45,7 @@ for topic in "${topics[@]}"; do
     check_links "$topic"
 done
 
-(cd spec && agda --html --html-highlight=auto --html-dir "$rendered" Mimir.agda)
+(cd spec && agda --html --html-highlight=auto --html-dir "$rendered" Mimir.lagda.md)
 for topic in "${topics[@]}"; do
     module=${topic#spec/}
     module=${module//\//.}

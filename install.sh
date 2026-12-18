@@ -19,13 +19,54 @@ BIN_DIR="$HOME/.local/bin"
 echo "Building static mimir binaries..."
 OUT="$(nix build "${PROJECT_DIR}#mimir-static" --no-link --print-out-paths)"
 mkdir -p "$BIN_DIR"
-install -m 755 "${OUT}/bin/mimir" "${BIN_DIR}/mimir"
-install -m 755 "${OUT}/bin/mimir-mcp" "${BIN_DIR}/mimir-mcp"
+stage="$BIN_DIR/.mimir-install"
+if ! mkdir -m 700 "$stage"; then
+  echo "Check for a running installer or interrupted replacement at $stage." >&2
+  exit 1
+fi
+publishing=false
+cleanup() {
+  local status=$? name failed=false
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [[ "$publishing" == true ]]; then
+    for name in mimir-mcp mimir; do
+      # The staged file disappears on rename, even if a signal arrives
+      # before the next shell instruction.
+      [[ -e "$stage/$name" ]] && continue
+      if [[ -L "$stage/old-$name" || -f "$stage/old-$name" ]]; then
+        mv -f "$stage/old-$name" "$BIN_DIR/$name" || failed=true
+      else
+        rm -f "$BIN_DIR/$name" || failed=true
+      fi
+    done
+  fi
+  if [[ "$failed" == true ]]; then
+    echo "Rollback failed. Inspect the saved binaries in $stage before retrying." >&2
+    exit 1
+  fi
+  rm -f "$stage"/{mimir,mimir-mcp,old-mimir,old-mimir-mcp}
+  rmdir "$stage"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+for name in mimir mimir-mcp; do
+  install -m 755 "$OUT/bin/$name" "$stage/$name"
+  target="$BIN_DIR/$name"
+  if [[ -d "$target" || ( -e "$target" && ! -f "$target" && ! -L "$target" ) ]]; then
+    echo "Cannot replace $target safely." >&2
+    exit 1
+  fi
+  if [[ -L "$target" || -f "$target" ]]; then
+    cp -pP "$target" "$stage/old-$name"
+  fi
+done
 
 CONFIG_PATH="${MIMIR_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/mimir/config.toml}"
 if [[ -f "$CONFIG_PATH" ]]; then
-  if ! "${BIN_DIR}/mimir" config check --config "$CONFIG_PATH"; then
-    echo "Binaries installed, but configuration needs attention before use." >&2
+  if ! "$stage/mimir" config check --config "$CONFIG_PATH"; then
+    echo "Installation stopped. Configuration needs attention before use." >&2
     echo "For missing operational settings: mimir config upgrade --config \"$CONFIG_PATH\" --log-directory /absolute/path/to/logs" >&2
     echo "Then run mimir config check. Existing settings have not been changed." >&2
     exit 2
@@ -34,13 +75,24 @@ else
   echo "No existing configuration: run mimir init, then mimir config check."
 fi
 
+publishing=true
+mv -f "$stage/mimir" "$BIN_DIR/mimir"
+mv -f "$stage/mimir-mcp" "$BIN_DIR/mimir-mcp"
+publishing=false
+
 if [[ "$CLIENT" != none ]]; then
-  if "$CLIENT" mcp get mimir >/dev/null 2>&1; then
+  if lookup=$("$CLIENT" mcp get mimir 2>&1); then
     echo "Existing mimir registration preserved. Check its executable path with: $CLIENT mcp get mimir"
-  elif [[ "$CLIENT" == codex ]]; then
-    codex mcp add mimir -- "$BIN_DIR/mimir-mcp"
   else
-    claude mcp add --transport stdio --scope user mimir -- "$BIN_DIR/mimir-mcp"
+    case "$?:$CLIENT:$lookup" in
+      "1:codex:Error: No MCP server named 'mimir' found."|"1:codex:No MCP server named 'mimir' found.")
+        codex mcp add mimir -- "$BIN_DIR/mimir-mcp" ;;
+      '1:claude:No MCP server named "mimir". Run `claude mcp add` to add one.'|"1:claude:No MCP server found with name: mimir")
+        claude mcp add --transport stdio --scope user mimir -- "$BIN_DIR/mimir-mcp" ;;
+      *)
+        echo "Binaries installed. Cannot confirm registration status. Check $CLIENT mcp get mimir." >&2
+        exit 1 ;;
+    esac
   fi
 fi
 

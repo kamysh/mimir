@@ -200,42 +200,70 @@ impl Candidate {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, index: usize) -> Result<()> {
+        use crate::validation::{Code, Refusal, Segment};
+        let path = |field: &str| {
+            vec![
+                Segment::Key("review".into()),
+                Segment::Key("candidates".into()),
+                Segment::Index(index),
+                Segment::Key(field.into()),
+            ]
+        };
         let key = self.key();
-        ensure!(
-            !key.trim().is_empty() && key == key.trim(),
-            "candidate key must be a nonempty trimmed string"
-        );
+        review_text(key, path("key"))?;
+        if key != key.trim() {
+            return Err(Refusal::invalid(
+                Code::MalformedInput,
+                path("key"),
+                "reference must be trimmed",
+            )
+            .into());
+        }
         match self {
             Self::Belief {
                 content,
                 memory_type,
                 ..
             } => {
-                ensure!(
-                    !content.trim().is_empty(),
-                    "candidate belief content is empty"
-                );
-                ensure!(
-                    *memory_type != crate::graph::MemoryType::Working,
-                    "working memory cannot be a review candidate"
-                );
+                review_text(content, path("content"))?;
+                if *memory_type == crate::graph::MemoryType::Working {
+                    return Err(Refusal::invalid(
+                        Code::UnsupportedCombination,
+                        path("memory_type"),
+                        "working memory cannot be a review candidate",
+                    )
+                    .into());
+                }
             }
             Self::Pattern {
                 situation,
                 approach,
                 ..
-            } => ensure!(
-                !situation.trim().is_empty() && !approach.trim().is_empty(),
-                "candidate pattern situation and approach are required"
-            ),
+            } => {
+                review_text(situation, path("situation"))?;
+                review_text(approach, path("approach"))?;
+            }
         }
         Ok(())
     }
 }
 
+fn review_text(text: &str, path: Vec<crate::validation::Segment>) -> Result<()> {
+    use crate::validation::{Code, Refusal};
+    if text.trim().is_empty() {
+        return Err(Refusal::invalid(
+            Code::EmptyText,
+            path,
+            "text must contain a non-whitespace character",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum BeliefTarget {
     Existing { belief_id: Uuid },
     Candidate { candidate_key: String },
@@ -286,19 +314,41 @@ pub struct Review {
     pub source_coverage: Vec<crate::learning_sources::Coverage>,
 }
 impl Review {
+    /// Use the same gate before dispatch and on the canonical, locked source.
+    pub fn validate_recorded_evidence(&self, source: &Experience) -> Result<()> {
+        use crate::validation::{Code, Refusal, Segment};
+        let changes = !self.feedback.is_empty()
+            || !self.links.is_empty()
+            || !self.superseded_beliefs.is_empty()
+            || !self.candidates.is_empty()
+            || !self.candidate_feedback.is_empty()
+            || !self.candidate_links.is_empty();
+        if changes && !source.evidence.iter().any(|e| !e.trim().is_empty()) {
+            return Err(Refusal::invalid(Code::MissingEvidence,vec![Segment::Key("review".into())],
+              "Learning changes require recorded evidence. Omit unsupported changes and explain the available observations in rationale.").into());
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
+        use crate::validation::{Code, Refusal, Segment};
+        let path = |field: &str| vec![Segment::Key("review".into()), Segment::Key(field.into())];
+        if self.experience_revision <= 0 {
+            return Err(Refusal::invalid(
+                Code::StaleRevision,
+                path("experience_revision"),
+                "experience revision must be positive",
+            )
+            .into());
+        }
+        review_text(&self.reviewer, path("reviewer"))?;
+        review_text(&self.rationale, path("rationale"))?;
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            candidate.validate(index)?;
+        }
         crate::assessment::validate_items(&self.extracted_items)?;
-        ensure!(
-            self.experience_revision > 0,
-            "experience_revision must be positive"
-        );
-        ensure!(
-            !self.reviewer.trim().is_empty() && !self.rationale.trim().is_empty(),
-            "reviewer and rationale are required"
-        );
         let mut candidate_keys = std::collections::HashSet::new();
         for candidate in &self.candidates {
-            candidate.validate()?;
             ensure!(
                 candidate_keys.insert(candidate.key()),
                 "duplicate candidate key"
@@ -314,7 +364,6 @@ impl Review {
             .collect();
         let validate_target =
             |target: &BeliefTarget, field: &str, index: usize, target_field: &str| -> Result<()> {
-                use crate::validation::{Refusal, Segment};
                 if let BeliefTarget::Candidate { candidate_key } = target {
                     if !belief_candidates.contains(candidate_key.as_str()) {
                         return Err(Refusal::undeclared_candidate(
@@ -468,6 +517,19 @@ pub(crate) fn check_review_revision(expected: i64, current: i64) -> Result<()> {
             vec![Segment::Key("expected_review_revision".into())],
             format!("Stale review revision: current is {current}. Call get_learning_review, reconcile your intended changes with the current review, and resubmit."),
         ).into());
+    }
+    Ok(())
+}
+
+pub fn validate_context_project(project: &str) -> Result<()> {
+    use crate::validation::{Code, Refusal, Segment};
+    if project.trim().is_empty() {
+        return Err(Refusal::invalid(
+            Code::EmptyText,
+            vec![Segment::Key("project".into())],
+            "Choose a nonblank project for the experiences to search and resubmit.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -635,14 +697,7 @@ impl crate::MimirService {
         limit: Option<usize>,
     ) -> Result<LearningContext> {
         use crate::validation::{Code, Refusal, Segment};
-        if project.trim().is_empty() {
-            return Err(Refusal::invalid(
-                Code::EmptyText,
-                vec![Segment::Key("project".into())],
-                "Choose a nonblank project for the experiences to search and resubmit.",
-            )
-            .into());
-        }
+        validate_context_project(project)?;
         if limit == Some(0) {
             return Err(Refusal::invalid(
                 Code::InvalidNumber,
@@ -651,50 +706,71 @@ impl crate::MimirService {
             )
             .into());
         }
-        let report = self
-            .query_relevant(context, limit.unwrap_or_default(), Some(project), None)
-            .await?;
-        let beliefs = report.beliefs;
-        let terms: std::collections::HashSet<_> = context
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| !t.is_empty())
-            .map(str::to_lowercase)
-            .collect();
-        let mut ranked = Vec::new();
-        for pattern in self.list_patterns(Some(project)).await? {
-            let tokens: std::collections::HashSet<_> = pattern
-                .situation
+        self.with_retrieval(context, Some(project), async |client, rows| {
+            let report = self
+                .rank_snapshot(
+                    client,
+                    context,
+                    limit.unwrap_or_default(),
+                    Some(project),
+                    None,
+                    rows,
+                )
+                .await?;
+            let beliefs = report.beliefs;
+            let terms: std::collections::HashSet<_> = context
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|t| !t.is_empty())
                 .map(str::to_lowercase)
                 .collect();
-            let hits = terms.intersection(&tokens).count();
-            if hits > 0 {
-                let result = self.store.pattern_outcomes(pattern, project).await?;
-                ranked.push((hits, result));
+            let mut ranked = Vec::new();
+            for pattern in self
+                .store
+                .list_patterns_by_project_on(client, project)
+                .await?
+            {
+                let tokens: std::collections::HashSet<_> = pattern
+                    .situation
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_lowercase)
+                    .collect();
+                let hits = terms.intersection(&tokens).count();
+                if hits > 0 {
+                    let result = self
+                        .store
+                        .pattern_outcomes_on(client, pattern, project)
+                        .await?;
+                    ranked.push((hits, result));
+                }
             }
-        }
-        ranked.sort_by(|(a, x), (b, y)| {
-            b.cmp(a).then_with(|| {
-                y.observed_success_probability
-                    .total_cmp(&x.observed_success_probability)
+            ranked.sort_by(|(a, x), (b, y)| {
+                b.cmp(a).then_with(|| {
+                    y.observed_success_probability
+                        .total_cmp(&x.observed_success_probability)
+                })
+            });
+            let (assessments, assessments_truncated) = self
+                .store
+                .assessments_for_beliefs_on(
+                    client,
+                    project,
+                    &beliefs.iter().map(|b| b.id).collect::<Vec<_>>(),
+                )
+                .await?;
+            if let Some(limit) = limit {
+                ranked.truncate(limit);
+            }
+            let patterns = ranked.into_iter().map(|(_, result)| result).collect();
+            Ok(LearningContext {
+                beliefs,
+                semantic_search: report.semantic_search,
+                patterns,
+                assessments,
+                assessments_truncated,
             })
-        });
-        let (assessments, assessments_truncated) = self
-            .store
-            .assessments_for_beliefs(project, &beliefs.iter().map(|b| b.id).collect::<Vec<_>>())
-            .await?;
-        if let Some(limit) = limit {
-            ranked.truncate(limit);
-        }
-        let patterns = ranked.into_iter().map(|(_, result)| result).collect();
-        Ok(LearningContext {
-            beliefs,
-            semantic_search: report.semantic_search,
-            patterns,
-            assessments,
-            assessments_truncated,
         })
+        .await
     }
 }
 

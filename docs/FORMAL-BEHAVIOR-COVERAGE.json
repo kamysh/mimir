@@ -1,10 +1,9 @@
 {
-  "generated_at": "2026-10-30T23:15:09.123259+00:00",
   "scope": "Application behavior, with standard libraries supplied externally; see the current value audit and historical verification receipt separately.",
   "counts": {
     "mcp": 34,
     "cli_leaves": 31,
-    "lifecycle_groups": 7
+    "lifecycle_groups": 8
   },
   "mcp": [
     {
@@ -14,24 +13,24 @@
       "group": "creation",
       "interface_evidence": "provenance, content, probability, confidence required; memory_type defaults; optional project",
       "existing_modules": [
-        "spec/Mimir/CandidateGraph.agda",
-        "spec/Mimir/CandidateRegistry.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/LearningSchema.agda",
-        "spec/Mimir/SourceSchema.agda"
+        "spec/Mimir/CandidateGraph.lagda.md",
+        "spec/Mimir/CandidateRegistry.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/LearningSchema.lagda.md",
+        "spec/Mimir/SourceSchema.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/GraphWrites.agda",
-        "spec/Mimir/GraphMutationProtocol.agda",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/GraphWrites.lagda.md",
+        "spec/Mimir/GraphMutationProtocol.lagda.md",
         "spec/Mimir/BeliefEmbedding.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -44,21 +43,21 @@
       "group": "deletion",
       "interface_evidence": "UUID id; returns deleted boolean",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/ReviewEdges.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphDeletion.agda",
+        "spec/Mimir/GraphDeletion.lagda.md",
         "spec/Mimir/ProjectDeletion.lagda.md",
-        "spec/Mimir/ApplicationStore.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/ApplicationStore.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -71,21 +70,21 @@
       "group": "deletion",
       "interface_evidence": "project; returns deleted count",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/ReviewEdges.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphDeletion.agda",
+        "spec/Mimir/GraphDeletion.lagda.md",
         "spec/Mimir/ProjectDeletion.lagda.md",
-        "spec/Mimir/ApplicationStore.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/ApplicationStore.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -98,21 +97,21 @@
       "group": "deletion",
       "interface_evidence": "UUID id; returns deleted boolean",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/ReviewEdges.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphDeletion.agda",
+        "spec/Mimir/GraphDeletion.lagda.md",
         "spec/Mimir/ProjectDeletion.lagda.md",
-        "spec/Mimir/ApplicationStore.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/ApplicationStore.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -125,24 +124,24 @@
       "group": "creation",
       "interface_evidence": "situation, approach, success_rate; optional string project",
       "existing_modules": [
-        "spec/Mimir/CandidateGraph.agda",
-        "spec/Mimir/CandidateRegistry.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/LearningSchema.agda",
-        "spec/Mimir/SourceSchema.agda"
+        "spec/Mimir/CandidateGraph.lagda.md",
+        "spec/Mimir/CandidateRegistry.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/LearningSchema.lagda.md",
+        "spec/Mimir/SourceSchema.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/GraphWrites.agda",
-        "spec/Mimir/GraphMutationProtocol.agda",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/GraphWrites.lagda.md",
+        "spec/Mimir/GraphMutationProtocol.lagda.md",
         "spec/Mimir/BeliefEmbedding.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -155,23 +154,23 @@
       "group": "edges",
       "interface_evidence": "from_id,to_id,weight required",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewEdges.agda",
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md",
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphMutationProtocol.agda",
-        "spec/Mimir/GraphWrites.agda",
+        "spec/Mimir/GraphMutationProtocol.lagda.md",
+        "spec/Mimir/GraphWrites.lagda.md",
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -184,23 +183,23 @@
       "group": "edges",
       "interface_evidence": "from_id,to_id,weight required",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewEdges.agda",
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md",
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphMutationProtocol.agda",
-        "spec/Mimir/GraphWrites.agda",
+        "spec/Mimir/GraphMutationProtocol.lagda.md",
+        "spec/Mimir/GraphWrites.lagda.md",
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -213,23 +212,23 @@
       "group": "edges",
       "interface_evidence": "from_id,to_id,weight required; automatic propagation",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewEdges.agda",
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md",
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphMutationProtocol.agda",
-        "spec/Mimir/GraphWrites.agda",
+        "spec/Mimir/GraphMutationProtocol.lagda.md",
+        "spec/Mimir/GraphWrites.lagda.md",
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -242,23 +241,23 @@
       "group": "edges",
       "interface_evidence": "id_a,id_b; weight defaults 1",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewEdges.agda",
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md",
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphMutationProtocol.agda",
-        "spec/Mimir/GraphWrites.agda",
+        "spec/Mimir/GraphMutationProtocol.lagda.md",
+        "spec/Mimir/GraphWrites.lagda.md",
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -271,20 +270,20 @@
       "group": "read",
       "interface_evidence": "UUID id; nullable result",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/CandidateGraph.agda",
-        "spec/Mimir/Collections.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/CandidateGraph.lagda.md",
+        "spec/Mimir/Collections.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task.",
@@ -297,20 +296,20 @@
       "group": "read",
       "interface_evidence": "context-free; optional project/type; absent limit returns the full unbounded array; supplied limit positive with no maximum; offset requires limit",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/CandidateGraph.agda",
-        "spec/Mimir/Collections.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/CandidateGraph.lagda.md",
+        "spec/Mimir/Collections.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task.",
@@ -323,20 +322,20 @@
       "group": "read",
       "interface_evidence": "optional project; returns pattern array",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/CandidateGraph.agda",
-        "spec/Mimir/Collections.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/CandidateGraph.lagda.md",
+        "spec/Mimir/Collections.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task.",
@@ -349,23 +348,23 @@
       "group": "inference",
       "interface_evidence": "optional project; array of UUID pairs",
       "existing_modules": [
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/Inference.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/Inference.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/GraphPaths.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/GraphPaths.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -378,23 +377,23 @@
       "group": "inference",
       "interface_evidence": "optional decay_factor and project; returns decayed count",
       "existing_modules": [
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/Inference.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/Inference.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/GraphPaths.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/GraphPaths.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -405,25 +404,25 @@
       "source": "crates/mcp/src/main.rs:637",
       "step": 3,
       "group": "inference",
-      "interface_evidence": "prob_threshold required (no default); grace period is [retirement].grace_hours configuration only \u2014 no per-call override; unset refuses with guidance",
+      "interface_evidence": "prob_threshold required (no default); grace period is [retirement].grace_hours configuration only — no per-call override; unset refuses with guidance",
       "existing_modules": [
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/Inference.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/Inference.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/GraphPaths.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/GraphPaths.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -436,21 +435,21 @@
       "group": "retrieval",
       "interface_evidence": "context; limit optional positive (omitted selects all, zero refused); optional project/prefer_type; include_evidence default false; evidence_per_belief optional positive (omitted selects all); reply carries context, beliefs and semantic_search availability",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/Evidence.agda",
-        "spec/Mimir/Beta.agda"
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/Evidence.lagda.md",
+        "spec/Mimir/Beta.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/RetrievalProtocol.lagda.md",
-        "spec/Mimir/RetrievalRanking.agda",
+        "spec/Mimir/RetrievalRanking.lagda.md",
         "spec/Mimir/EvidenceRead.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -463,20 +462,20 @@
       "group": "evidence",
       "interface_evidence": "belief_id,chunk_id; weight default 1",
       "existing_modules": [
-        "spec/Mimir/Evidence.agda",
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/DocumentStore.agda"
+        "spec/Mimir/Evidence.lagda.md",
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/DocumentStore.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/EvidenceRead.lagda.md",
         "spec/Mimir/GroundingPublication.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Concrete evidence lookup/add admission, result fields, grounding association and numerical recomputation/failure composition.",
@@ -489,20 +488,20 @@
       "group": "evidence",
       "interface_evidence": "belief_id; unlimited evidence lookup",
       "existing_modules": [
-        "spec/Mimir/Evidence.agda",
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/DocumentStore.agda"
+        "spec/Mimir/Evidence.lagda.md",
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/DocumentStore.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/EvidenceRead.lagda.md",
         "spec/Mimir/GroundingPublication.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Concrete evidence lookup/add admission, result fields, grounding association and numerical recomputation/failure composition.",
@@ -515,23 +514,23 @@
       "group": "inference",
       "interface_evidence": "UUID id; new_probability updates",
       "existing_modules": [
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/Inference.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/Inference.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/GraphPaths.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/GraphPaths.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -544,23 +543,23 @@
       "group": "inference",
       "interface_evidence": "UUID id,value; projected_probability; read only",
       "existing_modules": [
-        "spec/Mimir/Beta.agda",
-        "spec/Mimir/Inference.agda",
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda"
+        "spec/Mimir/Beta.lagda.md",
+        "spec/Mimir/Inference.lagda.md",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/GraphPaths.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/GraphPaths.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -573,21 +572,21 @@
       "group": "documents",
       "interface_evidence": "path; optional project; loaded count",
       "existing_modules": [
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/EmbeddingBatch.agda",
-        "spec/Mimir/Markdown.agda"
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/EmbeddingBatch.lagda.md",
+        "spec/Mimir/Markdown.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/DocumentLoading.lagda.md",
-        "spec/Mimir/DocumentPublication.agda",
+        "spec/Mimir/DocumentPublication.lagda.md",
         "spec/Mimir/DocumentQuery.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Compose path read/chunk/embed/paired replacement/auto-ground protocol, ambiguous commit outcomes and semantic query scoring into full operations.",
@@ -600,21 +599,21 @@
       "group": "documents",
       "interface_evidence": "context; optional project; limit optional positive (omitted selects all, zero refused)",
       "existing_modules": [
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/EmbeddingBatch.agda",
-        "spec/Mimir/Markdown.agda"
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/EmbeddingBatch.lagda.md",
+        "spec/Mimir/Markdown.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/DocumentLoading.lagda.md",
-        "spec/Mimir/DocumentPublication.agda",
+        "spec/Mimir/DocumentPublication.lagda.md",
         "spec/Mimir/DocumentQuery.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Compose path read/chunk/embed/paired replacement/auto-ground protocol, ambiguous commit outcomes and semantic query scoring into full operations.",
@@ -627,21 +626,21 @@
       "group": "documents",
       "interface_evidence": "path; cleared count",
       "existing_modules": [
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/EmbeddingBatch.agda",
-        "spec/Mimir/Markdown.agda"
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/EmbeddingBatch.lagda.md",
+        "spec/Mimir/Markdown.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/DocumentLoading.lagda.md",
-        "spec/Mimir/DocumentPublication.agda",
+        "spec/Mimir/DocumentPublication.lagda.md",
         "spec/Mimir/DocumentQuery.lagda.md",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Compose path read/chunk/embed/paired replacement/auto-ground protocol, ambiguous commit outcomes and semantic query scoring into full operations.",
@@ -654,35 +653,35 @@
       "group": "review",
       "interface_evidence": "UUID id; active/latest review result",
       "existing_modules": [
-        "spec/Mimir/ReviewPlanning.agda",
-        "spec/Mimir/ReviewLedger.agda",
-        "spec/Mimir/ReviewPreparation.agda",
-        "spec/Mimir/ReviewPreparationPublication.agda",
-        "spec/Mimir/AssessmentWrites.agda",
-        "spec/Mimir/AssessmentHistory.agda",
-        "spec/Mimir/ReviewEdges.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda",
+        "spec/Mimir/ReviewPlanning.lagda.md",
+        "spec/Mimir/ReviewLedger.lagda.md",
+        "spec/Mimir/ReviewPreparation.lagda.md",
+        "spec/Mimir/ReviewPreparationPublication.lagda.md",
+        "spec/Mimir/AssessmentWrites.lagda.md",
+        "spec/Mimir/AssessmentHistory.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md",
         "spec/Mimir/LearningHistory.lagda.md",
-        "spec/Mimir/LearningQueryProtocol.agda"
+        "spec/Mimir/LearningQueryProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningOperations.agda",
-        "spec/Mimir/ReviewNumericalPublication.agda",
-        "spec/Mimir/ReviewPreparationPublication.agda",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningOperations.lagda.md",
+        "spec/Mimir/ReviewNumericalPublication.lagda.md",
+        "spec/Mimir/ReviewPreparationPublication.lagda.md",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md",
-        "spec/Mimir/LearningInput.agda",
-        "spec/Mimir/LearningNormalization.agda",
-        "spec/Mimir/ItemAllocation.agda"
+        "spec/Mimir/LearningInput.lagda.md",
+        "spec/Mimir/LearningNormalization.lagda.md",
+        "spec/Mimir/ItemAllocation.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task."
@@ -694,19 +693,19 @@
       "group": "capabilities",
       "interface_evidence": "contract_version=2, assessment_model_version=1 and advertised flags",
       "existing_modules": [
-        "spec/Mimir/LearningCapabilities.agda",
-        "spec/Mimir/JudgeToolCatalogue.agda"
+        "spec/Mimir/LearningCapabilities.lagda.md",
+        "spec/Mimir/JudgeToolCatalogue.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningCapabilities.agda",
-        "spec/Mimir/JudgeToolCatalogue.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningCapabilities.lagda.md",
+        "spec/Mimir/JudgeToolCatalogue.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Bind the server result to the exact current capability document and catalog, with complete wire argument/result semantics.",
@@ -719,35 +718,35 @@
       "group": "assessment",
       "interface_evidence": "project,belief_id,scope,rubric",
       "existing_modules": [
-        "spec/Mimir/Assessment.agda",
-        "spec/Mimir/AssessmentSelection.agda",
-        "spec/Mimir/AssessmentWrites.agda",
-        "spec/Mimir/AssessmentHistory.agda",
-        "spec/Mimir/LearningSchema.agda",
-        "spec/Mimir/ApplicationFloat.agda",
-        "spec/Mimir/AssessmentEvaluation.agda",
-        "spec/Mimir/AssessmentScores.agda",
+        "spec/Mimir/Assessment.lagda.md",
+        "spec/Mimir/AssessmentSelection.lagda.md",
+        "spec/Mimir/AssessmentWrites.lagda.md",
+        "spec/Mimir/AssessmentHistory.lagda.md",
+        "spec/Mimir/LearningSchema.lagda.md",
+        "spec/Mimir/ApplicationFloat.lagda.md",
+        "spec/Mimir/AssessmentEvaluation.lagda.md",
+        "spec/Mimir/AssessmentScores.lagda.md",
         "spec/Mimir/AssessmentRead.lagda.md",
-        "spec/Mimir/LearningAssessmentQueries.agda",
-        "spec/Mimir/LearningQueryProtocol.agda"
+        "spec/Mimir/LearningAssessmentQueries.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningAssessmentQueries.agda",
-        "spec/Mimir/AssessmentScores.agda",
-        "spec/Mimir/AssessmentSelection.agda",
-        "spec/Mimir/AssessmentHistory.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningAssessmentQueries.lagda.md",
+        "spec/Mimir/AssessmentScores.lagda.md",
+        "spec/Mimir/AssessmentSelection.lagda.md",
+        "spec/Mimir/AssessmentHistory.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md",
-        "spec/Mimir/LearningInput.agda",
-        "spec/Mimir/LearningNormalization.agda",
-        "spec/Mimir/ItemAllocation.agda"
+        "spec/Mimir/LearningInput.lagda.md",
+        "spec/Mimir/LearningNormalization.lagda.md",
+        "spec/Mimir/ItemAllocation.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task."
@@ -759,28 +758,28 @@
       "group": "assessment",
       "interface_evidence": "same key; offset default 0; limit default 20",
       "existing_modules": [
-        "spec/Mimir/Assessment.agda",
-        "spec/Mimir/AssessmentSelection.agda",
-        "spec/Mimir/AssessmentWrites.agda",
-        "spec/Mimir/AssessmentHistory.agda",
-        "spec/Mimir/LearningSchema.agda",
+        "spec/Mimir/Assessment.lagda.md",
+        "spec/Mimir/AssessmentSelection.lagda.md",
+        "spec/Mimir/AssessmentWrites.lagda.md",
+        "spec/Mimir/AssessmentHistory.lagda.md",
+        "spec/Mimir/LearningSchema.lagda.md",
         "spec/Mimir/AssessmentRead.lagda.md",
-        "spec/Mimir/LearningAssessmentQueries.agda",
-        "spec/Mimir/LearningQueryProtocol.agda"
+        "spec/Mimir/LearningAssessmentQueries.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningAssessmentQueries.agda",
-        "spec/Mimir/AssessmentScores.agda",
-        "spec/Mimir/AssessmentSelection.agda",
-        "spec/Mimir/AssessmentHistory.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningAssessmentQueries.lagda.md",
+        "spec/Mimir/AssessmentScores.lagda.md",
+        "spec/Mimir/AssessmentSelection.lagda.md",
+        "spec/Mimir/AssessmentHistory.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
@@ -793,25 +792,25 @@
       "group": "explain",
       "interface_evidence": "UUID id; offset default 0; limit default 10",
       "existing_modules": [
-        "spec/Mimir/ReviewLedger.agda",
-        "spec/Mimir/CandidateRegistry.agda",
-        "spec/Mimir/AssessmentSelection.agda",
+        "spec/Mimir/ReviewLedger.lagda.md",
+        "spec/Mimir/CandidateRegistry.lagda.md",
+        "spec/Mimir/AssessmentSelection.lagda.md",
         "spec/Mimir/BeliefExplanation.lagda.md",
-        "spec/Mimir/CandidateProvenance.agda",
-        "spec/Mimir/IndependentProvenance.agda"
+        "spec/Mimir/CandidateProvenance.lagda.md",
+        "spec/Mimir/IndependentProvenance.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/LearningStore.agda",
-        "spec/Mimir/IndependentProvenance.agda",
-        "spec/Mimir/CandidateRegistry.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/LearningStore.lagda.md",
+        "spec/Mimir/IndependentProvenance.lagda.md",
+        "spec/Mimir/CandidateRegistry.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
@@ -824,31 +823,31 @@
       "group": "experience",
       "interface_evidence": "experience; expected_revision",
       "existing_modules": [
-        "spec/Mimir/ExperienceSchema.agda",
-        "spec/Mimir/LearningCorrections.agda",
-        "spec/Mimir/ItemOwners.agda",
-        "spec/Mimir/ItemOwnerBatch.agda",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
+        "spec/Mimir/ExperienceSchema.lagda.md",
+        "spec/Mimir/LearningCorrections.lagda.md",
+        "spec/Mimir/ItemOwners.lagda.md",
+        "spec/Mimir/ItemOwnerBatch.lagda.md",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
         "spec/Mimir/ExperienceRecord.lagda.md",
-        "spec/Mimir/LearningStore.agda",
-        "spec/Mimir/LearningOperations.agda"
+        "spec/Mimir/LearningStore.lagda.md",
+        "spec/Mimir/LearningOperations.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningOperations.agda",
-        "spec/Mimir/LearningPublication.agda",
+        "spec/Mimir/LearningOperations.lagda.md",
+        "spec/Mimir/LearningPublication.lagda.md",
         "spec/Mimir/LearningHistory.lagda.md",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/LearningHistoryWire.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/LearningHistoryWire.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
@@ -861,22 +860,22 @@
       "group": "pending",
       "interface_evidence": "optional project; limit optional positive (omitted selects all pending, zero refused); exclude_ids default empty",
       "existing_modules": [
-        "spec/Mimir/PendingSelection.agda",
-        "spec/Mimir/ReviewObservation.agda",
-        "spec/Mimir/ExperienceRead.agda",
-        "spec/Mimir/LearningQueryProtocol.agda"
+        "spec/Mimir/PendingSelection.lagda.md",
+        "spec/Mimir/ReviewObservation.lagda.md",
+        "spec/Mimir/ExperienceRead.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/PendingSelection.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/LearningHistoryWire.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/PendingSelection.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/LearningHistoryWire.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
@@ -889,34 +888,34 @@
       "group": "review",
       "interface_evidence": "review; expected_review_revision",
       "existing_modules": [
-        "spec/Mimir/ReviewPlanning.agda",
-        "spec/Mimir/ReviewLedger.agda",
-        "spec/Mimir/ReviewPreparation.agda",
-        "spec/Mimir/ReviewPreparationPublication.agda",
-        "spec/Mimir/AssessmentWrites.agda",
-        "spec/Mimir/AssessmentHistory.agda",
-        "spec/Mimir/ReviewEdges.agda",
-        "spec/Mimir/ReviewRecomputeTraversal.agda",
+        "spec/Mimir/ReviewPlanning.lagda.md",
+        "spec/Mimir/ReviewLedger.lagda.md",
+        "spec/Mimir/ReviewPreparation.lagda.md",
+        "spec/Mimir/ReviewPreparationPublication.lagda.md",
+        "spec/Mimir/AssessmentWrites.lagda.md",
+        "spec/Mimir/AssessmentHistory.lagda.md",
+        "spec/Mimir/ReviewEdges.lagda.md",
+        "spec/Mimir/ReviewRecomputeTraversal.lagda.md",
         "spec/Mimir/ReviewRecord.lagda.md",
-        "spec/Mimir/ReviewNumericalPublication.agda",
-        "spec/Mimir/LearningRecompute.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/LearningOperations.agda"
+        "spec/Mimir/ReviewNumericalPublication.lagda.md",
+        "spec/Mimir/LearningRecompute.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/LearningOperations.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningOperations.agda",
-        "spec/Mimir/ReviewNumericalPublication.agda",
-        "spec/Mimir/ReviewPreparationPublication.agda",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningOperations.lagda.md",
+        "spec/Mimir/ReviewNumericalPublication.lagda.md",
+        "spec/Mimir/ReviewPreparationPublication.lagda.md",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md",
         "spec/Mimir/ReviewBeliefPreparation.lagda.md"
       ],
@@ -930,30 +929,30 @@
       "group": "experience",
       "interface_evidence": "UUID id; nullable snapshot",
       "existing_modules": [
-        "spec/Mimir/ExperienceSchema.agda",
-        "spec/Mimir/LearningCorrections.agda",
-        "spec/Mimir/ItemOwners.agda",
-        "spec/Mimir/ItemOwnerBatch.agda",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/ExperienceRead.agda",
-        "spec/Mimir/LearningQueryProtocol.agda"
+        "spec/Mimir/ExperienceSchema.lagda.md",
+        "spec/Mimir/LearningCorrections.lagda.md",
+        "spec/Mimir/ItemOwners.lagda.md",
+        "spec/Mimir/ItemOwnerBatch.lagda.md",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/ExperienceRead.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningOperations.agda",
-        "spec/Mimir/LearningPublication.agda",
+        "spec/Mimir/LearningOperations.lagda.md",
+        "spec/Mimir/LearningPublication.lagda.md",
         "spec/Mimir/LearningHistory.lagda.md",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/LearningHistoryWire.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/LearningHistoryWire.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
@@ -966,30 +965,30 @@
       "group": "experience",
       "interface_evidence": "UUID id; immutable history",
       "existing_modules": [
-        "spec/Mimir/ExperienceSchema.agda",
-        "spec/Mimir/LearningCorrections.agda",
-        "spec/Mimir/ItemOwners.agda",
-        "spec/Mimir/ItemOwnerBatch.agda",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
+        "spec/Mimir/ExperienceSchema.lagda.md",
+        "spec/Mimir/LearningCorrections.lagda.md",
+        "spec/Mimir/ItemOwners.lagda.md",
+        "spec/Mimir/ItemOwnerBatch.lagda.md",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
         "spec/Mimir/LearningHistory.lagda.md",
-        "spec/Mimir/LearningQueryProtocol.agda"
+        "spec/Mimir/LearningQueryProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
-        "spec/Mimir/LearningOperations.agda",
-        "spec/Mimir/LearningPublication.agda",
+        "spec/Mimir/LearningOperations.lagda.md",
+        "spec/Mimir/LearningPublication.lagda.md",
         "spec/Mimir/LearningHistory.lagda.md",
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/LearningQueryProtocol.agda",
-        "spec/Mimir/LearningHistoryWire.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/LearningQueryProtocol.lagda.md",
+        "spec/Mimir/LearningHistoryWire.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "baseline_gap": "Final wire/error integration and aggregate verification remain; Rust correspondence is outside this specification stage.",
@@ -1002,24 +1001,24 @@
       "group": "context",
       "interface_evidence": "context,project required; limit optional positive (omitted selects all, zero refused); reply carries beliefs, semantic_search availability, patterns, assessments",
       "existing_modules": [
-        "spec/Mimir/Graph.agda",
-        "spec/Mimir/AssessmentSelection.agda",
-        "spec/Mimir/LearningContracts.agda",
+        "spec/Mimir/Graph.lagda.md",
+        "spec/Mimir/AssessmentSelection.lagda.md",
+        "spec/Mimir/LearningContracts.lagda.md",
         "spec/Mimir/LearningContextProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "rust_correspondence": "open; separate from behavioral specification",
       "completion_modules": [
         "spec/Mimir/LearningContextProtocol.lagda.md",
-        "spec/Mimir/LearningContext.agda",
-        "spec/Mimir/LearningAssessmentQueries.agda",
+        "spec/Mimir/LearningContext.lagda.md",
+        "spec/Mimir/LearningAssessmentQueries.lagda.md",
         "spec/Mimir/RetrievalProtocol.lagda.md",
-        "spec/Mimir/RetrievalRanking.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda",
-        "spec/Mimir/McpToolExecution.agda",
+        "spec/Mimir/RetrievalRanking.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md",
+        "spec/Mimir/McpToolExecution.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md"
       ],
       "remaining": "Rust conformance and installed-application verification remain pending. See issue 469 for individual requirements and superseded approaches; library algorithms and statistics are external.",
@@ -1038,12 +1037,12 @@
         "ConfigurationIO"
       ],
       "completion_modules": [
-        "spec/Mimir/ConfigurationInput.agda",
-        "spec/Mimir/ConfigurationValues.agda",
-        "spec/Mimir/ConfigurationProtocol.agda",
-        "spec/Mimir/ConfigurationIO.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/ConfigurationInput.lagda.md",
+        "spec/Mimir/ConfigurationValues.lagda.md",
+        "spec/Mimir/ConfigurationProtocol.lagda.md",
+        "spec/Mimir/ConfigurationIO.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Finish CLI KEY=VALUE parsing, override errors and editor invocation composition.",
@@ -1057,10 +1056,10 @@
         "Types"
       ],
       "completion_modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Exact graph/edge/vector count projection and errors.",
@@ -1074,10 +1073,10 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse list_beliefs domain semantics; CLI limit 0 means unlimited.",
@@ -1091,10 +1090,10 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse list_patterns semantics; CLI limit 0 means unlimited.",
@@ -1110,10 +1109,10 @@
       ],
       "completion_modules": [
         "spec/Mimir/RetrievalProtocol.lagda.md",
-        "spec/Mimir/RetrievalRanking.agda",
+        "spec/Mimir/RetrievalRanking.lagda.md",
         "spec/Mimir/EvidenceRead.lagda.md",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse retrieval semantics; CLI argument/default and output projection.",
@@ -1128,9 +1127,9 @@
       ],
       "completion_modules": [
         "spec/Mimir/ProjectDeletion.lagda.md",
-        "spec/Mimir/GraphWrites.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphWrites.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse project deletion semantics including full store cleanup.",
@@ -1146,9 +1145,9 @@
       ],
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse current decay semantics; factor default .99.",
@@ -1164,9 +1163,9 @@
       ],
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse contradiction semantics and output projection.",
@@ -1181,10 +1180,10 @@
       ],
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/GraphDeletion.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/GraphDeletion.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse sweep semantics; threshold is a required caller argument, and the grace period comes only from [retirement].grace_hours configuration (no per-call override; unset refuses with guidance).",
@@ -1200,10 +1199,10 @@
       ],
       "completion_modules": [
         "spec/Mimir/BeliefEmbedding.lagda.md",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/Reembedding.agda",
-        "spec/Mimir/CLIServiceBinding.agda"
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/Reembedding.lagda.md",
+        "spec/Mimir/CLIServiceBinding.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Missing-vector scan, batching, existing-vector skip, per-item outcomes and partial failure.",
@@ -1219,10 +1218,10 @@
       ],
       "completion_modules": [
         "spec/Mimir/InferenceProtocol.lagda.md",
-        "spec/Mimir/GraphNumerics.agda",
-        "spec/Mimir/PosteriorComputation.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphNumerics.lagda.md",
+        "spec/Mimir/PosteriorComputation.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse counterfactual semantics; read-only projected output.",
@@ -1238,8 +1237,8 @@
       ],
       "completion_modules": [
         "spec/Mimir/GroundingPublication.lagda.md",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse evidence operations; CLI argument/result projection.",
@@ -1255,8 +1254,8 @@
       ],
       "completion_modules": [
         "spec/Mimir/EvidenceRead.lagda.md",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Reuse evidence operations; CLI argument/result projection.",
@@ -1270,9 +1269,9 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/GraphDeletion.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphDeletion.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse identity deletion; CLI argument/result projection.",
@@ -1286,9 +1285,9 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/GraphDeletion.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/GraphDeletion.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse identity deletion; CLI argument/result projection.",
@@ -1299,15 +1298,14 @@
       "source": "crates/cli/src/main.rs",
       "step": 5,
       "existing_modules": [
-        "Documents",
         "DocumentStore",
         "EmbeddingBatch"
       ],
       "completion_modules": [
         "spec/Mimir/DocumentLoading.lagda.md",
-        "spec/Mimir/DocumentPublication.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/DocumentPublication.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse document operations; CLI file/error/output composition.",
@@ -1318,14 +1316,13 @@
       "source": "crates/cli/src/main.rs",
       "step": 5,
       "existing_modules": [
-        "Documents",
         "DocumentStore",
         "EmbeddingBatch"
       ],
       "completion_modules": [
         "spec/Mimir/DocumentQuery.lagda.md",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Reuse document operations; CLI file/error/output composition.",
@@ -1336,15 +1333,14 @@
       "source": "crates/cli/src/main.rs",
       "step": 5,
       "existing_modules": [
-        "Documents",
         "DocumentStore",
         "EmbeddingBatch"
       ],
       "completion_modules": [
         "spec/Mimir/DocumentLoading.lagda.md",
-        "spec/Mimir/DocumentPublication.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/DocumentPublication.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Reuse document operations; CLI file/error/output composition.",
@@ -1359,10 +1355,10 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/HookProtocol.agda",
-        "spec/Mimir/CLIServiceBinding.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/HookProtocol.lagda.md",
+        "spec/Mimir/CLIServiceBinding.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Session scope, stdin shapes, output/exit conventions and errors; describe existing optional Stop behavior without adding or enabling enforcement.",
@@ -1377,10 +1373,10 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/HookProtocol.agda",
-        "spec/Mimir/CLIServiceBinding.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/HookProtocol.lagda.md",
+        "spec/Mimir/CLIServiceBinding.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Session scope, stdin shapes, output/exit conventions and errors; describe existing optional Stop behavior without adding or enabling enforcement.",
@@ -1395,10 +1391,10 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/HookProtocol.agda",
-        "spec/Mimir/CLIServiceBinding.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/HookProtocol.lagda.md",
+        "spec/Mimir/CLIServiceBinding.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Session scope, stdin shapes, output/exit conventions and errors; describe existing optional Stop behavior without adding or enabling enforcement.",
@@ -1413,10 +1409,10 @@
         "Graph"
       ],
       "completion_modules": [
-        "spec/Mimir/HookProtocol.agda",
-        "spec/Mimir/CLIServiceBinding.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/HookProtocol.lagda.md",
+        "spec/Mimir/CLIServiceBinding.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Session scope, stdin shapes, output/exit conventions and errors; describe existing optional Stop behavior without adding or enabling enforcement.",
@@ -1429,44 +1425,19 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
       "completion_modules": [
         "spec/Mimir/JudgeHostProtocol.lagda.md",
-        "spec/Mimir/JudgeConfigurationComposition.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/JudgeConfigurationComposition.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
-      "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
-      "remaining": "Rust implementation correspondence; outside the completed bounded specification task."
-    },
-    {
-      "name": "judge run",
-      "source": "crates/cli/src/judge/mod.rs",
-      "step": 4,
-      "existing_modules": [
-        "Judge",
-        "JudgeHandshake",
-        "JudgeReview",
-        "JudgePersistence",
-        "JudgeAccounting",
-        "Retention",
-        "BatchReport"
-      ],
-      "completion_modules": [
-        "spec/Mimir/JudgeHostProtocol.lagda.md",
-        "spec/Mimir/JudgeWorkflowComposition.agda",
-        "spec/Mimir/JudgeBackendComposition.agda",
-        "spec/Mimir/JudgeFinalizationComposition.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
-      ],
-      "status": "partially-specified",
       "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
       "remaining": "Rust implementation correspondence; outside the completed bounded specification task."
     },
@@ -1477,16 +1448,17 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
       "completion_modules": [
         "spec/Mimir/JudgeHostProtocol.lagda.md",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/AgentInteraction.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
@@ -1499,17 +1471,17 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
       "completion_modules": [
-        "spec/Mimir/JudgeStatusProtocol.agda",
-        "spec/Mimir/JudgeStateOperations.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/JudgeStatusProtocol.lagda.md",
+        "spec/Mimir/JudgeStateOperations.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
@@ -1522,17 +1494,17 @@
       "existing_modules": [
         "Judge",
         "JudgeHandshake",
-        "JudgeReview",
+        "JudgeRevisionPolicy",
         "JudgePersistence",
-        "JudgeAccounting",
+        "JudgeBatchReadback",
         "Retention",
         "BatchReport"
       ],
       "completion_modules": [
-        "spec/Mimir/JudgeStatusProtocol.agda",
-        "spec/Mimir/JudgeStateOperations.agda",
-        "spec/Mimir/CLI.agda",
-        "spec/Mimir/ApplicationProtocol.agda"
+        "spec/Mimir/JudgeStatusProtocol.lagda.md",
+        "spec/Mimir/JudgeStateOperations.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Compose existing models with command defaults, watch retry/backoff/signal handling, status and diagnostics projections.",
@@ -1544,10 +1516,10 @@
       "step": 4,
       "existing_modules": [],
       "completion_modules": [
-        "spec/Mimir/OperationalConfiguration.agda",
-        "spec/Mimir/ConfigurationSchema.agda",
-        "spec/Mimir/ConfigurationProtocol.agda",
-        "spec/Mimir/CLI.agda"
+        "spec/Mimir/OperationalConfiguration.lagda.md",
+        "spec/Mimir/ConfigurationSchema.lagda.md",
+        "spec/Mimir/ConfigurationProtocol.lagda.md",
+        "spec/Mimir/CLI.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "remaining": "See operational repair verification receipt; no machine-checked Rust refinement claim."
@@ -1558,9 +1530,9 @@
       "step": 4,
       "existing_modules": [],
       "completion_modules": [
-        "spec/Mimir/OperationalConfiguration.agda",
-        "spec/Mimir/ConfigurationProtocol.agda",
-        "spec/Mimir/CLI.agda"
+        "spec/Mimir/OperationalConfiguration.lagda.md",
+        "spec/Mimir/ConfigurationProtocol.lagda.md",
+        "spec/Mimir/CLI.lagda.md"
       ],
       "status": "partially-specified",
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task."
@@ -1571,10 +1543,12 @@
       "step": 4,
       "existing_modules": [],
       "completion_modules": [
-        "spec/Mimir/CLI.agda",
+        "spec/Mimir/JudgeConversation.lagda.md",
+        "spec/Mimir/JudgeCommandCoordination.lagda.md",
+        "spec/Mimir/CLI.lagda.md",
         "spec/Mimir/JudgeHostProtocol.lagda.md",
-        "spec/Mimir/ReviewObservation.agda",
-        "spec/Mimir/NotificationIncident.agda"
+        "spec/Mimir/ReviewObservation.lagda.md",
+        "spec/Mimir/NotificationIncident.lagda.md"
       ],
       "status": "partially-specified",
       "remaining": "Rust correspondence is checked by isolated recovery tests."
@@ -1585,12 +1559,25 @@
       "step": 4,
       "existing_modules": [],
       "completion_modules": [
-        "spec/Mimir/OperationalLifecycle.agda",
-        "spec/Mimir/JudgeStatusProtocol.agda",
-        "spec/Mimir/CLI.agda"
+        "spec/Mimir/OperationalLifecycle.lagda.md",
+        "spec/Mimir/JudgeStatusProtocol.lagda.md",
+        "spec/Mimir/CLI.lagda.md"
       ],
       "status": "partially-specified",
       "remaining": "See operational repair verification receipt; no machine-checked Rust refinement claim."
+    },
+    {
+      "name": "judge reminder-hold",
+      "source": "crates/cli/src/judge/notification.rs",
+      "step": 4,
+      "existing_modules": [],
+      "completion_modules": [
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ReminderHold.lagda.md",
+        "spec/Mimir/NotificationIncident.lagda.md",
+        "spec/Mimir/ApplicationBehavior.lagda.md"
+      ],
+      "status": "behavior-defined"
     }
   ],
   "lifecycles": [
@@ -1598,19 +1585,19 @@
       "name": "MCP startup and request loop",
       "step": 6,
       "existing_modules": [
-        "spec/Mimir/McpRuntime.agda",
-        "spec/Mimir/McpEnvelope.agda",
-        "spec/Mimir/McpExchange.agda",
-        "spec/Mimir/McpToolAdvertisement.agda"
+        "spec/Mimir/McpRuntime.lagda.md",
+        "spec/Mimir/McpEnvelope.lagda.md",
+        "spec/Mimir/McpExchange.lagda.md",
+        "spec/Mimir/McpToolAdvertisement.lagda.md"
       ],
       "completion_modules": [
-        "spec/Mimir/McpRuntimeComposition.agda",
+        "spec/Mimir/McpRuntimeComposition.lagda.md",
         "spec/Mimir/McpApplicationComposition.lagda.md",
-        "spec/Mimir/McpToolExecution.agda",
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
-        "spec/Mimir/ApplicationOutput.agda",
-        "spec/Mimir/PublicEncoding.agda"
+        "spec/Mimir/McpToolExecution.lagda.md",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
+        "spec/Mimir/ApplicationOutput.lagda.md",
+        "spec/Mimir/PublicEncoding.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Replace handleTool opaque boundary with the concrete per-tool typed operations; retain request/notification and write/flush failure models.",
@@ -1620,23 +1607,23 @@
       "name": "Configuration, connection and credentials",
       "step": 6,
       "existing_modules": [
-        "spec/Mimir/ConfigurationPath.agda",
-        "spec/Mimir/ConfigurationInput.agda",
-        "spec/Mimir/ConfigurationValues.agda",
-        "spec/Mimir/ConfigurationIO.agda",
-        "spec/Mimir/Connection.agda",
-        "spec/Mimir/Password.agda",
-        "spec/Mimir/TLS.agda"
+        "spec/Mimir/ConfigurationPath.lagda.md",
+        "spec/Mimir/ConfigurationInput.lagda.md",
+        "spec/Mimir/ConfigurationValues.lagda.md",
+        "spec/Mimir/ConfigurationIO.lagda.md",
+        "spec/Mimir/Connection.lagda.md",
+        "spec/Mimir/Password.lagda.md",
+        "spec/Mimir/TLS.lagda.md"
       ],
       "completion_modules": [
-        "spec/Mimir/ConfigurationProtocol.agda",
-        "spec/Mimir/ConfigurationSchema.agda",
-        "spec/Mimir/ConfigurationValues.agda",
-        "spec/Mimir/ConnectionProtocol.agda",
-        "spec/Mimir/Password.agda",
-        "spec/Mimir/TLS.agda",
-        "spec/Mimir/ServiceStartup.agda",
-        "spec/Mimir/ServiceConnection.agda"
+        "spec/Mimir/ConfigurationProtocol.lagda.md",
+        "spec/Mimir/ConfigurationSchema.lagda.md",
+        "spec/Mimir/ConfigurationValues.lagda.md",
+        "spec/Mimir/ConnectionProtocol.lagda.md",
+        "spec/Mimir/Password.lagda.md",
+        "spec/Mimir/TLS.lagda.md",
+        "spec/Mimir/ServiceStartup.lagda.md",
+        "spec/Mimir/ServiceConnection.lagda.md"
       ],
       "status": "behavior-defined-and-aggregate-checked",
       "baseline_gap": "Compose source precedence, backend settings, validation and connection failure outcomes; dependency internals stay at contracts.",
@@ -1646,16 +1633,16 @@
       "name": "Database bootstrap and schema migrations",
       "step": 6,
       "existing_modules": [
-        "spec/Mimir/Migrations.agda",
-        "spec/Mimir/MigrationBootstrap.agda",
-        "spec/Mimir/MigrationDriver.agda",
-        "spec/Mimir/MigrationHistory.agda"
+        "spec/Mimir/Migrations.lagda.md",
+        "spec/Mimir/MigrationBootstrap.lagda.md",
+        "spec/Mimir/MigrationDriver.lagda.md",
+        "spec/Mimir/MigrationHistory.lagda.md"
       ],
       "completion_modules": [
-        "spec/Mimir/MigrationSchema.agda",
-        "spec/Mimir/MigrationRuntime.agda",
-        "spec/Mimir/MigrationHistory.agda",
-        "spec/Mimir/ItemOwnerBackfill.agda"
+        "spec/Mimir/MigrationSchema.lagda.md",
+        "spec/Mimir/MigrationRuntime.lagda.md",
+        "spec/Mimir/MigrationHistory.lagda.md",
+        "spec/Mimir/ItemOwnerBackfill.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Migration framework exists; map each actual SQL schema/data transition and constraints, not only migration file/checksum bookkeeping.",
@@ -1665,18 +1652,19 @@
       "name": "Judge host, provider and subprocess lifecycle",
       "step": 4,
       "existing_modules": [
-        "spec/Mimir/JudgeHandshake.agda",
-        "spec/Mimir/JudgeLock.agda",
-        "spec/Mimir/JudgeFilesystem.agda",
-        "spec/Mimir/JudgePersistence.agda"
+        "spec/Mimir/JudgeHandshake.lagda.md",
+        "spec/Mimir/JudgeLock.lagda.md",
+        "spec/Mimir/JudgeFilesystem.lagda.md",
+        "spec/Mimir/JudgePersistence.lagda.md"
       ],
       "completion_modules": [
         "spec/Mimir/JudgeHostProtocol.lagda.md",
-        "spec/Mimir/JudgeWorkflowComposition.agda",
-        "spec/Mimir/JudgeBackendComposition.agda",
-        "spec/Mimir/JudgeClientStartup.agda",
-        "spec/Mimir/JudgeMcpLifecycle.agda",
-        "spec/Mimir/JudgeFinalizationComposition.agda"
+        "spec/Mimir/JudgeWorkflowComposition.lagda.md",
+        "spec/Mimir/JudgeBackendComposition.lagda.md",
+        "spec/Mimir/JudgeClientStartup.lagda.md",
+        "spec/Mimir/JudgeMcpLifecycle.lagda.md",
+        "spec/Mimir/JudgeFinalizationComposition.lagda.md",
+        "spec/Mimir/AgentInteraction.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Reuse startup, trace barrier, budgets, fresh completion receipt, retained state and child cleanup; connect configuration/provider execution and watch orchestration.",
@@ -1686,15 +1674,15 @@
       "name": "Notification and OAuth lifecycle",
       "step": 6,
       "existing_modules": [
-        "spec/Mimir/NotificationConfig.agda",
-        "spec/Mimir/NotificationIncident.agda",
-        "spec/Mimir/NotificationSchema.agda"
+        "spec/Mimir/NotificationConfig.lagda.md",
+        "spec/Mimir/NotificationIncident.lagda.md",
+        "spec/Mimir/NotificationSchema.lagda.md"
       ],
       "completion_modules": [
-        "spec/Mimir/NotificationDelivery.agda",
-        "spec/Mimir/NotificationConfig.agda",
-        "spec/Mimir/NotificationSchema.agda",
-        "spec/Mimir/NotificationConfigurationWire.agda"
+        "spec/Mimir/NotificationDelivery.lagda.md",
+        "spec/Mimir/NotificationConfig.lagda.md",
+        "spec/Mimir/NotificationSchema.lagda.md",
+        "spec/Mimir/NotificationConfigurationWire.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Specify notification recovery and OAuth behavior without modeling statistics.",
@@ -1704,13 +1692,13 @@
       "name": "Embedding backend and automatic grounding",
       "step": 5,
       "existing_modules": [
-        "spec/Mimir/EmbeddingBatch.agda",
-        "spec/Mimir/DocumentStore.agda",
-        "spec/Mimir/Evidence.agda",
-        "spec/Mimir/Beta.agda"
+        "spec/Mimir/EmbeddingBatch.lagda.md",
+        "spec/Mimir/DocumentStore.lagda.md",
+        "spec/Mimir/Evidence.lagda.md",
+        "spec/Mimir/Beta.lagda.md"
       ],
       "completion_modules": [
-        "spec/Mimir/EmbeddingBatch.agda",
+        "spec/Mimir/EmbeddingBatch.lagda.md",
         "spec/Mimir/DocumentLoading.lagda.md"
       ],
       "status": "partially-specified",
@@ -1721,25 +1709,36 @@
       "name": "Experience/review concurrency and recovery",
       "step": 2,
       "existing_modules": [
-        "spec/Mimir/DatabaseTransaction.agda",
-        "spec/Mimir/DatabaseAdvisoryLock.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/ReviewPlanning.agda",
-        "spec/Mimir/ReviewPreparationPublication.agda"
+        "spec/Mimir/DatabaseTransaction.lagda.md",
+        "spec/Mimir/DatabaseAdvisoryLock.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/ReviewPlanning.lagda.md",
+        "spec/Mimir/ReviewPreparationPublication.lagda.md"
       ],
       "completion_modules": [
-        "spec/Mimir/LearningTransaction.agda",
-        "spec/Mimir/LearningTransactionReceipt.agda",
-        "spec/Mimir/LearningOperations.agda",
-        "spec/Mimir/LearningPublication.agda",
-        "spec/Mimir/ReviewNumericalPublication.agda",
-        "spec/Mimir/ReviewPreparationPublication.agda",
-        "spec/Mimir/DatabaseTransaction.agda",
-        "spec/Mimir/DatabaseAdvisoryLock.agda"
+        "spec/Mimir/LearningTransaction.lagda.md",
+        "spec/Mimir/LearningTransactionReceipt.lagda.md",
+        "spec/Mimir/LearningOperations.lagda.md",
+        "spec/Mimir/LearningPublication.lagda.md",
+        "spec/Mimir/ReviewNumericalPublication.lagda.md",
+        "spec/Mimir/ReviewPreparationPublication.lagda.md",
+        "spec/Mimir/DatabaseTransaction.lagda.md",
+        "spec/Mimir/DatabaseAdvisoryLock.lagda.md"
       ],
       "status": "partially-specified",
       "baseline_gap": "Approved DB axioms remain external; concretely represent the full Mimir write set and snapshot/lock usage rather than assuming application correctness.",
       "remaining": "Recovery and public-entry coverage are checked by the registered controllers and structural coverage check. Rust conformance and installed-application verification remain pending; statistics, library algorithms and formatting are outside this recovery task."
+    },
+    {
+      "name": "Private local embedding worker",
+      "step": 6,
+      "existing_modules": [
+        "spec/Mimir/EmbeddingBatch.lagda.md"
+      ],
+      "completion_modules": [
+        "spec/Mimir/EmbeddingWorker.lagda.md"
+      ],
+      "status": "behavior-defined"
     }
   ],
   "verification": {
@@ -1769,8 +1768,8 @@
     {
       "name": "delete_evidence",
       "modules": [
-        "spec/Mimir/PublicRequest.agda",
-        "spec/Mimir/ApplicationProtocol.agda",
+        "spec/Mimir/PublicRequest.lagda.md",
+        "spec/Mimir/ApplicationProtocol.lagda.md",
         "spec/Mimir/GroundingPublication.lagda.md"
       ],
       "note": "Existing core API; no new MCP tool."
@@ -1778,9 +1777,9 @@
     {
       "name": "get_pattern, unscoped creation, scalar graph/inference helpers",
       "modules": [
-        "spec/Mimir/GraphReadProtocol.agda",
-        "spec/Mimir/GraphRecords.agda",
-        "spec/Mimir/GraphMutationProtocol.agda"
+        "spec/Mimir/GraphReadProtocol.lagda.md",
+        "spec/Mimir/GraphRecords.lagda.md",
+        "spec/Mimir/GraphMutationProtocol.lagda.md"
       ]
     },
     {
@@ -1798,9 +1797,9 @@
     {
       "name": "operational configuration and bounded logs",
       "modules": [
-        "spec/Mimir/OperationalConfiguration.agda",
-        "spec/Mimir/OperationalLogProtocol.agda",
-        "spec/Mimir/OperationalLifecycle.agda"
+        "spec/Mimir/OperationalConfiguration.lagda.md",
+        "spec/Mimir/OperationalLogProtocol.lagda.md",
+        "spec/Mimir/OperationalLifecycle.lagda.md"
       ]
     }
   ],
@@ -1809,7 +1808,7 @@
   "operational_update_checked_at": "2026-10-31T20:24:20.743313+00:00",
   "library_boundary": "Standard JSON/UTF-8/UUID/numeric parsing, formatting and hashing are supplied operations. Their implementations are outside the application specification. See FORMAL-VALUE-AUDIT.md.",
   "recovery_dispatch": {
-    "module": "spec/Mimir/ApplicationProtocol.agda",
+    "module": "spec/Mimir/ApplicationProtocol.lagda.md",
     "operation_type": "OperationRequest",
     "certificate_type": "Certificate",
     "total_mapping": "operation",

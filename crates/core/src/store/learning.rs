@@ -115,7 +115,16 @@ impl AgeStore {
         ids: &[Uuid],
     ) -> Result<(Vec<serde_json::Value>, bool)> {
         let client = self.client.lock().await;
-        let rows = client.query("SELECT a.belief_id,a.scope,a.rubric,sum(a.positive),sum(a.negative),sum(a.benefit),sum(a.benefit_weight),count(*),count(*) FILTER (WHERE a.positive+a.negative=0),count(*) FILTER (WHERE a.benefit_weight=0) FROM mimir_assessment_contributions a JOIN mimir_experiences e ON e.id=a.experience_id JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=a.review_revision WHERE e.project=$1 AND a.belief_id=ANY($2) AND e.review_revision=r.revision AND e.revision=r.experience_revision GROUP BY a.belief_id,a.scope,a.rubric ORDER BY array_position($2::uuid[],a.belief_id),a.scope,a.rubric", &[&project,&ids]).await?;
+        self.assessments_for_beliefs_on(&client, project, ids).await
+    }
+
+    pub(crate) async fn assessments_for_beliefs_on(
+        &self,
+        client: &Client,
+        project: &str,
+        ids: &[Uuid],
+    ) -> Result<(Vec<serde_json::Value>, bool)> {
+        let rows = client.query("SELECT a.belief_id,a.scope,a.rubric,sum(a.positive),sum(a.negative),sum(a.benefit),sum(a.benefit_weight),count(*),count(*) FILTER (WHERE a.positive+a.negative=0),count(*) FILTER (WHERE a.benefit_weight=0) FROM mimir_assessment_contributions a JOIN mimir_experiences e ON e.id=a.experience_id JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=a.review_revision WHERE e.project=$1 AND a.belief_id=ANY($2) AND e.review_revision=r.revision AND e.revision=r.experience_revision GROUP BY a.belief_id,a.scope,a.rubric ORDER BY array_position($2::uuid[],a.belief_id),a.scope COLLATE \"C\",a.rubric COLLATE \"C\"", &[&project,&ids]).await?;
         let values=rows.iter().map(|r| {
             let scores=crate::assessment::Scores::from_totals(r.get(3),r.get(4),r.get(5),r.get(6),r.get(7),r.get(8),r.get(9))?;
             Ok(serde_json::json!({"belief_id":r.get::<_,Uuid>(0),"scope":r.get::<_,&str>(1),"rubric":r.get::<_,&str>(2),"scores":scores}))
@@ -179,7 +188,7 @@ impl AgeStore {
         ensure!(!project.trim().is_empty(), "project must be explicit");
         let client = self.client.lock().await;
         let lookahead = limit.and_then(|count| i64::try_from(count).ok()?.checked_add(1));
-        let rows = client.query("SELECT a.experience_id,a.review_revision,r.experience_revision,a.payload::text,r.created_at,(e.review_revision=r.revision AND e.revision=r.experience_revision) AS active FROM mimir_assessment_contributions a JOIN mimir_experiences e ON e.id=a.experience_id JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=a.review_revision WHERE e.project=$1 AND a.belief_id=$2 AND a.scope=$3 AND a.rubric=$4 ORDER BY r.created_at,a.review_revision LIMIT $5 OFFSET $6", &[&project,&belief_id,&scope,&rubric,&lookahead,&(offset as i64)]).await?;
+        let rows = client.query("SELECT a.experience_id,a.review_revision,r.experience_revision,a.payload::text,r.created_at,(e.review_revision=r.revision AND e.revision=r.experience_revision) AS active FROM mimir_assessment_contributions a JOIN mimir_experiences e ON e.id=a.experience_id JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=a.review_revision WHERE e.project=$1 AND a.belief_id=$2 AND a.scope=$3 AND a.rubric=$4 ORDER BY r.created_at,a.review_revision,a.experience_id LIMIT $5 OFFSET $6", &[&project,&belief_id,&scope,&rubric,&lookahead,&(offset as i64)]).await?;
         let entries = rows.iter().take(limit.unwrap_or(rows.len())).map(|r| Ok(serde_json::json!({"experience_id":r.get::<_,Uuid>(0),"review_revision":r.get::<_,i64>(1),"experience_revision":r.get::<_,i64>(2),"assessment":serde_json::from_str::<serde_json::Value>(r.get::<_,&str>(3))?,"created_at":r.get::<_,chrono::DateTime<chrono::Utc>>(4),"active":r.get::<_,bool>(5)}))).collect::<Result<Vec<_>>>()?;
         let next_offset = (entries.len() < rows.len()).then(|| offset + entries.len());
         Ok(serde_json::json!({"entries":entries,"next_offset":next_offset}))
@@ -224,9 +233,10 @@ impl AgeStore {
             count.is_none_or(|count| count > 0),
             "An explicit selection count must be positive; omit it to select all pending work"
         );
-        let count = count.map(i64::try_from).transpose()?;
+        // No PostgreSQL result can exceed i64::MAX rows.
+        let count = count.and_then(|limit| i64::try_from(limit).ok());
         let client = self.client.lock().await;
-        client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,v.created_at LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
+        client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,e.id LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
     }
     /// One snapshot: stale review data is never presented as current coverage.
     pub async fn learning_review(&self, id: Uuid) -> Result<serde_json::Value> {
@@ -417,6 +427,10 @@ impl AgeStore {
         }
         Ok(())
     }
+    pub(crate) async fn superseded_in(tx: &Transaction<'_>) -> Result<HashSet<Uuid>> {
+        Ok(overlay(&Self::active_reviews(tx).await?).1)
+    }
+
     pub async fn learning_overlay(&self) -> Result<(HashMap<Uuid, (f64, f64)>, HashSet<Uuid>)> {
         let mut client = self.client.lock().await;
         let tx = learning_transaction(&mut client).await?;
@@ -428,9 +442,7 @@ impl AgeStore {
     pub async fn create_experience(&self, input: &NewExperience) -> Result<ExperienceState> {
         input.validate()?;
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let id = tx
             .query_one(
                 "INSERT INTO mimir_experiences(project,revision) VALUES($1,1) RETURNING id",
@@ -456,9 +468,7 @@ impl AgeStore {
             ).into());
         }
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let row = tx
             .query_opt(&format!("{CURRENT} WHERE e.id=$1"), &[&experience.id])
             .await?
@@ -481,6 +491,10 @@ impl AgeStore {
         prior: Option<ExperienceState>,
     ) -> Result<ExperienceState> {
         Self::resolve_item_ids(&tx, allocated.id, &mut allocated.learning_items).await?;
+        // A local key and an explicit ID can resolve to the same item.
+        crate::assessment::validate_items(&allocated.learning_items).map_err(|err| {
+            experience_fault(Code::MalformedInput, "learning_items", err.to_string())
+        })?;
         let experience = &allocated;
         let payload = serde_json::to_string(experience)?;
         if let Some(ref p) = prior {
@@ -604,9 +618,7 @@ impl AgeStore {
             "expected_review_revision must be nonnegative"
         );
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let current = state(
             &tx.query_opt(
                 &format!("{CURRENT} WHERE e.id=$1"),
@@ -717,18 +729,7 @@ impl AgeStore {
         for assessment in &applied.assessments {
             assessment.validate_source(&assessed)?;
         }
-        ensure!(
-            applied.feedback.is_empty()
-                && applied.links.is_empty()
-                && applied.superseded_beliefs.is_empty()
-                && applied.candidates.is_empty()
-                || current
-                    .experience
-                    .evidence
-                    .iter()
-                    .any(|e| !e.trim().is_empty()),
-            "learning requires recorded evidence"
-        );
+        applied.validate_recorded_evidence(&current.experience)?;
         let mut affected = review_targets(old_review.iter());
         affected.extend(review_targets(std::iter::once(&applied)));
         let revision = expected + 1;
@@ -1041,6 +1042,15 @@ impl AgeStore {
     }
     pub async fn pattern_outcomes(&self, pattern: Pattern, project: &str) -> Result<PatternResult> {
         let client = self.client.lock().await;
+        self.pattern_outcomes_on(&client, pattern, project).await
+    }
+
+    pub(crate) async fn pattern_outcomes_on(
+        &self,
+        client: &Client,
+        pattern: Pattern,
+        project: &str,
+    ) -> Result<PatternResult> {
         let rows = client.query("SELECT v.payload->>'outcome' AS outcome, v.payload->>'source' AS source, count(*)::bigint AS n FROM mimir_experiences e JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=e.revision WHERE e.project=$1 AND v.payload->>'pattern_id'=$2 GROUP BY outcome,source", &[&project,&pattern.id.to_string()]).await?;
         let (mut successes, mut failures, mut unknown) = (0, 0, 0);
         for r in rows {
@@ -1052,8 +1062,7 @@ impl AgeStore {
                 _ => anyhow::bail!("invalid stored outcome"),
             }
         }
-        drop(client);
-        let candidate_provenance = self.candidate_provenance(pattern.id).await?;
+        let candidate_provenance = self.candidate_provenance_on(client, pattern.id).await?;
         Ok(PatternResult {
             pattern,
             successes,
@@ -1066,9 +1075,7 @@ impl AgeStore {
     }
     pub async fn delete_learning_project(&self, project: &str) -> Result<()> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         tx.execute(
             "DELETE FROM mimir_experiences WHERE project=$1",
             &[&project],
@@ -1101,7 +1108,7 @@ impl AgeStore {
         let sql = format!("{ACTIVE_REVIEWS} WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.payload->'feedback','[]'::jsonb)) f WHERE f->>'belief_id'=$1) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.payload->'superseded_beliefs','[]'::jsonb)) s WHERE s=$1) OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.payload->'links','[]'::jsonb)) l WHERE l->>'from_id'=$1 OR l->>'to_id'=$1)");
         let reviews: Vec<Review> = client
             .query(
-                &format!("{sql} ORDER BY r.created_at,r.revision"),
+                &format!("{sql} ORDER BY r.created_at,r.revision,r.experience_id"),
                 &[&id_text],
             )
             .await?

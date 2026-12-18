@@ -12,7 +12,27 @@ states a project's release policy, then submit that passage's UUID with the
 belief. If no passage supports the claim, the agent asks the user how to
 proceed before resubmitting.
 
-[MCP request handler](../../crates/mcp/src/main.rs#L665) · [Application protocol](ApplicationProtocol.agda)
+The Rust library helpers `add_belief`, `add_belief_in_project` and
+`add_independent_belief` follow this same preparation and publication contract.
+Each requires the selected passage UUID and delegates to
+`publish_supported_belief`. None saves an unsupported belief first or chooses
+evidence from a similarity score. Tests that need old or unsupported records
+seed those records directly through their isolated database fixture; that
+setup is not a production publication path.
+
+[MCP request handler](../../crates/mcp/src/main.rs#L777) · [Application protocol](ApplicationProtocol.lagda.md)
+
+An insertion citing a missing passage cannot publish a searchable
+claim with that citation.
+
+Accepting the claim first reduces latency but leaves readers
+unable to inspect its support.
+
+A provider can return a valid vector for a proposal that has no admissible
+supporting passage. Publishing as soon as the vector arrives would leave a claim
+without an accountable source. `Draft` identifies the proposed content and support.
+`Prepared` carries the components that have to travel together into the publication
+decision.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -51,7 +71,7 @@ embedding. An unavailable or incompatible passage produces correction
 guidance. A missing or failing embedding provider calls for a user decision
 or repair before the request can proceed.
 
-[Preparation in Rust](../../crates/core/src/lib.rs#L284)
+[Preparation in Rust](../../crates/core/src/lib.rs#L341)
 
 ```agda
 record Draft : Set where
@@ -98,7 +118,7 @@ writes the belief, its vector, and its source link. The store checks the
 passage again before commit because it can change while the embedding is
 being prepared.
 
-[Publication transaction](../../crates/core/src/store.rs#L534) · [Publication requirements in Agda](ApplicationProtocol.agda#L145)
+[Publication transaction](../../crates/core/src/store.rs#L578) · [Publication requirements in Agda](ApplicationProtocol.lagda.md#L181)
 
 ```agda
 data Effect : Set where
@@ -163,7 +183,7 @@ Rust saves the probability and inserts the single link in the same
 transaction. This requirement applies at publication, so later explicit
 evidence can still be added.
 
-[Direct publication receipt](ApplicationProtocol.agda#L157) · [Weights read for recalculation](ApplicationStore.agda#L114) · [Rust source write](../../crates/core/src/store.rs#L610)
+[Direct publication receipt](ApplicationProtocol.lagda.md#L197) · [Weights read for recalculation](ApplicationStore.lagda.md#L131) · [Rust source write](../../crates/core/src/store.rs#L649)
 
 Review-created beliefs follow the same rule. Their Agda publication
 proof requires the source row with zero weight and shows that attaching
@@ -182,10 +202,18 @@ request. If preparation succeeded but publication failed, the application
 protocol specifies rollback separately. Once the prerequisite is fixed,
 the caller can restart the request from the beginning.
 
-[Publication failure and rollback](ApplicationProtocol.agda#L528)
+[Publication failure and rollback](ApplicationProtocol.lagda.md#L572)
 
 ```agda
 -- A request for a user decision has not issued the publication operation.
+```
+
+Distinguish a failed preparation from a refusal before work starts. The former may
+already have used a provider. The constructors below describe the traces that still
+have no publication. `needsInputDoesNotPublish` explains the state a caller may
+safely expect after a correction request.
+
+```agda
 data NoPublication : List Event → Set where
   noEffects : NoPublication []
   onlyPreparation : ∀ input reason guidance →

@@ -6,6 +6,7 @@
 #[allow(clippy::duplicate_mod)] // Same shared guard as learning_cycle_test.
 #[path = "../../../tests/support/isolation.rs"]
 mod isolation;
+use isolation::SeedLegacyBeliefs;
 
 use super::{handle_tool_call, tools_list};
 use anyhow::{ensure, Result};
@@ -48,7 +49,7 @@ async fn learning_context_ranks_procedures_and_groups_assessments_in_belief_orde
     let service = MimirService::connect(&fixture_config()).await?;
     let project = format!("context{}", uuid::Uuid::new_v4().simple());
     let first = service
-        .add_belief_in_project(
+        .seed_legacy_belief_in_project(
             &format!("{project} alpha"),
             0.6,
             0.5,
@@ -57,7 +58,7 @@ async fn learning_context_ranks_procedures_and_groups_assessments_in_belief_orde
         )
         .await?;
     let second = service
-        .add_belief_in_project(
+        .seed_legacy_belief_in_project(
             &format!("{project} beta"),
             0.6,
             0.5,
@@ -185,14 +186,14 @@ async fn belief_search_applies_the_count_after_ranking_all_eligible_vectors() ->
     let service = MimirService::connect(&config).await?;
     let term = format!("semantic-ranking-{}", uuid::Uuid::new_v4().simple());
     let target = service
-        .add_belief_in_project(&term, 0.9, 0.5, &term, MemoryType::Fact)
+        .seed_legacy_belief_in_project(&term, 0.9, 0.5, &term, MemoryType::Fact)
         .await?;
     store
         .insert_belief_embedding(target.id, &[0.0, 1.0])
         .await?;
     for i in 0..20 {
         let closer = service
-            .add_belief_in_project(
+            .seed_legacy_belief_in_project(
                 &format!("nearby vector {i}"),
                 0.5,
                 0.5,
@@ -205,13 +206,13 @@ async fn belief_search_applies_the_count_after_ranking_all_eligible_vectors() ->
             .await?;
     }
     let working = service
-        .add_belief_in_project(&term, 0.9, 0.5, &term, MemoryType::Working)
+        .seed_legacy_belief_in_project(&term, 0.9, 0.5, &term, MemoryType::Working)
         .await?;
     store
         .insert_belief_embedding(working.id, &[1.0, 0.0])
         .await?;
     let zero = service
-        .add_belief_in_project("zero vector", 0.5, 0.5, &term, MemoryType::Fact)
+        .seed_legacy_belief_in_project("zero vector", 0.5, 0.5, &term, MemoryType::Fact)
         .await?;
     store.insert_belief_embedding(zero.id, &[0.0, 0.0]).await?;
     let service =
@@ -245,7 +246,7 @@ async fn belief_search_explains_unavailable_semantics_and_keeps_lexical_matches(
     let service = MimirService::connect(&config).await?;
     let term = format!("semantic-unavailable-{}", uuid::Uuid::new_v4().simple());
     let belief = service
-        .add_belief_in_project(&term, 0.6, 0.5, &term, MemoryType::Fact)
+        .seed_legacy_belief_in_project(&term, 0.6, 0.5, &term, MemoryType::Fact)
         .await?;
     for response in [
         Some(vec![]),
@@ -308,10 +309,10 @@ async fn evidence_preserves_the_search_and_returns_ranked_passages() -> Result<(
     .await?;
     let term = format!("citation-test-{}", uuid::Uuid::new_v4().simple());
     let fact = service
-        .add_belief_in_project(&term, 0.9, 0.6, &term, MemoryType::Fact)
+        .seed_legacy_belief_in_project(&term, 0.9, 0.6, &term, MemoryType::Fact)
         .await?;
     let lesson = service
-        .add_belief_in_project(&term, 0.4, 0.6, &term, MemoryType::Experiential)
+        .seed_legacy_belief_in_project(&term, 0.4, 0.6, &term, MemoryType::Experiential)
         .await?;
     let shared = store
         .insert_document_chunk(&mimir_core::documents::DocumentChunk::new(
@@ -381,7 +382,7 @@ async fn query_relevant_reports_semantic_search_and_selects_all_by_default() -> 
     let project = format!("retrieval-{}", uuid::Uuid::new_v4().simple());
     for i in 0..12 {
         service
-            .add_belief_in_project(
+            .seed_legacy_belief_in_project(
                 &format!("{term} belief {i}"),
                 0.6,
                 0.6,

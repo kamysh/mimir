@@ -16,10 +16,10 @@ pub fn tools() -> Vec<Value> {
         {"type":"object","additionalProperties":false,"properties":{"candidate_key":{"type":"string","minLength":1}},"required":["candidate_key"]}
     ]});
     let candidate = json!({"oneOf":[
-        {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"belief"},"key":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"memory_type":{"enum":["Fact","Experiential"]},"supporting_passage_id":{"type":"string","format":"uuid","description":"Existing UUID of an indexed passage supporting this new belief. Find it with query_document and read the passage; similarity alone is not support. Required before creating a belief; no partial belief is saved on preparation failure."}},"required":["kind","key","content","supporting_passage_id"]},
+        {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"belief"},"key":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"memory_type":{"enum":["Fact","Experiential"]},"supporting_passage_id":{"type":"string","format":"uuid","description":"Required for a new belief. Use query_document and read the indexed passage before supplying its UUID. For an existing key, repeat the original declaration exactly, including its passage ID if present. Omit an absent field instead of sending null."}},"required":["kind","key","content"]},
         {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"pattern"},"key":{"type":"string","minLength":1},"situation":{"type":"string","minLength":1},"approach":{"type":"string","minLength":1}},"required":["kind","key","situation","approach"]}
     ]});
-    let axis = |minimum| json!({"type":"object","additionalProperties":false,"properties":{"value":{"type":["number","null"],"minimum":minimum,"maximum":1},"weight":{"type":"number","minimum":0,"maximum":1}},"required":["value","weight"]});
+    let axis = |minimum| json!({"type":"object","additionalProperties":false,"properties":{"value":{"type":["number","null"],"minimum":minimum,"maximum":1},"weight":{"type":"number","minimum":0,"maximum":1}},"required":["weight"]});
     let assessment = json!({"type":"object","additionalProperties":false,"properties":{
         "target":target,"scope":{"type":"string","minLength":1},"rubric":{"type":"string","minLength":1},
         "correctness":axis(0),"usefulness":axis(-1),"rationale":{"type":"string","minLength":1},
@@ -69,7 +69,7 @@ pub fn tools() -> Vec<Value> {
                 "candidate_links":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"from":target,"to":target,"relation":{"enum":["Supports","Defeats","Causes","Contradicts"]},"weight":{"type":"number","minimum":0,"maximum":1}},"required":["from","to","relation","weight"]}}},"required":["experience_id","experience_revision","reviewer","rationale"]}},"required":["review","expected_review_revision"]}}),
         json!({"name":"get_experience","description":"Inspect current experience and revision tokens for safe correction or review.","inputSchema":{"type":"object","properties":{"id":uuid},"required":["id"]}}),
         json!({"name":"experience_history","description":"Inspect immutable experience and review versions, including superseded judgments and their rationale.","inputSchema":{"type":"object","properties":{"id":uuid},"required":["id"]}}),
-        json!({"name":"query_learning_context","description":"Retrieve relevant beliefs and situation-matched procedures with outcome counts and Beta(1,1) success estimates. Agent reports and unknown outcomes do not count as measured success. Counts include current experience versions in this project only; retrieval is not successful use. Pattern matching is lexical; beliefs use existing hybrid retrieval. The reply carries semantic_search availability: lexical/graph results obtained without semantic retrieval are degraded, not complete.","inputSchema":{"type":"object","properties":{"context":{"type":"string"},"project":{"type":"string"},"limit":{"type":"integer","minimum":1,"description":"Optional positive result count. Omit for all matching beliefs and patterns; zero is invalid."}},"required":["context","project"]}}),
+        json!({"name":"query_learning_context","description":"Retrieve relevant beliefs and situation-matched procedures with outcome counts and Beta(1,1) success estimates. Agent reports and unknown outcomes do not count as measured success. Counts include current experience versions in this project only; retrieval is not successful use. Pattern matching is lexical; beliefs use existing hybrid retrieval. The reply carries semantic_search availability: lexical/graph results obtained without semantic retrieval are degraded, not complete.","inputSchema":{"type":"object","properties":{"context":{"type":"string"},"project":{"type":"string"},"limit":{"type":"integer","minimum":1,"description":"Optional positive result count. Omit for all matching beliefs and patterns; zero is invalid. Results larger than 1 MiB are refused with guidance to narrow the search."}},"required":["context","project"]}}),
     ]
 }
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a Value> {
@@ -95,11 +95,13 @@ fn limit(args: &Value) -> Result<Option<usize>> {
         })
         .transpose()
 }
+pub fn capabilities() -> Value {
+    json!({"contract_version":3,"source_coverage":true,"assessment_model_version":1,"typed_learning_items":true,"revision_owned_assessments":true,"legacy_graph_probability_unchanged":true})
+}
+
 pub async fn call(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     Ok(match name {
-        "learning_capabilities" => {
-            json!({"contract_version":3,"source_coverage":true,"assessment_model_version":1,"typed_learning_items":true,"revision_owned_assessments":true,"legacy_graph_probability_unchanged":true})
-        }
+        "learning_capabilities" => capabilities(),
         "get_lesson_assessment" => {
             svc.lesson_assessment(
                 text(args, "project")?,
@@ -211,4 +213,258 @@ pub async fn call(svc: &MimirService, name: &str, args: &Value) -> Result<Value>
         )?,
         _ => anyhow::bail!("unknown learning tool"),
     })
+}
+
+// Mimir.LearningWire specifies field order. Use the advertised shapes for
+// types and required fields, walking a child only when its turn is reached.
+use mimir_core::json_input::FieldOrder;
+
+fn record_fields(name: &str, value: &Value) -> &'static [&'static str] {
+    match name {
+        "provenance" => &["basis", "reference"],
+        "experience" => &[
+            "id",
+            "project",
+            "context",
+            "action",
+            "outcome",
+            "source",
+            "evidence",
+            "belief_ids",
+            "pattern_id",
+            "learning_items",
+            "source_records",
+        ],
+        "review" => &[
+            "experience_id",
+            "experience_revision",
+            "reviewer",
+            "rationale",
+            "feedback",
+            "links",
+            "superseded_beliefs",
+            "candidates",
+            "candidate_feedback",
+            "candidate_links",
+            "assessments",
+            "extracted_items",
+            "source_coverage",
+        ],
+        "feedback" => &["belief_id", "verdict", "weight"],
+        "links" => &["from_id", "to_id", "relation", "weight"],
+        "candidate_feedback" => &["target", "verdict", "weight"],
+        "candidate_links" => &["from", "to", "relation", "weight"],
+        "target" | "from" | "to" if value.get("belief_id").is_some() => &["belief_id"],
+        "target" | "from" | "to" => &["candidate_key"],
+        "candidates" if value["kind"] == "pattern" => &["kind", "key", "situation", "approach"],
+        "candidates" => &[
+            "kind",
+            "key",
+            "content",
+            "memory_type",
+            "supporting_passage_id",
+        ],
+        "assessments" => &[
+            "target",
+            "scope",
+            "rubric",
+            "correctness",
+            "usefulness",
+            "evidence_indices",
+            "item_ids",
+            "rationale",
+            "item_keys",
+        ],
+        "correctness" | "usefulness" => &["value", "weight"],
+        "learning_items" | "extracted_items" => &[
+            "id",
+            "key",
+            "kind",
+            "source_ref",
+            "actor",
+            "statement",
+            "conditions",
+            "predictions",
+        ],
+        "predictions" => &[
+            "quantity",
+            "value",
+            "unit",
+            "probability",
+            "lower",
+            "upper",
+            "horizon",
+            "recorded_at",
+            "inferred",
+        ],
+        "source_records" => &["source_ref", "actor", "provenance", "text", "recorded_at"],
+        "source_coverage" => &["source_ref", "status", "reason"],
+        _ => unreachable!("missing nested decoder for {name}"),
+    }
+}
+
+pub(super) fn decode_record(
+    name: &str,
+    schema: &Value,
+    value: &Value,
+    order: Option<&FieldOrder>,
+    create: bool,
+) -> Result<(), Refusal> {
+    let mut path = vec![Segment::Key(name.into())];
+    decode_field(name, schema, value, order, &mut path, create)
+}
+
+fn decode_field(
+    name: &str,
+    schema: &Value,
+    value: &Value,
+    order: Option<&FieldOrder>,
+    path: &mut Vec<Segment>,
+    create: bool,
+) -> Result<(), Refusal> {
+    fn bad(path: &[Segment], why: &str) -> Refusal {
+        Refusal::invalid(Code::MalformedInput, path.to_vec(), why)
+    }
+    if let Some(items) = schema.get("items") {
+        let array = value
+            .as_array()
+            .ok_or_else(|| bad(path, "Expected an array."))?;
+        for (i, item) in array.iter().enumerate() {
+            path.push(Segment::Index(i));
+            decode_field(
+                name,
+                items,
+                item,
+                order.and_then(|o| o.index(i)),
+                path,
+                create,
+            )?;
+            path.pop();
+        }
+        return Ok(());
+    }
+    let schema = if let Some(options) = schema["oneOf"].as_array() {
+        if !value.is_object() {
+            return Err(bad(path, "expected an object"));
+        }
+        if name == "candidates" {
+            options
+                .iter()
+                .find(|s| s["properties"]["kind"]["const"] == value["kind"])
+                .ok_or_else(|| {
+                    path.push(Segment::Key("kind".into()));
+                    bad(path, "Supply the candidate kind belief or pattern.")
+                })?
+        } else {
+            let target = if value.get("belief_id").is_some() {
+                "belief_id"
+            } else {
+                "candidate_key"
+            };
+            options
+                .iter()
+                .find(|s| s["properties"].get(target).is_some())
+                .expect("target alternative")
+        }
+    } else {
+        schema
+    };
+    if let Some(properties) = schema.get("properties") {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| bad(path, "expected an object"))?;
+        let fields = record_fields(name, value);
+        if let Some(key) = order
+            .into_iter()
+            .flat_map(|o| &o.keys)
+            .chain(obj.keys())
+            .find(|key| properties.get(*key).is_none())
+        {
+            path.push(Segment::Key(key.clone()));
+            return Err(bad(
+                path,
+                "Unknown field. Remove it or use an advertised name.",
+            ));
+        }
+        for &field in fields {
+            path.push(Segment::Key(field.into()));
+            let identity = name == "experience" && field == "id";
+            if identity && create && obj.contains_key(field) {
+                return Err(Refusal::invalid(Code::UnsupportedCombination,path.clone(),"Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response."));
+            }
+            let required = identity && !create
+                || schema["required"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|k| k == field));
+            if let Some(child) = obj.get(field) {
+                let nullable_item = matches!(name, "learning_items" | "extracted_items")
+                    && matches!(field, "id" | "key");
+                if !(nullable_item && child.is_null()) {
+                    decode_field(
+                        field,
+                        &properties[field],
+                        child,
+                        order.and_then(|o| o.field(field)),
+                        path,
+                        create,
+                    )?;
+                }
+            } else if required {
+                return Err(bad(path, "required field is missing"));
+            }
+            path.pop();
+        }
+        return Ok(());
+    }
+    // CandidateWire recognizes all memory types. Persistence is a
+    // review rule, applied after decoding the expected revision.
+    if name == "memory_type" && value == "Working" {
+        return Ok(());
+    }
+    if name == "experience_revision" && value.is_u64() && !value.is_i64() {
+        return Err(Refusal::invalid(
+            Code::InvalidNumber,
+            path.clone(),
+            "integer exceeds field range",
+        ));
+    }
+    let matches = |kind: &str| match kind {
+        "integer" if name == "experience_revision" => value.is_i64(),
+        "integer" => value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "string" => value.is_string(),
+        "null" => value.is_null(),
+        _ => false,
+    };
+    if name == "evidence_indices" && value.as_i64().is_some_and(|x| x < 0) {
+        return Err(Refusal::invalid(
+            Code::InvalidNumber,
+            path.clone(),
+            "Use a nonnegative evidence index.",
+        ));
+    }
+    let valid = match &schema["type"] {
+        Value::String(kind) => matches(kind),
+        Value::Array(types) => types.iter().filter_map(Value::as_str).any(matches),
+        _ => true,
+    };
+    if !valid
+        || schema["enum"]
+            .as_array()
+            .is_some_and(|choices| !choices.contains(value))
+    {
+        return Err(bad(
+            path,
+            "Supply a value of the type and kind advertised by tools/list.",
+        ));
+    }
+    if (schema["format"] == "uuid" || name == "pattern_id")
+        && value
+            .as_str()
+            .is_some_and(|v| uuid::Uuid::parse_str(v).is_err())
+    {
+        return Err(bad(path, "Supply the stored UUID."));
+    }
+    Ok(())
 }

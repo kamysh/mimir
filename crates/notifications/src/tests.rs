@@ -633,12 +633,192 @@ async fn exhaustion_and_latest_status_replacement_are_per_incident() {
     );
     assert_eq!(
         notifier
-            .submit_with(&recovery("judge", "project-a"), 202, |_| async {
-                panic!("unsent failure has no recovery alert")
-            })
+            .submit_with(&recovery("judge", "project-a"), 202, |_| async { Ok(()) })
             .await
             .unwrap(),
+        Outcome::Sent
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn failure_reminders_follow_elapsed_schedule_across_restarts() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "scheduled", "blocked");
+    let start = 100;
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    assert_eq!(
+        notifier
+            .submit_with(&event, start, |_| async { Ok(()) })
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    for elapsed in [3600, 28800, 86400, 172800, 259200] {
+        // A new notifier reads the original anchor, not a new process start.
+        let notifier = Notifier::new(&settings, &path).unwrap();
+        assert_eq!(notifier.next_alert_due().unwrap(), Some(start + elapsed));
+        assert!(notifier
+            .due_messages(start + elapsed - 1)
+            .unwrap()
+            .is_empty());
+        let due = notifier.due_messages(start + elapsed).unwrap();
+        assert_eq!(due.len(), 1, "no new failure event is needed to wake mail");
+        assert_eq!(
+            notifier
+                .attempt_with(
+                    &due[0].0,
+                    start + elapsed,
+                    Some(|mail: lettre::Message| async move {
+                        assert!(
+                            String::from_utf8_lossy(&mail.formatted()).contains("Still unresolved")
+                        );
+                        Ok(())
+                    })
+                )
+                .await
+                .unwrap(),
+            Outcome::Sent
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                notifier.queue_at(&event, start + elapsed).unwrap().1,
+                Outcome::NotNeeded
+            );
+            assert!(notifier.due_messages(start + elapsed).unwrap().is_empty());
+        }
+    }
+    let healed = recovery("judge", "scheduled");
+    assert_eq!(
+        notifier
+            .submit_with(&healed, start + 259201, |_| async { Ok(()) })
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(notifier.next_alert_due().unwrap(), None);
+    assert!(notifier.due_messages(start + 864000).unwrap().is_empty());
+    assert_eq!(
+        notifier.queue_at(&healed, start + 864000).unwrap().1,
         Outcome::NotNeeded
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn late_delivery_coalesces_missed_reminders_without_resetting_smtp_budget() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "late", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier
+        .submit_with(&event, 100, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    // After several days offline, queue one current reminder, not every missed one.
+    let current = 100 + 3 * 86400 + 1;
+    let due = notifier.due_messages(current).unwrap();
+    assert_eq!(due.len(), 1);
+    let key = &due[0].0;
+    assert_eq!(
+        notifier
+            .attempt_with(
+                key,
+                current,
+                Some(|_| async { Err(SendFailure::Retryable) })
+            )
+            .await
+            .unwrap(),
+        Outcome::RetryPending
+    );
+    let before: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    let queued = before.incidents[key].outbox.as_ref().unwrap();
+    let original_id = queued.id.clone();
+    assert_eq!(queued.attempts, 1);
+    let later = current + 86400;
+    notifier.queue_at(&event, later).unwrap();
+    assert_eq!(notifier.due_messages(later).unwrap().len(), 1);
+    let saved: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert_eq!(
+        saved.incidents[key].outbox.as_ref().unwrap().id,
+        original_id
+    );
+    assert_eq!(saved.incidents[key].outbox.as_ref().unwrap().attempts, 1);
+    assert_eq!(
+        notifier
+            .attempt_with(key, later, Some(|_| async { Ok(()) }))
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    assert!(notifier.due_messages(later).unwrap().is_empty());
+    assert_eq!(notifier.next_alert_due().unwrap(), Some(100 + 5 * 86400));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn exhausted_alert_is_not_replaced_by_a_reminder_and_recovery_is_immediate() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "exhausted", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    for current in [100, 110] {
+        notifier
+            .submit_with(&event, current, |_| async { Err(SendFailure::Retryable) })
+            .await
+            .unwrap();
+    }
+    let before: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert!(notifier.due_messages(100 + 864000).unwrap().is_empty());
+    assert_eq!(
+        notifier.queue_at(&event, 100 + 864000).unwrap().1,
+        Outcome::Exhausted
+    );
+    let after: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert!(
+        before == after,
+        "reminders cannot erase SMTP exhaustion or restart the budget"
+    );
+    assert_eq!(notifier.next_alert_due().unwrap(), None);
+    let healed = recovery("judge", "exhausted");
+    assert_eq!(
+        notifier
+            .submit_with(&healed, 100 + 864001, |_| async { Ok(()) })
+            .await
+            .unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(notifier.next_alert_due().unwrap(), None);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn old_notification_state_gets_one_schedule_without_losing_pending_delivery() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge", "old", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier.queue_at(&event, 100).unwrap();
+    let lock = StateDir::lock(&path).unwrap();
+    let mut old: Outbox = lock.read().unwrap().unwrap();
+    old.incidents.get_mut(&event.map_key()).unwrap().reminder = None;
+    let original = old.incidents[&event.map_key()].outbox.clone();
+    let encoded = serde_json::to_value(&old).unwrap();
+    assert!(encoded["incidents"][event.map_key()]["reminder"].is_null());
+    lock.write(&old).unwrap();
+    drop(lock);
+    notifier.queue_at(&event, 200).unwrap();
+    notifier.queue_at(&event, 300).unwrap();
+    let saved: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert!(saved.incidents[&event.map_key()].outbox == original);
+    assert_eq!(
+        saved.incidents[&event.map_key()]
+            .reminder
+            .as_ref()
+            .unwrap()
+            .started,
+        200
     );
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -1366,4 +1546,204 @@ async fn oauth_attention_status_persists_until_retry_is_due() {
     assert_eq!(alert.last_error, Some(AlertError::AuthRequired));
     assert_eq!(alert.attempts, 1);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn latest_advice_survives_restart_and_keeps_the_original_deadline() {
+    let settings = config();
+    let path = directory();
+    let mut event = failure("judge", "held", "blocked");
+    event.details = Some("old".into());
+    Notifier::new(&settings, &path)
+        .unwrap()
+        .submit_with(&event, 100, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    event.status = EventStatus::Failure {
+        code: "blocked".into(),
+        summary: "Draft needed".into(),
+    };
+    event.details = Some("retry".into());
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    assert_eq!(
+        notifier.queue_at(&event, 200).unwrap().1,
+        Outcome::NotNeeded
+    );
+    let restarted = Notifier::new(&settings, &path).unwrap();
+    assert!(restarted.due_messages(3699).unwrap().is_empty());
+    assert_eq!(restarted.due_messages(3700).unwrap().len(), 1);
+    let read = || -> Outbox { StateDir::lock(&path).unwrap().read().unwrap().unwrap() };
+    let mut expected = read();
+    let incident = expected.incidents.get_mut(&event.map_key()).unwrap();
+    let alert = incident.outbox.as_mut().unwrap();
+    assert_eq!(alert.summary, "Still unresolved: Draft needed");
+    assert_eq!(alert.details, event.details);
+    event.details = None;
+    event.status = EventStatus::Failure {
+        code: "blocked".into(),
+        summary: "Updated".into(),
+    };
+    restarted.queue_at(&event, 3701).unwrap();
+    alert.summary = "Still unresolved: Updated".into();
+    alert.details = None;
+    let reminder = incident.reminder.as_mut().unwrap();
+    reminder.summary = "Updated".into();
+    reminder.details = None;
+    assert!(read().incidents[&event.map_key()] == expected.incidents[&event.map_key()]);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn withdrawal_is_silent_repeatable_and_scoped_to_the_exact_failure() {
+    let mut settings = config();
+    let path = directory();
+    let event = failure("judge-review", "held", "blocked");
+    let other = failure("judge-review", "held/question/2", "blocked");
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier.queue_at(&event, 1).unwrap();
+    notifier.queue_at(&other, 1).unwrap();
+    settings.enabled = false;
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    notifier
+        .withdraw_failure("judge-review", "held", "other")
+        .unwrap();
+    assert_eq!(notifier.pending_ids().unwrap().len(), 2);
+    for _ in 0..2 {
+        notifier
+            .withdraw_failure("judge-review", "held", "blocked")
+            .unwrap();
+    }
+    let outbox: Outbox = StateDir::lock(&path).unwrap().read().unwrap().unwrap();
+    assert_eq!(outbox.incidents.len(), 1);
+    assert!(outbox.incidents.contains_key(&other.map_key()));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn hold_survives_restart_and_blocks_due_and_preselected_delivery() {
+    let settings = config();
+    let path = directory();
+    let event = failure("judge-review", "one", "blocked");
+    let other = failure("judge-review", "two", "blocked");
+    let n = Notifier::new(&settings, &path).unwrap();
+    n.submit_with(&event, 100, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    n.submit_with(&other, 101, |_| async { Ok(()) })
+        .await
+        .unwrap();
+    let hold = |keys: &[String], flag| n.set_reminder_hold("judge-review", "blocked", keys, flag);
+    for keys in [
+        vec![],
+        vec!["one".into(), "gone".into()],
+        vec!["one".into(), "one".into()],
+    ] {
+        assert!(hold(&keys, true).is_err());
+        assert_eq!(n.next_alert_due().unwrap(), Some(3700));
+    }
+    let selected = vec!["one".into()];
+    hold(&selected, true).unwrap();
+    hold(&selected, true).unwrap();
+    let reopened = Notifier::new(&settings, &path).unwrap();
+    reopened.queue_at(&event, 3700).unwrap();
+    assert!(reopened.due_messages(3700).unwrap().is_empty());
+    assert_eq!(reopened.next_alert_due().unwrap(), Some(3701));
+    hold(&selected, false).unwrap();
+    let due = reopened.due_messages(3700).unwrap();
+    assert_eq!(due.len(), 1);
+    hold(&selected, true).unwrap();
+    assert_eq!(
+        reopened
+            .attempt_with(&due[0].0, 3700, Some(|_| async { panic!("held delivery") }))
+            .await
+            .unwrap(),
+        Outcome::NotNeeded
+    );
+    assert_eq!(reopened.next_alert_due().unwrap(), Some(3701));
+    assert!(reopened.pending_ids().unwrap().is_empty());
+    hold(&selected, false).unwrap();
+    assert_eq!(reopened.due_messages(3700).unwrap(), due);
+    hold(&selected, true).unwrap();
+    reopened
+        .queue_at(&failure("judge-review", "one", "new"), 3700)
+        .unwrap();
+    assert_eq!(reopened.due_messages(3700).unwrap().len(), 1);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn unverified_reviews_are_paused_independently_and_disabled_recovery_retires_them() {
+    let mut settings = config();
+    let path = directory();
+    let notifier = Notifier::new(&settings, &path).unwrap();
+    let mut review = failure("judge-review", "question", "needs_answer");
+    notifier.enqueue(&review).unwrap();
+    notifier
+        .enqueue(&failure("database", "outage", "offline"))
+        .unwrap();
+    let paused = notifier.verified_failures("judge-review", Default::default());
+    let due = paused.due_messages(now()).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1, "database");
+    assert_eq!(notifier.active_failures("judge-review").unwrap().len(), 1);
+    settings.enabled = false;
+    review.status = EventStatus::Recovery;
+    let disabled = Notifier::new(&settings, &path).unwrap();
+    disabled.enqueue(&review).unwrap();
+    assert!(disabled.active_failures("judge-review").unwrap().is_empty());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn legacy_review_remedies_refresh_without_resetting_delivery() {
+    for old in [
+        "review_needs_backend",
+        "review_needs_client",
+        "review_needs_readback",
+        "review_requires_repair",
+    ] {
+        for sent in [true, false] {
+            let mut mail = Outbox::default();
+            let event = |code: &str| Event {
+                source: "judge-review".into(),
+                incident_key: "review/id/1".into(),
+                status: EventStatus::Failure {
+                    code: code.into(),
+                    summary: code.into(),
+                },
+                details: None,
+            };
+            let i = mail.incidents.entry("key".into()).or_default();
+            i.source = "judge-review".into();
+            i.incident_key = "review/id/1".into();
+            reconcile(i, &event(old), 100);
+            i.held = true;
+            if sent {
+                i.outbox = None;
+                i.delivered_code = Some(old.into());
+            } else {
+                i.outbox.as_mut().unwrap().attempts = 2;
+            }
+            let receipt = i
+                .outbox
+                .as_ref()
+                .map(|a| (a.id.clone(), a.attempts, a.next_due));
+            let mut loaded: Outbox =
+                serde_json::from_slice(&serde_json::to_vec(&mail).unwrap()).unwrap();
+            let i = loaded.incidents.get_mut("key").unwrap();
+            reconcile(i, &event("review_requires_repair"), 900);
+            assert!(i.held);
+            assert_eq!(i.reminder.as_ref().unwrap().next_due, 3700);
+            assert_eq!(
+                i.outbox
+                    .as_ref()
+                    .map(|a| (a.id.clone(), a.attempts, a.next_due)),
+                receipt
+            );
+            assert_eq!(i.delivered_code.as_deref(), sent.then_some(old));
+            reconcile(i, &event("review_needs_answer"), 950);
+            assert_eq!(i.reminder.as_ref().unwrap().started, 950);
+            assert!(!i.held);
+        }
+    }
 }

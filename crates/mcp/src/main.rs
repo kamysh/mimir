@@ -1,7 +1,10 @@
 mod learning;
 #[cfg(test)]
 mod learning_cycle_test;
+mod transport;
 use mimir_core::catalogue as operation;
+#[cfg(test)]
+mod cancellation_test;
 #[cfg(test)]
 mod corrections_test;
 #[cfg(test)]
@@ -10,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tracing::error;
 
 use mimir_core::{
@@ -20,16 +23,6 @@ use mimir_core::{
     validation::Refusal,
     MimirService,
 };
-
-/// Bounded opportunity given to an in-flight tool call to finish after the
-/// client's stdin reaches EOF. This is a connection-teardown drain heuristic,
-/// not a business deadline: a healthy call (even a slow list over a large
-/// graph) completes within this window and its reply — plus any pipelined
-/// requests behind it — is delivered; a call still blocked past it, e.g.
-/// waiting on a database lock for a client that has gone away, is abandoned
-/// so its owned work stops instead of waiting indefinitely.
-const DISCONNECT_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
-const DATABASE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn connected_service<'a>(
     slot: &'a mut Option<MimirService>,
@@ -53,16 +46,31 @@ fn database_recovery_reply(error: &anyhow::Error, guidance: &str) -> Value {
     })
 }
 
+#[cfg(test)]
 async fn call_connected_tool(
     slot: &mut Option<MimirService>,
     cfg: &Config,
     tool_name: &str,
     arguments: &Value,
 ) -> Result<Value> {
-    let connection = tokio::time::timeout(DATABASE_CONNECT_TIMEOUT, connected_service(slot, cfg))
+    call_ordered_tool(slot, cfg, tool_name, arguments, None).await
+}
+
+async fn call_ordered_tool(
+    slot: &mut Option<MimirService>,
+    cfg: &Config,
+    tool_name: &str,
+    arguments: &Value,
+    order: Option<&FieldOrder>,
+) -> Result<Value> {
+    // Decode before any connection, migration or provider effect.
+    admit_ordered(tool_name, arguments, order)?;
+    if tool_name == "learning_capabilities" {
+        return Ok(learning::capabilities());
+    }
+    let connection = connected_service(slot, cfg)
         .await
-        .context("Timed out connecting to PostgreSQL")
-        .and_then(|result| result.context("Could not connect to PostgreSQL"));
+        .context("Could not connect to PostgreSQL");
     let service = match connection {
         Ok(service) => service,
         Err(error) => {
@@ -74,7 +82,7 @@ async fn call_connected_tool(
     };
 
     // Dispatch once. A write may already have committed if its reply was lost.
-    match handle_tool_call(service, tool_name, arguments).await {
+    match dispatch_admitted(service, tool_name, arguments).await {
         Err(error) if error.is::<UnknownTool>() || error.is::<Refusal>() => Err(error),
         Err(error) if service.database_connection_lost(&error).await => {
             Ok(database_recovery_reply(
@@ -102,66 +110,9 @@ fn err_response(id: &Value, code: i64, message: &str) -> Value {
     })
 }
 
-// Preserve the request's meaning: repeated fields are ambiguous and must be
-// corrected before dispatch, including inside a review or candidate object.
-struct RequestJson(Value);
-
-impl<'de> serde::Deserialize<'de> for RequestJson {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = RequestJson;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("JSON with each object field supplied once")
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RequestJson(Value::Null))
-            }
-            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(RequestJson(Value::Bool(value)))
-            }
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                Ok(RequestJson(value.into()))
-            }
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(RequestJson(value.into()))
-            }
-            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                serde_json::Number::from_f64(value)
-                    .map(|number| RequestJson(Value::Number(number)))
-                    .ok_or_else(|| E::custom("JSON numbers must be finite"))
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(RequestJson(Value::String(value.into())))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut sequence: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(RequestJson(value)) = sequence.next_element()? {
-                    values.push(value);
-                }
-                Ok(RequestJson(Value::Array(values)))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut object: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut values = serde_json::Map::new();
-                while let Some(key) = object.next_key::<String>()? {
-                    if values.contains_key(&key) {
-                        return Err(serde::de::Error::custom(format!("Field '{key}' was supplied more than once. Keep one intended value and resubmit")));
-                    }
-                    let RequestJson(value) = object.next_value()?;
-                    values.insert(key, value);
-                }
-                Ok(RequestJson(Value::Object(values)))
-            }
-        }
-        deserializer.deserialize_any(Visitor)
-    }
-}
+#[cfg(test)]
+use mimir_core::json_input::RequestJson;
+use mimir_core::json_input::{FieldOrder, OrderedRequest};
 
 /// Put the information an agent can use first in belief results. Keep this at
 /// the MCP text boundary: serde_json::Value otherwise sorts keys alphabetically.
@@ -231,9 +182,231 @@ fn agent_json_text(value: &Value) -> serde_json::Result<String> {
     serde_json::to_string(&AgentJson(value))
 }
 
+const MAX_SEARCH_RESULT_BYTES: usize = 1024 * 1024;
+
+fn tool_result_text(tool: &str, value: &Value) -> serde_json::Result<String> {
+    let text = agent_json_text(value)?;
+    if matches!(tool, "query_document" | "query_learning_context")
+        && text.len() > MAX_SEARCH_RESULT_BYTES
+    {
+        return agent_json_text(&json!({
+            "status": "needs_correction",
+            "code": "result_too_large",
+            "tool": tool,
+            "actual_bytes": text.len(),
+            "max_bytes": MAX_SEARCH_RESULT_BYTES,
+            "reason": "The serialized search result exceeds the MCP tool result limit.",
+            "next_action": "Retry with a smaller positive limit or a narrower search. If one result is still too large, refine the query or project scope."
+        }));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    fn refusal(tool: &str, args: Value) -> mimir_core::validation::Fault {
+        admit_tool_arguments(tool, &args)
+            .expect_err("invalid request reached dispatch")
+            .downcast::<Refusal>()
+            .expect("admission must return a structured correction")
+            .fault
+    }
+
+    const ID: &str = "41727370-8047-4e99-91dd-7955a1485bf0";
+
+    fn review_args() -> Value {
+        json!({"review":{"experience_id":ID,"experience_revision":1,"reviewer":"reader","rationale":"observed"},
+            "expected_review_revision":0})
+    }
+
+    #[test]
+    fn revisions_must_fit_and_leave_room_to_advance_before_dispatch() {
+        use mimir_core::validation::{Code, Segment};
+        let experience = json!({"id": ID,"project":"p","context":"c","action":"a","outcome":"success",
+            "source":"tool_result","evidence":["e"]});
+        for (tool, field, mut args) in [
+            (
+                "review_experience",
+                "expected_review_revision",
+                review_args(),
+            ),
+            (
+                "record_experience",
+                "expected_revision",
+                json!({"experience":experience}),
+            ),
+        ] {
+            for revision in [
+                json!(i64::MIN),
+                json!(-1),
+                json!(i64::MAX),
+                json!(1_u64 << 63),
+                json!(u64::MAX),
+            ] {
+                args[field] = revision;
+                let fault = refusal(tool, args.clone());
+                assert_eq!(fault.path, [Segment::Key(field.into())]);
+                assert_eq!(fault.code, Code::InvalidNumber);
+            }
+            args[field] = json!(i64::MAX - 1);
+            admit_tool_arguments(tool, &args).unwrap();
+        }
+        let mut args = review_args();
+        args["review"]["experience_revision"] = json!(1_u64 << 63);
+        let fault = refusal("review_experience", args);
+        assert_eq!(fault.code, Code::InvalidNumber);
+        assert_eq!(
+            fault.path,
+            [
+                Segment::Key("review".into()),
+                Segment::Key("experience_revision".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn decode_both_review_arguments_before_checking_content() {
+        use mimir_core::validation::{Code, Segment};
+        let k = |s: &str| Segment::Key(s.into());
+        let valid = json!({"kind":"pattern","key":"first","situation":"s","approach":"a"});
+        for (field, value, path, code) in [
+            (
+                "experience_revision",
+                json!(0),
+                vec![k("experience_revision")],
+                Code::StaleRevision,
+            ),
+            ("reviewer", json!(" "), vec![k("reviewer")], Code::EmptyText),
+            (
+                "rationale",
+                json!(""),
+                vec![k("rationale")],
+                Code::EmptyText,
+            ),
+            (
+                "candidates",
+                json!([valid,{"kind":"pattern","key":"second","situation":"","approach":"a"}]),
+                vec![k("candidates"), Segment::Index(1), k("situation")],
+                Code::EmptyText,
+            ),
+            (
+                "candidates",
+                json!([{"kind":"belief","key":"claim","content":"x","memory_type":"Working","supporting_passage_id":ID}]),
+                vec![k("candidates"), Segment::Index(0), k("memory_type")],
+                Code::UnsupportedCombination,
+            ),
+        ] {
+            let mut args = review_args();
+            args["review"][field] = value;
+            let fault = refusal("review_experience", args.clone());
+            assert_eq!(fault.path, [vec![k("review")], path].concat());
+            assert_eq!(fault.code, code);
+            args.as_object_mut()
+                .unwrap()
+                .remove("expected_review_revision");
+            let missing = refusal("review_experience", args.clone());
+            assert_eq!(missing.path, [k("expected_review_revision")]);
+            assert_eq!(missing.message, "required field is missing");
+            for (revision, expected) in [
+                (json!(false), Code::MalformedInput),
+                (json!(-1), Code::InvalidNumber),
+            ] {
+                args["expected_review_revision"] = revision;
+                let fault = refusal("review_experience", args.clone());
+                assert_eq!(fault.path, [k("expected_review_revision")]);
+                assert_eq!(fault.code, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn candidate_passage_is_checked_when_present_and_required_for_creation() {
+        use mimir_core::validation::{Code, Segment};
+        let mut args = review_args();
+        args["review"]["candidates"] = json!([
+            {"kind":"pattern","key":"first","situation":"s","approach":"a"},
+            {"kind":"belief","key":"lesson","content":"claim","memory_type":"Fact"}
+        ]);
+        // Only the service can distinguish a new belief from an existing key.
+        admit_tool_arguments("review_experience", &args).unwrap();
+        args.as_object_mut()
+            .unwrap()
+            .remove("expected_review_revision");
+        let missing = refusal("review_experience", args.clone());
+        assert_eq!(
+            missing.path,
+            [Segment::Key("expected_review_revision".into())]
+        );
+        for value in [Value::Null, json!("invalid")] {
+            args["review"]["candidates"][1]["supporting_passage_id"] = value;
+            let invalid = refusal("review_experience", args.clone());
+            assert_eq!(invalid.code, Code::MalformedInput);
+            assert_eq!(
+                invalid.path,
+                [
+                    Segment::Key("review".into()),
+                    Segment::Key("candidates".into()),
+                    Segment::Index(1),
+                    Segment::Key("supporting_passage_id".into())
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn probability_bounds_and_field_diagnostics_follow_the_wire_contract() {
+        use mimir_core::validation::{Code, Segment};
+        let edge = json!({"from_id":ID,"to_id":ID});
+        for (tool, mut args, field) in [
+            ("record_support", edge.clone(), "weight"),
+            ("record_cause", edge.clone(), "weight"),
+            ("record_defeat", edge, "weight"),
+            (
+                "record_contradiction",
+                json!({"id_a":ID,"id_b":ID}),
+                "weight",
+            ),
+            (
+                "add_evidence",
+                json!({"belief_id":ID,"chunk_id":ID}),
+                "weight",
+            ),
+            (
+                "insert_pattern",
+                json!({"situation":"s","approach":"a"}),
+                "success_rate",
+            ),
+        ] {
+            for value in [-1.25, 1.25] {
+                args[field] = json!(value);
+                let fault = refusal(tool, args.clone());
+                assert_eq!(fault.path, [Segment::Key(field.into())]);
+                assert_eq!(fault.code, Code::InvalidNumber);
+                assert_eq!(fault.message, format!("{field} must be between 0 and 1"));
+            }
+        }
+        for (tool, args, reason) in [
+            ("get_belief", json!({}), "required field is missing"),
+            ("record_experience", json!({}), "required field is missing"),
+            ("review_experience", json!({}), "required field is missing"),
+            ("insert_belief", json!({}), "required field is missing"),
+            (
+                "review_experience",
+                json!({"review":{}}),
+                "required field is missing",
+            ),
+            (
+                "list_beliefs",
+                json!({"limit":0}),
+                "limit must be greater than zero",
+            ),
+            ("list_beliefs", json!({"offset":1}), "offset requires limit"),
+        ] {
+            assert_eq!(refusal(tool, args).message, reason);
+        }
+    }
+
     #[test]
     fn repeated_fields_are_rejected_before_their_values_can_be_dispatched() {
         for (request, field) in [
@@ -251,6 +424,25 @@ mod admission_tests {
         let RequestJson(corrected) =
             serde_json::from_str(r#"{"arguments":{"probability":0.8}}"#).unwrap();
         assert_eq!(corrected, json!({"arguments":{"probability":0.8}}));
+    }
+
+    #[test]
+    fn positional_feedback_is_refused_at_its_original_index() {
+        use mimir_core::validation::{Refusal, Segment};
+        let id = "00000000-0000-4000-8000-000000000001";
+        let args = json!({"expected_review_revision":0, "review":{
+            "experience_id":id,"experience_revision":1,"reviewer":"reader","rationale":"observed",
+            "feedback":[{"belief_id":id,"verdict":"support","weight":1.0},[id,"support",1.0]]
+        }});
+        let error = admit_tool_arguments("review_experience", &args).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Refusal>().unwrap().fault.path,
+            vec![
+                Segment::Key("review".into()),
+                Segment::Key("feedback".into()),
+                Segment::Index(1)
+            ]
+        );
     }
 
     #[test]
@@ -273,6 +465,263 @@ mod admission_tests {
                 operation::Operation::parse(operation.wire()),
                 Some(*operation)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_nested_arguments_are_correctable_before_connecting() {
+        let config: Config = serde_json::from_value(
+            json!({"database":{"host":"127.0.0.1","port":1,"dbname":"unused","user":"unused"}}),
+        )
+        .unwrap();
+        let mut service = None;
+        for (tool, args) in [
+            ("list_beliefs", json!({"offset":1})),
+            ("pending_experiences", json!({"exclude_ids":["invalid"]})),
+            (
+                "review_experience",
+                json!({"expected_review_revision":0,"review":{}}),
+            ),
+            ("query_relevant", json!({"context":"x","limit":null})),
+            (
+                "query_relevant",
+                json!({"context":"x","evidence_per_belief":null}),
+            ),
+        ] {
+            let err = super::call_connected_tool(&mut service, &config, tool, &args)
+                .await
+                .unwrap_err();
+            assert!(!err.downcast_ref::<Refusal>().unwrap().fault.path.is_empty());
+            assert!(service.is_none());
+        }
+    }
+
+    #[test]
+    fn decoder_visits_every_advertised_field_once() {
+        for tool in super::tools_list().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+            let mut fields = super::decoder_fields(name).to_vec();
+            if fields.is_empty() && properties.len() <= 1 {
+                continue;
+            }
+            fields.sort_unstable();
+            let mut expected = properties.keys().map(String::as_str).collect::<Vec<_>>();
+            expected.sort_unstable();
+            assert_eq!(fields, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn argument_faults_follow_wire_then_decoder_order() {
+        use mimir_core::validation::{Code, Segment};
+        let key = |s: &str| Segment::Key(s.into());
+        for (name, raw, path, code) in [
+            (
+                "insert_belief",
+                r#"{"zz":1,"aa":2}"#,
+                vec![key("zz")],
+                Code::MalformedInput,
+            ),
+            (
+                "insert_belief",
+                "{}",
+                vec![key("provenance")],
+                Code::MalformedInput,
+            ),
+            (
+                "insert_pattern",
+                r#"{"situation":false}"#,
+                vec![key("situation")],
+                Code::MalformedInput,
+            ),
+            (
+                "list_beliefs",
+                r#"{"limit":-1}"#,
+                vec![key("limit")],
+                Code::InvalidNumber,
+            ),
+            (
+                "pending_experiences",
+                r#"{"exclude_ids":["00000000-0000-0000-0000-000000000000","bad"]}"#,
+                vec![key("exclude_ids"), Segment::Index(1)],
+                Code::MalformedInput,
+            ),
+        ] {
+            let request: super::OrderedRequest =
+                serde_json::from_str(&format!(r#"{{"params":{{"arguments":{raw}}}}}"#)).unwrap();
+            let error = super::admit_ordered(
+                name,
+                &request.value["params"]["arguments"],
+                request.order.arguments(),
+            )
+            .unwrap_err();
+            let fault = &error.downcast_ref::<Refusal>().unwrap().fault;
+            assert_eq!(fault.path, path, "{name}");
+            assert_eq!(fault.code, code, "{name}");
+        }
+    }
+
+    #[test]
+    fn assessment_reads_rationale_before_item_keys() {
+        use mimir_core::validation::Segment::{Index, Key};
+        let id = "41727370-8047-4e99-91dd-7955a1485bf0";
+        let mut args = json!({"review":{
+            "experience_id":id,"experience_revision":1,"reviewer":"reader","rationale":"reason",
+            "assessments":[{"target":{"belief_id":id},"scope":"s","rubric":"r",
+            "correctness":{"weight":0},"usefulness":{"weight":0},"evidence_indices":[],"item_keys":false}]
+        },"expected_review_revision":0});
+        for field in ["rationale", "item_keys"] {
+            let err = super::admit_tool_arguments("review_experience", &args).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<Refusal>().unwrap().fault.path,
+                [
+                    Key("review".into()),
+                    Key("assessments".into()),
+                    Index(0),
+                    Key(field.into())
+                ]
+            );
+            args["review"]["assessments"][0]["rationale"] = json!("checked");
+        }
+    }
+
+    #[test]
+    fn combined_faults_follow_the_public_decoder() {
+        use mimir_core::validation::{Code, Segment};
+        let k = |s: &str| Segment::Key(s.into());
+        let malformed = Code::MalformedInput;
+        for (tool, raw, path, code) in [
+            (
+                "list_beliefs",
+                r#"{"project":false,"memory_type":false}"#,
+                vec![k("memory_type")],
+                malformed,
+            ),
+            (
+                "list_beliefs",
+                r#"{"offset":-1}"#,
+                vec![k("offset")],
+                malformed,
+            ),
+            (
+                "list_beliefs",
+                r#"{"offset":-1,"limit":2}"#,
+                vec![k("offset")],
+                Code::InvalidNumber,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{}}"#,
+                vec![k("provenance"), k("basis")],
+                malformed,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{"zz":1,"aa":2}}"#,
+                vec![k("provenance"), k("zz")],
+                malformed,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{"reference":" ","basis":"document"}}"#,
+                vec![k("provenance")],
+                Code::EmptyText,
+            ),
+            (
+                "insert_belief",
+                r#"{"provenance":{"reference":" ref","basis":"document"}}"#,
+                vec![k("provenance")],
+                malformed,
+            ),
+            (
+                "record_experience",
+                r#"{"expected_revision":0,"experience":{"id":null}}"#,
+                vec![k("experience"), k("id")],
+                Code::UnsupportedCombination,
+            ),
+            (
+                "record_experience",
+                r#"{"expected_revision":-1,"experience":{}}"#,
+                vec![k("experience"), k("id")],
+                malformed,
+            ),
+            (
+                "record_experience",
+                r#"{"expected_revision":0,"experience":{"project":"test"}}"#,
+                vec![k("experience"), k("context")],
+                malformed,
+            ),
+            (
+                "review_experience",
+                r#"{"review":{"feedback":[[]]}}"#,
+                vec![k("review"), k("experience_id")],
+                malformed,
+            ),
+            (
+                "review_experience",
+                r#"{"review":{"experience_id":"41727370-8047-4e99-91dd-7955a1485bf0","experience_revision":1,"reviewer":"reviewer","rationale":"reason","feedback":[{"belief_id":"41727370-8047-4e99-91dd-7955a1485bf0","verdict":"support","weight":1},{}]}}"#,
+                vec![
+                    k("review"),
+                    k("feedback"),
+                    Segment::Index(1),
+                    k("belief_id"),
+                ],
+                malformed,
+            ),
+        ] {
+            let wire = format!(r#"{{"params":{{"arguments":{raw}}}}}"#);
+            let request: super::OrderedRequest = serde_json::from_str(&wire).unwrap();
+            let err = super::admit_ordered(
+                tool,
+                &request.value["params"]["arguments"],
+                request.order.arguments(),
+            )
+            .unwrap_err();
+            let fault = &err.downcast_ref::<Refusal>().unwrap().fault;
+            assert_eq!(fault.path, path, "{tool} {raw}");
+            assert_eq!(fault.code, code, "{tool} {raw}");
+        }
+    }
+
+    #[test]
+    fn admission_uses_the_declared_first_fault_and_code() {
+        use mimir_core::validation::{Code, Segment};
+        for tool in super::tools_list().as_array().unwrap() {
+            let error = super::admit_tool_arguments(
+                tool["name"].as_str().unwrap(),
+                &json!({"unknown_test_field":1}),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<Refusal>().unwrap().fault.path,
+                [Segment::Key("unknown_test_field".into())]
+            );
+        }
+        for (tool, args, key, code) in [
+            (
+                "list_beliefs",
+                json!({"limit":0}),
+                "limit",
+                Code::InvalidNumber,
+            ),
+            (
+                "query_relevant",
+                json!({"context":"test","evidence_per_belief":0}),
+                "evidence_per_belief",
+                Code::InvalidNumber,
+            ),
+            (
+                "query_learning_context",
+                json!({"context":"test","project":" \t"}),
+                "project",
+                Code::EmptyText,
+            ),
+        ] {
+            let error = super::admit_tool_arguments(tool, &args).unwrap_err();
+            let fault = &error.downcast_ref::<Refusal>().unwrap().fault;
+            assert_eq!(fault.path, [Segment::Key(key.into())]);
+            assert_eq!(fault.code, code);
         }
     }
 
@@ -571,7 +1020,7 @@ fn tools_list() -> Value {
                 "properties": {
                     "context": { "type": "string", "description": "Query text to embed and search." },
                     "project": { "type": "string", "description": "Restrict search to chunks tagged with this project." },
-                    "limit":   { "type": "integer", "minimum": 1, "description": "Optional positive result count. Omit for all matching passages; zero is invalid." }
+                    "limit":   { "type": "integer", "minimum": 1, "description": "Optional positive result count. Omit for all matching passages; zero is invalid. Results larger than 1 MiB are refused with guidance to narrow the search." }
                 },
                 "required": ["context"]
             }
@@ -589,6 +1038,9 @@ fn tools_list() -> Value {
         }
     ]);
     tools.as_array_mut().unwrap().extend(learning::tools());
+    for tool in tools.as_array_mut().unwrap() {
+        tool["inputSchema"]["additionalProperties"] = json!(false);
+    }
     tools
 }
 
@@ -607,7 +1059,58 @@ impl std::fmt::Display for UnknownTool {
 
 impl std::error::Error for UnknownTool {}
 
+#[cfg(test)]
 fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
+    admit_ordered(name, args, None)
+}
+
+// PublicRequest.decode evaluates each field completely before the next.
+// Single-field operations already have a unique order.
+fn decoder_fields(name: &str) -> &'static [&'static str] {
+    match name {
+        "insert_belief" => &[
+            "provenance",
+            "supporting_passage_id",
+            "content",
+            "probability",
+            "confidence",
+            "memory_type",
+            "project",
+        ],
+        "insert_pattern" => &["situation", "approach", "success_rate", "project"],
+        "record_support" => &["from_id", "to_id", "weight"],
+        "record_cause" => &["from_id", "to_id", "weight"],
+        "record_defeat" => &["from_id", "to_id", "weight"],
+        "record_contradiction" => &["id_a", "id_b", "weight"],
+        "list_beliefs" => &["memory_type", "project", "limit", "offset"],
+        "decay_all" => &["project", "decay_factor"],
+        "sweep_expired_defeated" => &["project", "prob_threshold"],
+        "query_relevant" => &[
+            "context",
+            "prefer_type",
+            "project",
+            "limit",
+            "include_evidence",
+            "evidence_per_belief",
+        ],
+        "add_evidence" => &["belief_id", "chunk_id", "weight"],
+        "query_intervention" => &["id", "value"],
+        "load_document" => &["path", "project"],
+        "query_document" => &["context", "project", "limit"],
+        "get_lesson_assessment" => &["project", "belief_id", "scope", "rubric"],
+        "lesson_assessment_history" => {
+            &["project", "belief_id", "scope", "rubric", "offset", "limit"]
+        }
+        "explain_belief" => &["id", "offset", "limit"],
+        "record_experience" => &["expected_revision", "experience"],
+        "pending_experiences" => &["project", "limit", "exclude_ids"],
+        "review_experience" => &["review", "expected_review_revision"],
+        "query_learning_context" => &["context", "project", "limit"],
+        _ => &[],
+    }
+}
+
+fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result<()> {
     use mimir_core::validation::{Code, Refusal, Segment};
     let reject = |field: &str, explanation: String| {
         Refusal::invalid(
@@ -633,15 +1136,41 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
     let properties = schema["properties"]
         .as_object()
         .expect("advertised tool properties are objects");
-    if let Some(required) = schema["required"].as_array() {
-        for field in required.iter().filter_map(Value::as_str) {
-            if !object.contains_key(field) {
-                return Err(reject(field, format!("Required field '{field}' is missing. Supply it with the type described by tools/list, then resubmit.")).into());
-            }
-        }
+    let unknown = order
+        .into_iter()
+        .flat_map(|o| &o.keys)
+        .find(|key| !properties.contains_key(*key))
+        .or_else(|| object.keys().find(|key| !properties.contains_key(*key)));
+    if let Some(field) = unknown {
+        return Err(reject(field, format!("Unknown field '{field}' for '{name}'. Remove it or use a field advertised by tools/list.")).into());
     }
-    for (field, value) in object {
-        let property = properties.get(field).ok_or_else(|| reject(field, format!("Unknown field '{field}' for '{name}'. Remove it or use a field advertised by tools/list.")))?;
+    use mimir_core::learning::{Experience, NewExperience, Review};
+    let checked = |field: &str, result: Result<()>| {
+        result.map_err(|error| {
+            if error.is::<Refusal>() {
+                error
+            } else {
+                reject(field, format!("Correct {field}. {error}")).into()
+            }
+        })
+    };
+    let required = schema["required"].as_array();
+    let fields = decoder_fields(name);
+    let singleton = properties
+        .keys()
+        .map(String::as_str)
+        .filter(|_| fields.is_empty());
+    for field in fields.iter().copied().chain(singleton) {
+        let Some(value) = object.get(field) else {
+            if required.is_some_and(|keys| keys.iter().any(|key| key == field)) {
+                return Err(reject(field, "required field is missing".into()).into());
+            }
+            continue;
+        };
+        if name == "list_beliefs" && field == "offset" && !object.contains_key("limit") {
+            return Err(reject("offset", "offset requires limit".into()).into());
+        }
+        let property = &properties[field];
         let matches = |kind: &str| match kind {
             "string" => value.is_string(),
             "number" => value.is_number(),
@@ -661,7 +1190,7 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
             return Err(reject(field, format!("Field '{field}' has the wrong type; expected {}. Correct this field and resubmit.", property["type"])).into());
         }
         if matches!(
-            field.as_str(),
+            field,
             "id" | "from_id"
                 | "to_id"
                 | "id_a"
@@ -677,6 +1206,47 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                 }
             }
         }
+        if name == "query_learning_context" && field == "project" {
+            mimir_core::learning::validate_context_project(
+                value.as_str().expect("checked string"),
+            )?;
+        }
+        if matches!(field, "limit" | "evidence_per_belief" | "offset")
+            && value.as_i64().is_some_and(|v| v < 0)
+        {
+            return Err(Refusal::invalid(
+                Code::InvalidNumber,
+                vec![Segment::Key(field.into())],
+                "unsigned field cannot be negative",
+            )
+            .into());
+        }
+        if matches!(field, "limit" | "evidence_per_belief") && value.as_u64() == Some(0) {
+            return Err(Refusal::invalid(
+                Code::InvalidNumber,
+                vec![Segment::Key(field.to_owned())],
+                "limit must be greater than zero",
+            )
+            .into());
+        }
+        if matches!(field, "expected_revision" | "expected_review_revision") {
+            let revision = value.as_i64().ok_or_else(|| {
+                Refusal::invalid(
+                    Code::InvalidNumber,
+                    vec![Segment::Key(field.into())],
+                    "integer exceeds field range",
+                )
+            })?;
+            // An experience update still needs its identity decoded before
+            // checking room to advance. A review has already been decoded.
+            if field == "expected_review_revision" && !(0..i64::MAX).contains(&revision) {
+                return Err(Refusal::invalid(
+                    Code::InvalidNumber, vec![Segment::Key(field.into())],
+                    "Supply a nonnegative review revision with room to advance. Read it with get_learning_review.",
+                ).into());
+            }
+            continue;
+        }
         if let Some(number) = value.as_f64() {
             if property["minimum"]
                 .as_f64()
@@ -685,6 +1255,14 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                     .as_f64()
                     .is_some_and(|maximum| number > maximum)
             {
+                if matches!(field, "weight" | "success_rate") {
+                    return Err(Refusal::invalid(
+                        Code::InvalidNumber,
+                        vec![Segment::Key(field.into())],
+                        format!("{field} must be between 0 and 1"),
+                    )
+                    .into());
+                }
                 return Err(reject(field, format!("Field '{field}' is outside its documented numeric domain. Choose a value admitted by the tool schema and resubmit.")).into());
             }
         }
@@ -693,17 +1271,108 @@ fn admit_tool_arguments(name: &str, args: &Value) -> Result<()> {
                 return Err(reject(field, format!("Field '{field}' must be one of {}. Select the intended value and resubmit.", property["enum"])).into());
             }
         }
-        if matches!(field.as_str(), "limit" | "evidence_per_belief")
+        if matches!(field, "limit" | "evidence_per_belief")
             && value.as_u64().is_none_or(|count| count == 0)
         {
             return Err(reject(field, format!("Field '{field}' must be a positive integer when supplied. Omit it to request all results; zero is invalid.")).into());
         }
+        match (name, field) {
+            ("pending_experiences", "exclude_ids") => {
+                for (index, item) in value.as_array().expect("checked array").iter().enumerate() {
+                    if item
+                        .as_str()
+                        .and_then(|text| uuid::Uuid::parse_str(text).ok())
+                        .is_none()
+                    {
+                        return Err(Refusal::invalid(
+                            Code::MalformedInput,
+                            vec![Segment::Key(field.into()), Segment::Index(index)],
+                            "Supply the stored experience UUID at this position.",
+                        )
+                        .into());
+                    }
+                }
+            }
+            ("review_experience", "review") => {
+                learning::decode_record(
+                    field,
+                    property,
+                    value,
+                    order.and_then(|o| o.field(field)),
+                    args["expected_revision"] == 0,
+                )?;
+            }
+            ("record_experience", "experience") => {
+                learning::decode_record(
+                    field,
+                    property,
+                    value,
+                    order.and_then(|o| o.field(field)),
+                    args["expected_revision"] == 0,
+                )?;
+                let mut raw = args["experience"].clone();
+                if args["expected_revision"] == 0 {
+                    raw["id"] = Value::Null;
+                    let source: NewExperience = serde_json::from_value(raw)
+                        .map_err(|e| reject("experience", e.to_string()))?;
+                    checked("experience", source.validate())?;
+                } else {
+                    let source: Experience = serde_json::from_value(raw)
+                        .map_err(|e| reject("experience", e.to_string()))?;
+                    if !args["expected_revision"]
+                        .as_i64()
+                        .is_some_and(|n| (1..i64::MAX).contains(&n))
+                    {
+                        return Err(Refusal::invalid(
+                            Code::InvalidNumber, vec![Segment::Key("expected_revision".into())],
+                            "A correction requires the current positive revision with room to advance. Read it with get_experience.",
+                        )
+                        .into());
+                    }
+                    checked("experience", source.validate())?;
+                }
+            }
+            ("insert_belief", "provenance") => {
+                learning::decode_record(
+                    field,
+                    property,
+                    value,
+                    order.and_then(|o| o.field(field)),
+                    false,
+                )?;
+                let origin: IndependentProvenance =
+                    serde_json::from_value(args["provenance"].clone())
+                        .map_err(|e| reject("provenance", e.to_string()))?;
+                if origin.reference.trim().is_empty() {
+                    return Err(Refusal::invalid(
+                        Code::EmptyText,
+                        vec![Segment::Key(field.into())],
+                        "Supply a nonblank provenance reference.",
+                    )
+                    .into());
+                }
+                checked("provenance", origin.validate())?;
+            }
+            _ => {}
+        }
+    }
+    // PublicRequest.admitReview checks content only after both
+    // arguments have decoded and the revision can advance.
+    if name == "review_experience" {
+        let review: Review = serde_json::from_value(args["review"].clone())
+            .map_err(|e| reject("review", e.to_string()))?;
+        checked("review", review.validate())?;
     }
     Ok(())
 }
 
+#[cfg(test)]
 async fn handle_tool_call(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     admit_tool_arguments(name, args)?;
+    dispatch_admitted(svc, name, args).await
+}
+
+async fn dispatch_admitted(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     use operation::Operation::*;
     let operation = operation::Operation::parse(name)
         .ok_or_else(|| anyhow::anyhow!("Tool '{name}' has no registered operation"))?;
@@ -1181,31 +1850,26 @@ async fn main() -> Result<()> {
     // Async I/O on stdin/stdout.
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut reader = BufReader::new(stdin);
-    let mut line = Vec::new();
-    // Requests pipelined while the previous business call was still running
-    // (stdio MCP is strictly sequential: each is answered after the running
-    // call's response is written, in arrival order).
-    let mut pending: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut requests = transport::Requests::new(stdin);
+    let reply_channel = transport::ReplyChannel::stdout()?;
+    let connections = mimir_core::db::ConnectionTasks::default();
 
+    let result = async {
     loop {
-        line.clear();
-        if let Some(buffered) = pending.pop_front() {
-            line = buffered;
-        } else {
-            let n = reader.read_until(b'\n', &mut line).await?;
-            if n == 0 {
-                // EOF — the client disconnected between requests.
+        let line = tokio::select! {
+            line = requests.next() => match line? { Some(line) => line, None => break },
+            closed = reply_channel.closed() => {
+                if let Err(error) = closed { tracing::warn!(%error, "Reply channel failed"); }
                 break;
             }
-        }
+        };
 
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
 
-        let request: Value = match serde_json::from_slice::<RequestJson>(&line) {
-            Ok(RequestJson(value)) => value,
+        let (request, order) = match serde_json::from_slice::<OrderedRequest>(&line) {
+            Ok(raw) => (raw.value, raw.order),
             Err(e) => {
                 error!("parse error: {}", e);
                 // No id available — use null
@@ -1221,7 +1885,7 @@ async fn main() -> Result<()> {
         let is_notification = request.get("id").is_none();
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         if !request.is_object() || request["jsonrpc"] != "2.0" || !request["method"].is_string() {
-            let response = err_response(&id, -32600, "Send a JSON object with jsonrpc=2.0 and a string method. Correct the request and resubmit; this connection remains available.");
+            let response = err_response(&id, -32600, "Supply jsonrpc 2.0 and a string method. No tool was executed.");
             stdout.write_all(format!("{response}\n").as_bytes()).await?;
             stdout.flush().await?;
             continue;
@@ -1231,7 +1895,7 @@ async fn main() -> Result<()> {
             continue;
         }
         if is_notification || !(id.is_string() || id.is_i64() || id.is_u64()) {
-            let response = err_response(&Value::Null, -32600, "This request needs an 'id' containing a string or integer so its result can be returned. Supply an id and resubmit. No tool was executed.");
+            let response = err_response(&Value::Null, -32600, "Supply a string or integer request ID. No tool was executed.");
             stdout.write_all(format!("{response}\n").as_bytes()).await?;
             stdout.flush().await?;
             continue;
@@ -1258,57 +1922,32 @@ async fn main() -> Result<()> {
                 let empty_obj = Value::Object(serde_json::Map::new());
                 let arguments = params.get("arguments").unwrap_or(&empty_obj);
 
-                // Race the business call against the client's transport so a
-                // disconnect is noticed instead of waiting out blocked work.
-                // Pipelined request lines are buffered and answered in order
-                // after the running call's response.
-                //
-                // When EOF arrives mid-call the client has disconnected. The
-                // call gets a brief bounded opportunity to finish — a healthy
-                // fast reply is still delivered, and any pipelined requests
-                // behind it are still answered — after which it is abandoned:
-                // dropping the call stops its owned work (owned child
-                // processes are killed on drop; uncommitted statements roll
-                // back with their transaction) and the server exits instead of
-                // finishing work nobody is waiting for.
-                let mut call =
-                    std::pin::pin!(call_connected_tool(&mut svc, &cfg, tool_name, arguments,));
-                let call_result = loop {
-                    let mut next = Vec::new();
-                    tokio::select! {
-                        result = &mut call => break result,
-                        read = reader.read_until(b'\n', &mut next) => {
-                            match read {
-                                Ok(0) => {
-                                    match tokio::time::timeout(DISCONNECT_DRAIN, &mut call).await {
-                                        Ok(result) => break result,
-                                        Err(_) => {
-                                            tracing::warn!(
-                                                tool = tool_name,
-                                                "client disconnected during tool call; abandoned owned work"
-                                            );
-                                            return Ok(());
-                                        }
-                                    }
-                                }
-                                Ok(_) => {
-                                    if !next.iter().all(u8::is_ascii_whitespace) {
-                                        pending.push_back(next);
-                                    }
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, tool = tool_name, "client transport failed during tool call; abandoned owned work");
-                                    return Ok(());
-                                }
-                            }
+                let call_result = match requests
+                    .run(
+                        &id,
+                        &connections,
+                        call_ordered_tool(&mut svc, &cfg, tool_name, arguments,order.arguments()),
+                        reply_channel.closed(),
+                    )
+                    .await
+                {
+                    transport::Outcome::Completed(result) => result,
+                    transport::Outcome::Cancelled(_released) => {
+                        svc = None;
+                        continue;
+                    }
+                    transport::Outcome::Closed(_released, error) => {
+                        if let Some(error) = error {
+                            tracing::warn!(%error, "Client transport failed; owned work stopped");
                         }
+                        break;
                     }
                 };
 
                 match call_result {
                     Ok(result) => ok_response(
                         &id,
-                        json!({ "content": [{ "type": "text", "text": agent_json_text(&result)? }] }),
+                        json!({ "content": [{ "type": "text", "text": tool_result_text(tool_name, &result)? }] }),
                     ),
                     Err(e) => {
                         let reply = if let Some(tool) = e.downcast_ref::<UnknownTool>() {
@@ -1340,7 +1979,7 @@ async fn main() -> Result<()> {
 
             other => {
                 error!("unknown method: {}", other);
-                err_response(&id, -32601, "Method not found")
+                err_response(&id, -32601, "Method not found. Use a supported MCP method; ask the user if the intended method is unclear.")
             }
         };
 
@@ -1357,8 +1996,10 @@ async fn main() -> Result<()> {
             }
         }
     }
-
-    Ok(())
+    Ok::<_, anyhow::Error>(())
+    }.await;
+    let _released = connections.release().await;
+    result
 }
 
 #[cfg(test)]
@@ -1402,6 +2043,47 @@ mod agent_json_tests {
     }
 
     #[test]
+    fn search_results_refuse_oversized_serialized_utf8_with_retry_guidance() {
+        let exact = json!("a".repeat(MAX_SEARCH_RESULT_BYTES - 2));
+        let over = json!("é".repeat(MAX_SEARCH_RESULT_BYTES / 2));
+        for tool in ["query_document", "query_learning_context"] {
+            assert_eq!(
+                tool_result_text(tool, &exact).unwrap(),
+                agent_json_text(&exact).unwrap()
+            );
+            let encoded = tool_result_text(tool, &over).unwrap();
+            let refusal: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(refusal["status"], "needs_correction");
+            assert_eq!(refusal["code"], "result_too_large");
+            assert_eq!(refusal["tool"], tool);
+            assert_eq!(refusal["actual_bytes"], MAX_SEARCH_RESULT_BYTES + 2);
+            assert_eq!(refusal["max_bytes"], MAX_SEARCH_RESULT_BYTES);
+            assert!(refusal["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("smaller positive limit"));
+            assert!(encoded.len() < 1024);
+        }
+    }
+
+    #[test]
+    fn search_limit_keeps_small_results_and_other_tools_unchanged() {
+        for (tool, result) in [
+            ("query_document", json!([{"content": "a passage"}])),
+            (
+                "query_learning_context",
+                json!({"beliefs": [], "patterns": []}),
+            ),
+            ("list_beliefs", json!("a".repeat(MAX_SEARCH_RESULT_BYTES))),
+        ] {
+            assert_eq!(
+                tool_result_text(tool, &result).unwrap(),
+                agent_json_text(&result).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn selection_limits_are_optional_and_zero_is_rejected() {
         for (tool, arguments) in [
             ("query_relevant", json!({"context": "anything"})),
@@ -1414,7 +2096,7 @@ mod agent_json_tests {
             let mut supplied = arguments.clone();
             assert!(
                 admit_tool_arguments(tool, &supplied).is_ok(),
-                "omitted limit must select all results for {tool}"
+                "omitted limit must remain admissible for {tool}"
             );
             supplied["limit"] = json!(0);
             assert!(

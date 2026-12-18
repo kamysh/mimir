@@ -14,6 +14,17 @@ Its semantic availability report applies to the belief search. Procedure
 matching uses text, so a provider failure can leave useful procedures and
 lexical belief matches in the same reply.
 
+An agent preparing a migration can request prior approaches and the
+outcomes observed for them.
+
+Returning only the recommended approach is shorter but hides the
+evidence behind the choice.
+
+The caller wants both applicable beliefs and procedures worth trying. A single list
+sorted by one similarity measure would obscure the basis for recommending a
+procedure. `PatternObservation` carries its own metadata, estimate and provenance.
+`Output` keeps the semantic search report visible alongside the recommendations.
+
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.LearningContextProtocol where
@@ -135,7 +146,7 @@ selectPatterns unicode request candidates =
 
 ## Associate assessments with the returned beliefs
 
-The [assessment read](LearningContext.agda) selects active contributions
+The [assessment read](LearningContext.lagda.md) selects active contributions
 from the named project for the returned beliefs. It groups them by belief,
 scope, and rubric. Groups follow the returned belief order, then scope
 and rubric within each belief. The belief and procedure count imposes no
@@ -147,15 +158,15 @@ state unchanged. Reading a procedure records no use or outcome. A failed
 database read or an invalid stored assessment produces an error so it cannot
 appear as a successful empty result.
 
-[The dispatcher and its read-only proof](ApplicationProtocol.agda) compose
-the stages. [The reply encoder](ApplicationOutput.agda) projects the typed
+[The dispatcher and its read-only proof](ApplicationProtocol.lagda.md) compose
+the stages. [The reply encoder](ApplicationOutput.lagda.md) projects the typed
 results. [The Rust service](../../crates/core/src/learning.rs) implements
 selection and [the store](../../crates/core/src/store/learning.rs) reads the
 underlying outcomes and assessments.
 
 ```agda
-module Run (ops : R.F32) (unicode : R.Unicode) (textBefore : Text → Text → Bool) where
-  module Retrieve = Retrieval.Run ops unicode
+module Run (unicode : R.Unicode) (textBefore : Text → Text → Bool) where
+  module Retrieve = Retrieval.Run unicode
 
   begin : Request → State
   begin request with Context.admitted (Request.project request) (Request.limit request)
@@ -164,6 +175,14 @@ module Run (ops : R.F32) (unicode : R.Unicode) (textBefore : Text → Text → B
     (Request.context request) (Request.limit request) (just (Request.project request)) nothing
     (Request.embeddingsEnabled request)))
 
+```
+
+Read the next state with two cases in mind. The retrieval may contain useful matches
+even when semantic ranking was unavailable. A later assessment lookup can also fail
+independently. Follow `finishAssessments` and `advance` to see where the evidence
+joins the selected patterns and which earlier result must travel with it.
+
+```agda
   afterRetrieval : Request → Retrieval.State → State
   afterRetrieval request (Retrieval.finished beliefs) = patternResults request beliefs
   afterRetrieval request (Retrieval.failed error) = failed error

@@ -89,9 +89,7 @@ impl AgeStore {
 
     pub(crate) async fn propagate_locked(&self, seed_id: Uuid) -> Result<Vec<(Uuid, Probability)>> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let result = self.propagate_in(&tx, seed_id).await?;
         tx.commit().await?;
         Ok(result)
@@ -99,9 +97,7 @@ impl AgeStore {
 
     pub(crate) async fn decay_locked(&self, factor: f64, project: Option<&str>) -> Result<usize> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let beliefs = match project {
             Some(project) => {
                 self.list_beliefs_by_project_on(tx.client(), project)
@@ -150,9 +146,7 @@ impl AgeStore {
     ) -> Result<Vec<DocumentChunk>> {
         validate_document_batch(path, chunks, vectors)?;
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let old = self
             .get_chunk_ids_for_document_on(tx.client(), path)
             .await?;
@@ -206,9 +200,7 @@ impl AgeStore {
 
     pub async fn clear_document(&self, path: &str) -> Result<usize> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let old = self
             .get_chunk_ids_for_document_on(tx.client(), path)
             .await?;
@@ -256,6 +248,7 @@ fn validate_document_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isolation::SeedLegacyBeliefs;
     #[allow(dead_code)] // Test-only adapter for the shared integration guard.
     mod isolation {
         use crate as mimir_core;
@@ -263,6 +256,252 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/support/isolation.rs"
         ));
+    }
+
+    #[test]
+    fn unscoped_batch_preserves_per_seed_order_on_all_four_node_graphs() {
+        let nodes = [1, 2, 3, 4].map(Uuid::from_u128);
+        // Compare with a separate fixed point for each seed. Include cycles,
+        // shared descendants, reversed seed priority and isolated nodes.
+        for mask in 0u32..(1 << 12) {
+            let mut links = HashMap::<Uuid, Vec<Uuid>>::new();
+            let mut bit = 1;
+            for &from in &nodes {
+                for &to in &nodes {
+                    if from != to {
+                        if mask & bit != 0 {
+                            links.entry(from).or_default().push(to);
+                        }
+                        bit <<= 1;
+                    }
+                }
+            }
+            for seeds in [[nodes[0], nodes[1]], [nodes[1], nodes[0]]] {
+                let mut expected = Vec::new();
+                for seed in seeds {
+                    let mut reached = std::collections::BTreeSet::from([seed]);
+                    loop {
+                        let before = reached.len();
+                        for (from, children) in &links {
+                            if reached.contains(from) {
+                                reached.extend(children.iter().copied());
+                            }
+                        }
+                        if reached.len() == before {
+                            break;
+                        }
+                    }
+                    for id in reached {
+                        if !seeds.contains(&id) && !expected.contains(&id) {
+                            expected.push(id);
+                        }
+                    }
+                }
+                assert_eq!(
+                    crate::unscoped_descendants(&seeds, links.clone()),
+                    expected,
+                    "mask {mask}"
+                );
+            }
+        }
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn retrieval_refreshes_after_provider_then_pins_one_snapshot() -> Result<()> {
+        struct Writer {
+            reader: std::sync::Arc<tokio::sync::Mutex<tokio_postgres::Client>>,
+            store: AgeStore,
+            project: String,
+        }
+        impl crate::embed::EmbeddingProvider for Writer {
+            fn embed<'a>(&'a self, _: &'a [String]) -> crate::embed::EmbedFuture<'a> {
+                Box::pin(async move {
+                    assert!(self.reader.try_lock().is_ok());
+                    self.store
+                        .insert_belief(&Belief::new_in_project(
+                            "snapshot during provider".into(),
+                            0.7,
+                            0.7,
+                            self.project.clone(),
+                        )?)
+                        .await?;
+                    anyhow::bail!("forced provider failure")
+                })
+            }
+        }
+        let config = isolation::fixture().database_config();
+        let connect =
+            async || AgeStore::new(crate::db::connect(&config).await?, config.dbname.clone());
+        let project = format!("snapshot-{}", Uuid::new_v4());
+        let store = connect().await?;
+        let writer = connect().await?;
+        let provider = Writer {
+            reader: store.client.clone(),
+            store: connect().await?,
+            project: project.clone(),
+        };
+        let service = crate::MimirService {
+            store,
+            inference: crate::InferenceEngine::new(),
+            embeddings: Some(Box::new(provider)),
+            retirement_grace_hours: None,
+        };
+        let seed = writer
+            .insert_belief(&Belief::new_in_project(
+                "snapshot seed".into(),
+                0.7,
+                0.7,
+                project.clone(),
+            )?)
+            .await?
+            .id;
+        let read = service.with_retrieval("snapshot", Some(&project), async |client, rows| {
+            assert!(rows
+                .beliefs
+                .iter()
+                .any(|b| b.content == "snapshot during provider"));
+            let late = writer
+                .insert_belief(&Belief::new_in_project(
+                    "snapshot late".into(),
+                    0.7,
+                    0.7,
+                    project.clone(),
+                )?)
+                .await?
+                .id;
+            writer
+                .insert_edge(&Edge::new(seed, late, EdgeType::Supports, 0.7)?)
+                .await?;
+            let view = service
+                .store
+                .list_beliefs_by_project_on(client, &project)
+                .await?;
+            assert!(!view.iter().any(|b| b.id == late));
+            let answer = service
+                .rank_snapshot(client, "snapshot", 10, Some(&project), None, rows)
+                .await?;
+            assert!(answer.beliefs.iter().any(|b| b.id == seed));
+            assert!(!answer.beliefs.iter().any(|b| b.id == late));
+            Ok(late)
+        });
+        let late = tokio::time::timeout(std::time::Duration::from_secs(30), read).await??;
+        let blank = service.query_relevant("", 10, Some(&project), None).await?;
+        assert!(blank.beliefs.is_empty());
+        // Repeat the same lexical search without another provider-side insert.
+        let mut service = service;
+        service.embeddings = None;
+        let next = service
+            .query_relevant("snapshot", 10, Some(&project), None)
+            .await?;
+        assert!(next.beliefs.iter().any(|b| b.id == late));
+        writer.delete_project(&project).await?;
+        Ok(())
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn unscoped_batch_matches_individual_database_closures() -> Result<()> {
+        let config = isolation::fixture().database_config();
+        let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
+        let project = format!("retrieval-{}", Uuid::new_v4());
+        let mut ids = Vec::new();
+        for n in 0..7 {
+            ids.push(
+                store
+                    .insert_belief(&Belief::new_in_project(
+                        format!("path {n}"),
+                        0.6,
+                        0.6,
+                        project.clone(),
+                    )?)
+                    .await?
+                    .id,
+            );
+        }
+        for (a, b, label) in [
+            (0, 2, EdgeType::Supports),
+            (2, 3, EdgeType::Causes),
+            (3, 4, EdgeType::Defeats),
+            (1, 4, EdgeType::Supports),
+            (1, 5, EdgeType::Causes),
+            (0, 6, EdgeType::Contradicts),
+        ] {
+            store
+                .insert_edge(&Edge::new(ids[a], ids[b], label, 0.7)?)
+                .await?;
+        }
+        let links = store.retrieval_links().await?;
+        for seeds in [[ids[0], ids[1]], [ids[1], ids[0]]] {
+            let mut seen = HashSet::from(seeds);
+            let mut expected = vec![];
+            for seed in seeds {
+                for row in store.get_downstream_beliefs(seed).await? {
+                    if seen.insert(row.id) {
+                        expected.push(row.id);
+                    }
+                }
+            }
+            assert_eq!(expected.len(), 4);
+            assert!(!expected.contains(&ids[6]));
+            assert_eq!(crate::unscoped_descendants(&seeds, links.clone()), expected);
+        }
+        store.delete_project(&project).await?;
+        Ok(())
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn backfill_rechecks_selection_and_rolls_back_a_late_failure() -> Result<()> {
+        let config = isolation::fixture().database_config();
+        let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
+        let project = format!("backfill-fixture-{}", Uuid::new_v4());
+        let mut ids = Vec::new();
+        for label in ["one", "two"] {
+            ids.push(
+                store
+                    .insert_belief(&Belief::new_in_project(
+                        label.into(),
+                        0.8,
+                        0.7,
+                        project.clone(),
+                    )?)
+                    .await?
+                    .id,
+            );
+        }
+        let before = store.missing_vectors().await?;
+        let mut batch: Vec<_> = before
+            .clone()
+            .into_iter()
+            .map(|(id, text)| (id, text, vec![1.0, 0.0]))
+            .collect();
+        ensure!(
+            ids.iter().all(|id| before.contains_key(id)),
+            "missing selection lost its sources"
+        );
+        batch.last_mut().unwrap().2.clear();
+        ensure!(
+            store.publish_missing_vectors(&batch).await.is_err(),
+            "empty vector accepted"
+        );
+        ensure!(
+            store.missing_vectors().await? == before,
+            "part of a failed backfill became visible"
+        );
+        batch.last_mut().unwrap().2 = vec![1.0, 0.0];
+        store.delete_belief(ids[0]).await?;
+        ensure!(
+            store.publish_missing_vectors(&batch).await.is_err(),
+            "deleted source accepted"
+        );
+        let stored = store.list_embedded_belief_ids().await?;
+        ensure!(
+            ids.iter().all(|id| !stored.contains(id)),
+            "revoked batch published vectors"
+        );
+        store.delete_belief(ids[1]).await?;
+        Ok(())
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
@@ -295,9 +534,7 @@ mod tests {
             targets.push(target.id);
         }
         let threshold = Probability::new(0.3)?;
-        let recent = store
-            .sweep_defeated(Some(&project), threshold, chrono::Duration::hours(1))
-            .await?;
+        let recent = store.sweep_defeated(Some(&project), threshold, 1.0).await?;
         ensure!(recent == 0, "new defeats must receive the configured grace");
         if let Ok(mut client) = store.client.try_lock() {
             let fixture = client.transaction().await?;
@@ -317,9 +554,7 @@ mod tests {
         } else {
             anyhow::bail!("retirement fixture client unexpectedly in use");
         }
-        let result = store
-            .sweep_defeated(Some(&project), threshold, chrono::Duration::zero())
-            .await;
+        let result = store.sweep_defeated(Some(&project), threshold, 0.0).await;
         let error = store
             .client
             .lock()
@@ -340,12 +575,7 @@ mod tests {
                 "retirement rollback must restore every target"
             );
         }
-        ensure!(
-            store
-                .sweep_defeated(Some(&project), threshold, chrono::Duration::zero())
-                .await?
-                == 2
-        );
+        ensure!(store.sweep_defeated(Some(&project), threshold, 0.0).await? == 2);
         Ok(())
     }
 
@@ -665,7 +895,7 @@ mod tests {
         let path = path.to_str().unwrap();
         std::fs::write(path, "# Retention\nKeep backups for 30 days.\n").unwrap();
         let belief = service
-            .add_belief_in_project(
+            .seed_legacy_belief_in_project(
                 "Keep backups for 30 days.",
                 0.5,
                 0.0,
@@ -784,6 +1014,142 @@ mod tests {
             .unwrap();
         assert_eq!(child.parent_id, Some(published[0].id));
         assert_eq!(service.clear_document(path).await.unwrap(), 2);
+        // The fixture also owns the legacy belief and its two-dimensional vector.
+        assert!(service.delete_belief(belief.id).await.unwrap());
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn all_belief_creation_helpers_require_prepared_support() -> Result<()> {
+        use crate::graph::MemoryType;
+        struct Provider(Option<Vec<f32>>);
+        impl crate::embed::EmbeddingProvider for Provider {
+            fn embed<'a>(&'a self, texts: &'a [String]) -> crate::embed::EmbedFuture<'a> {
+                Box::pin(async move {
+                    let vector = self.0.as_ref().context("fixture embedding failed")?;
+                    Ok(vec![vector.clone(); texts.len()])
+                })
+            }
+        }
+        async fn create(
+            service: &crate::MimirService,
+            kind: &str,
+            project: &str,
+            passage: Uuid,
+        ) -> Result<Belief> {
+            let content = format!("{project}: backups are kept for 30 days");
+            match kind {
+                "global" => {
+                    service
+                        .add_belief(&content, 0.6, 0.3, MemoryType::Fact, passage)
+                        .await
+                }
+                "project" => {
+                    service
+                        .add_belief_in_project(
+                            &content,
+                            0.6,
+                            0.3,
+                            project,
+                            MemoryType::Fact,
+                            passage,
+                        )
+                        .await
+                }
+                "independent" => {
+                    service
+                        .add_independent_belief(
+                            Belief::new_in_project(content, 0.6, 0.3, project.into())?,
+                            &crate::learning::IndependentProvenance {
+                                basis: crate::learning::IndependentBasis::Document,
+                                reference: "fixture retention policy".into(),
+                            },
+                            passage,
+                        )
+                        .await
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut service = crate::MimirService::connect(&crate::config::Config {
+            database: isolation::fixture().database_config(),
+            embeddings: None,
+            llm: None,
+            judge: None,
+            email: None,
+            retirement: None,
+        })
+        .await?;
+        let project = format!("helper-publication-{}", Uuid::new_v4());
+        let path = format!("/fixture/{project}.md");
+        let chunks = [
+            DocumentChunk::new(
+                path.clone(),
+                vec![],
+                "Backups are kept for 30 days.".into(),
+                None,
+                None,
+            ),
+            DocumentChunk::new(
+                path.clone(),
+                vec![],
+                "An unselected similar passage.".into(),
+                None,
+                None,
+            ),
+        ];
+        let passages = service
+            .store
+            .replace_document(&path, &chunks, &[vec![1.0, 0.0], vec![1.0, 0.0]])
+            .await?;
+        let kinds = ["global", "project", "independent"];
+        for configuration in [
+            None,
+            Some(None),
+            Some(Some(vec![])),
+            Some(Some(vec![f32::NAN])),
+        ] {
+            service.embeddings = configuration.map(|vector| {
+                Box::new(Provider(vector)) as Box<dyn crate::embed::EmbeddingProvider>
+            });
+            for kind in kinds {
+                let error = create(&service, kind, &project, passages[0].id)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("No belief was saved")
+                        || format!("{error:#}").contains("no belief was saved")
+                );
+                assert!(!service
+                    .store
+                    .list_beliefs()
+                    .await?
+                    .iter()
+                    .any(|belief| belief.content.contains(&project)));
+            }
+        }
+        service.embeddings = Some(Box::new(Provider(Some(vec![1.0, 0.0]))));
+        for kind in kinds {
+            let saved = create(&service, kind, &project, passages[0].id).await?;
+            assert_eq!(saved.probability.value(), 0.6);
+            assert_eq!(saved.confidence.value(), 0.3);
+            assert_eq!(
+                service.store.get_evidence_for_beliefs(&[saved.id]).await?,
+                vec![(saved.id, passages[0].id, 0.0)]
+            );
+            let client = service.store.client.lock().await;
+            assert!(client
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM belief_embeddings WHERE belief_id=$1)",
+                    &[&saved.id]
+                )
+                .await?
+                .get::<_, bool>(0));
+            drop(client);
+            assert!(service.delete_belief(saved.id).await?);
+        }
+        service.clear_document(&path).await?;
+        Ok(())
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]

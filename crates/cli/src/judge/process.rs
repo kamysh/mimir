@@ -1,9 +1,13 @@
-//! Complete model I/O, bounded diagnostics, and owned subprocess cleanup.
+//! Complete model I/O and owned subprocess cleanup.
 use anyhow::{anyhow, Result};
 use std::path::Path;
 use std::process::Stdio;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
+
+tokio::task_local! {
+    pub(super) static CANCELLATION: tokio::sync::watch::Receiver<bool>;
+}
 
 pub struct Output {
     pub stdout: Vec<u8>,
@@ -55,7 +59,7 @@ async fn read_diagnostic<R: AsyncRead + Unpin>(mut reader: R) -> Result<Vec<u8>>
 
 /// A nonzero harness exit carrying both captured streams: `output` (stdout,
 /// where result envelopes land) for classification and `diagnostic` (stderr)
-/// for the human-readable failure text.
+/// for explicit diagnostic inspection and failed-review transcript storage.
 #[derive(Debug)]
 pub struct HarnessExit {
     pub code: Option<i32>,
@@ -64,15 +68,9 @@ pub struct HarnessExit {
 }
 impl std::fmt::Display for HarnessExit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Enough to include a provider error envelope's classification
-        // fields (api_error, api_error_status, result).
-        let diagnostic: String = self.diagnostic.chars().take(4000).collect();
-        let output: String = self.output.chars().take(4000).collect();
-        write!(
-            f,
-            "harness exited with status {:?}: {diagnostic} {output}",
-            self.code
-        )
+        // Complete streams belong to the failed-review transcript, not every
+        // status line, notification and error-chain rendering.
+        write!(f, "harness exited with status {:?}", self.code)
     }
 }
 impl std::error::Error for HarnessExit {}
@@ -114,7 +112,7 @@ pub async fn run(program: &str, args: &[String], cwd: &Path, input: &[u8]) -> Re
         .stderr
         .take()
         .ok_or_else(|| anyhow!("harness stderr unavailable"))?;
-    let outcome = async {
+    let work = async {
         let write = async move {
             stdin.write_all(input).await?;
             stdin.shutdown().await?;
@@ -131,16 +129,8 @@ pub async fn run(program: &str, args: &[String], cwd: &Path, input: &[u8]) -> Re
         let exit = child.child.wait().await?;
         child.group = None;
         if !exit.success() {
-            let diagnostic: String = String::from_utf8_lossy(&stderr)
-                .trim()
-                .chars()
-                .take(65536)
-                .collect();
-            let output: String = String::from_utf8_lossy(&stdout)
-                .trim()
-                .chars()
-                .take(65536)
-                .collect();
+            let diagnostic = String::from_utf8_lossy(&stderr).into_owned();
+            let output = String::from_utf8_lossy(&stdout).into_owned();
             return Err(HarnessExit {
                 code: exit.code(),
                 output,
@@ -149,8 +139,15 @@ pub async fn run(program: &str, args: &[String], cwd: &Path, input: &[u8]) -> Re
             .into());
         }
         Ok::<_, anyhow::Error>(Output { stdout })
-    }
-    .await;
+    };
+    let outcome = match CANCELLATION.try_with(Clone::clone) {
+        Ok(mut stop) => tokio::select! {
+            biased;
+            _ = stop.wait_for(|stop| *stop) => Err(super::attempt_control::Superseded.into()),
+            result = work => result,
+        },
+        Err(_) => work.await,
+    };
     if child.group.is_some() {
         child.kill_group();
         let reaped = child.child.wait().await.is_ok();
@@ -165,6 +162,29 @@ pub async fn run(program: &str, args: &[String], cwd: &Path, input: &[u8]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_process_keeps_complete_streams_without_flooding_summary() {
+        let script = "cat; printf '\\nstdout-end\\n'; head -c 70000 /dev/zero | tr '\\0' e >&2; printf '\\nstderr-end\\n' >&2; exit 7";
+        let input = vec![b'x'; 70000];
+        let error = run(
+            "sh",
+            &["-c".into(), script.into()],
+            Path::new("/tmp"),
+            &input,
+        )
+        .await
+        .err()
+        .expect("nonzero exit");
+        let exit = error.downcast_ref::<HarnessExit>().unwrap();
+        assert_eq!(exit.code, Some(7));
+        assert_eq!(exit.output, format!("{}\nstdout-end\n", "x".repeat(70000)));
+        assert_eq!(
+            exit.diagnostic,
+            format!("{}\nstderr-end\n", "e".repeat(70000))
+        );
+        assert_eq!(error.to_string(), "harness exited with status Some(7)");
+    }
 
     #[tokio::test]
     async fn stdout_and_stderr_are_both_retained_completely() {

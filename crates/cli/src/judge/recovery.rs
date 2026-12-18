@@ -1,6 +1,6 @@
 use super::state::{Remedy, RepairCase};
 use mimir_core::learning::ExperienceState;
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{collections::VecDeque, time::Duration};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -30,8 +30,8 @@ impl std::error::Error for ProviderReset {}
 #[derive(Clone, Debug)]
 pub(super) enum Next {
     Scan,
+    Reload,
     WorkEvent,
-    Lock(PathBuf),
     Reconnect,
     Provider(Duration),
     Correct { code: &'static str, action: String },
@@ -72,11 +72,22 @@ impl Obstacle {
                 "The judge stopped on a fresh attempt. Choose a working backend or restore its account.", detail),
             Self::Tool(detail) => RepairCase::new(Remedy::RestoreClient,
                 "The review tool failed on a fresh attempt. Restore it or select a compatible MCP server.", detail),
-            Self::NoSubmission(detail) => RepairCase::new(Remedy::EditReview,
-                "The judge finished a fresh attempt without submitting a review. Supply or correct the review.", detail),
+            Self::NoSubmission(detail) => {
+                let mut case = RepairCase::new(Remedy::EditReview,
+                    "The judge returned no review. Retry from the original evidence to prepare a draft.", detail);
+                case.missing_finding = true;
+                case
+            },
         };
         Resolution::Repair(case)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Preparation {
+    Ordinary,
+    Provisional,
+    AfterAnswer,
 }
 
 #[derive(Clone, Debug)]
@@ -85,17 +96,48 @@ pub(super) struct Entry {
     pub revision: i64,
     pub prior_review: i64,
     pub project: String,
+    pub discussion: Option<Box<super::mailbox::Discussion>>,
+    pub preparation: Preparation,
     pub fresh: bool,
     pub task: Task,
 }
 
 impl Entry {
+    // Only preparation can use a confirmed pending row immediately.
+    pub fn pending_resolution(&self) -> Option<Resolution> {
+        match &self.task {
+            Task::Prepare => None,
+            Task::VerifySource => Some(Resolution::Requeue(Self {
+                task: Task::Prepare,
+                ..self.clone()
+            })),
+            Task::VerifyOutcome(obstacle) => {
+                Some(obstacle.clone().after_pending_read(self.clone()))
+            }
+        }
+    }
+
+    // A failed initial read earns one verification turn. A failed
+    // verification needs read access restored before any more model work.
+    pub fn failed_read(&self, detail: String) -> Resolution {
+        match self.task {
+            Task::Prepare => Resolution::Requeue(Self { task: Task::VerifySource, ..self.clone() }),
+            Task::VerifySource | Task::VerifyOutcome(_) => Resolution::Repair(RepairCase::new(
+                Remedy::RestoreRead,
+                "The review result could not be read. Restore source access and verify the revision.",
+                detail,
+            )),
+        }
+    }
+
     pub fn first(state: &ExperienceState) -> Self {
         Self {
             id: state.experience.id,
             revision: state.revision,
             prior_review: state.review_revision,
             project: state.experience.project.clone(),
+            discussion: None,
+            preparation: Preparation::Ordinary,
             fresh: false,
             task: Task::Prepare,
         }
@@ -114,6 +156,8 @@ impl Entry {
 pub(super) struct Session {
     pub transcripts: super::transcript::Pending,
     pub ready: VecDeque<Entry>,
+    pub retry_yielded: bool,
+    pub cycle: mimir_core::judge_coordination::ReviewCycle,
     scope: Option<(String, u16, String, String, Option<String>)>,
 }
 
@@ -129,7 +173,55 @@ impl Session {
         );
         if self.scope.as_ref() != Some(&scope) {
             self.ready.clear();
+            self.cycle.clear();
+            self.retry_yielded = false;
             self.scope = Some(scope);
         }
+    }
+}
+
+#[test]
+fn failed_reads_keep_the_pin_and_stop_after_verification() {
+    let entry = Entry {
+        id: Uuid::new_v4(),
+        project: "test".into(),
+        revision: 6,
+        prior_review: 4,
+        preparation: Preparation::Ordinary,
+        discussion: None,
+        fresh: true,
+        task: Task::Prepare,
+    };
+    let Resolution::Requeue(mut verify) = entry.failed_read("offline".into()) else {
+        panic!("missing verification")
+    };
+    assert!(matches!(verify.task, Task::VerifySource));
+    let Some(Resolution::Requeue(retry)) = verify.pending_resolution() else {
+        panic!("a restored source must return to the queue")
+    };
+    assert_eq!(
+        (retry.id, retry.revision, retry.prior_review),
+        (entry.id, entry.revision, entry.prior_review)
+    );
+    assert!(retry.pending_resolution().is_none());
+    assert_eq!(
+        (
+            verify.id,
+            verify.revision,
+            verify.prior_review,
+            verify.fresh
+        ),
+        (entry.id, entry.revision, entry.prior_review, entry.fresh)
+    );
+    for task in [
+        Task::VerifySource,
+        Task::VerifyOutcome(Obstacle::Tool("lost".into())),
+    ] {
+        verify.task = task;
+        let Resolution::Repair(case) = verify.failed_read("read failed".into()) else {
+            panic!("verification must stop")
+        };
+        assert!(matches!(case.remedy, Remedy::RestoreRead));
+        assert_eq!(case.detail, "read failed");
     }
 }

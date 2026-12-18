@@ -1,16 +1,23 @@
+#[cfg(test)]
+use super::recovery::Session;
 use super::{
+    attempt_control::{Control, Superseded},
     cases,
     config::RuntimeConfig,
+    lifecycle::{self, Mail, Phase, Scan},
+    mailbox::{PreparedReview, Reply},
     mcp::{CandidateConflict, Client, McpApplicationError, UndeclaredBeliefCandidate},
     notification,
-    recovery::{Entry, Next, Obstacle, Resolution, Session, Task},
+    recovery::{Entry, Next, Obstacle, Preparation, Resolution, Task},
     repair,
     state::{
         self, DeferredReview, FailureDiagnostic, Remedy, RepairCase, Report, SourceFailure, State,
     },
+    PREPARE_REVIEW_TOOL,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::Timelike;
+use mimir_core::judge_coordination::PublicationReply;
 use mimir_core::learning::{ExperienceState, Review};
 use mimir_core::validation::{Code, Refusal, RefusalKind, Segment};
 use serde_json::{json, Value};
@@ -18,11 +25,31 @@ use std::future::Future;
 use std::pin::Pin;
 use uuid::Uuid;
 
-#[cfg_attr(not(test), allow(dead_code))] // Step 6/7 adapters will construct actions.
 pub enum Action {
-    Tool { name: String, arguments: Value },
-    RejectedTool { name: String, source: SourceFailure },
-    Done,
+    Review {
+        rationale: String,
+        changes: Value,
+    },
+    Tool {
+        name: String,
+        arguments: Value,
+    },
+    RejectedTool {
+        name: String,
+        source: SourceFailure,
+    },
+    CompletionClaim {
+        explanation: String,
+    },
+    Question {
+        need: Option<super::interaction::Need>,
+        recipient: super::interaction::Audience,
+        question: String,
+        context: String,
+    },
+    RejectedMessage {
+        source: SourceFailure,
+    },
 }
 
 #[derive(Debug)]
@@ -46,6 +73,15 @@ macro_rules! input_ensure {
 
 /// Backends request operations; only the host owns the MCP client and scope.
 pub trait Backend {
+    /// Begin from the pinned source, never from an interrupted conversation.
+    fn restart(&mut self);
+    fn has_pending(&self) -> bool;
+    fn ownership_checks(&self, _first: &Action) -> Vec<Ownership> {
+        Vec::new()
+    }
+    fn owns_process(&self) -> bool {
+        false
+    }
     fn next<'a>(
         &'a mut self,
         selected: &'a ExperienceState,
@@ -54,9 +90,62 @@ pub trait Backend {
     ) -> Pin<Box<dyn Future<Output = Result<Action>> + Send + 'a>>;
 }
 
-/// No live provider adapter exists in Step 5. Tests inject a deterministic backend.
+pub struct Ownership {
+    index: usize,
+    id: String,
+    global_allowed: bool,
+}
+
+pub(super) fn ownership(index: usize, action: &Action) -> Option<Ownership> {
+    let Action::Tool { name, arguments } = action else {
+        return None;
+    };
+    if !matches!(
+        name.as_str(),
+        "get_belief" | "explain_belief" | "query_intervention"
+    ) {
+        return None;
+    }
+    Some(Ownership {
+        index,
+        id: arguments["id"].as_str()?.into(),
+        global_allowed: name == "get_belief",
+    })
+}
+
+async fn check_ownership(
+    client: &mut Client,
+    selected: &ExperienceState,
+    checks: Vec<Ownership>,
+) -> Result<()> {
+    for check in checks {
+        let source = client.tool("get_belief", json!({"id":check.id})).await?;
+        ensure!(
+            source.get("status").is_none(),
+            "Unable to verify evidence ownership. Check the evidence service."
+        );
+        if source["project"] != selected.experience.project
+            && !(check.global_allowed && source.get("project").is_some_and(Value::is_null))
+        {
+            let path = if check.index == 0 {
+                "message".to_owned()
+            } else {
+                format!("following_messages[{}]", check.index - 1)
+            };
+            return Err(Refusal::invalid(Code::WrongIdentity, vec![Segment::Key("id".into())],
+                format!("{path}.arguments_json.id: use a belief from the selected project. Global beliefs can only be read with get_belief.")).into());
+        }
+    }
+    Ok(())
+}
+
+/// Missing adapters enter the normal backend recovery path.
 pub struct UnavailableBackend;
 impl Backend for UnavailableBackend {
+    fn restart(&mut self) {}
+    fn has_pending(&self) -> bool {
+        false
+    }
     fn next<'a>(
         &'a mut self,
         _selected: &'a ExperienceState,
@@ -67,7 +156,7 @@ impl Backend for UnavailableBackend {
     }
 }
 
-fn parse_state(value: Value) -> Result<ExperienceState> {
+pub(super) fn parse_state(value: Value) -> Result<ExperienceState> {
     serde_json::from_value(value.clone()).map_err(|error| {
         state::SourceFailure::json(
             "invalid experience state",
@@ -91,7 +180,45 @@ async fn visible_belief(client: &mut Client, id: &str, project: &str) -> Result<
         .parse()
         .map_err(|_| InputRejected("invalid belief id".into()))?;
     let belief = client.tool("get_belief", json!({"id":id})).await?;
-    Ok(!belief.is_null() && (belief["project"] == project || belief["project"].is_null()))
+    Ok(!belief.is_null()
+        && (belief["project"] == project || belief.get("project").is_some_and(Value::is_null)))
+}
+
+pub(super) fn model_review(
+    selected: &ExperienceState,
+    args: &Value,
+    reviewer: &str,
+) -> Result<Review> {
+    input_ensure!(
+        args["expected_review_revision"].as_i64() == Some(selected.review_revision),
+        "stale review token"
+    );
+    mimir_core::json_input::require_named_records("review", &args["review"])?;
+    let mut review: Review = serde_json::from_value(args["review"].clone()).map_err(|error| {
+        state::SourceFailure::json(
+            "invalid review arguments",
+            args["review"].to_string().as_bytes(),
+            error,
+        )
+    })?;
+    input_ensure!(
+        review.experience_id == selected.experience.id
+            && review.experience_revision == selected.revision,
+        "review is outside pinned revision"
+    );
+    review.reviewer = reviewer.into();
+    review.validate().map_err(|error| {
+        if error.is::<Refusal>() {
+            return error;
+        }
+        InputRejected(format!(
+            "{error}. {}",
+            super::evidence::guidance(&selected.experience)
+        ))
+        .into()
+    })?;
+    review.validate_recorded_evidence(&selected.experience)?;
+    Ok(review)
 }
 
 async fn scoped_tool(
@@ -99,6 +226,7 @@ async fn scoped_tool(
     selected: &ExperienceState,
     name: &str,
     mut args: Value,
+    control: Option<&mut Control>,
 ) -> Result<Value> {
     input_ensure!(args.is_object(), "tool arguments must be an object");
     let project = project_for(selected);
@@ -120,45 +248,19 @@ async fn scoped_tool(
                 let current = client.tool("get_experience", json!({"id":id})).await?;
                 let state = parse_state(current)?;
                 ensure!(
-                    state.experience.project == project,
-                    "experience moved outside selected project"
+                    state.experience.project == project
+                        && state.experience.id == selected.experience.id
+                        && state.revision == selected.revision
+                        && state.review_revision == selected.review_revision,
+                    "History no longer matches the selected experience, project or revision"
                 );
             }
         }
         "review_experience" => {
-            input_ensure!(
-                args["expected_review_revision"].as_i64() == Some(selected.review_revision),
-                "stale review token"
-            );
-            let mut review: Review =
-                serde_json::from_value(args["review"].clone()).map_err(|error| {
-                    state::SourceFailure::json(
-                        "invalid review arguments",
-                        args["review"].to_string().as_bytes(),
-                        error,
-                    )
-                })?;
-            input_ensure!(
-                review.experience_id == selected.experience.id
-                    && review.experience_revision == selected.revision,
-                "review is outside pinned revision"
-            );
-            // The model never chooses reviewer identity.
-            review.reviewer = "mimir-judge".into();
-            review.validate().map_err(|error| {
-                if error.is::<Refusal>() {
-                    return error;
-                }
-                InputRejected(format!(
-                    "{error}. {}",
-                    super::evidence::guidance(&selected.experience)
-                ))
-                .into()
-            })?;
             // Source validation needs PostgreSQL-assigned item IDs and resolved
             // assessment keys. The service performs it after allocation, inside
             // the review transaction; the judge forwards the raw keyed input.
-            args["review"] = serde_json::to_value(review)?;
+            args["review"] = serde_json::to_value(model_review(selected, &args, "mimir-judge")?)?;
         }
         "query_relevant" | "query_learning_context" | "query_document" | "get_contradictions" => {
             input_ensure!(
@@ -184,7 +286,8 @@ async fn scoped_tool(
             if name == "get_belief" {
                 input_ensure!(
                     !source.is_null()
-                        && (source["project"] == project || source["project"].is_null()),
+                        && (source["project"] == project
+                            || source.get("project").is_some_and(Value::is_null)),
                     "belief is outside selected project"
                 );
                 return Ok(source);
@@ -217,7 +320,44 @@ async fn scoped_tool(
         }
         _ => return Err(InputRejected("tool is not allowed for judge".into()).into()),
     }
-    let mut value = client.tool(name, args).await?;
+    let result = match control.filter(|_| name == "review_experience") {
+        Some(control) => {
+            let submission = control.submit().await?;
+            let result = client.tool(name, args).await;
+            let refusal = match &result {
+                Ok(reply) if reply["status"] == "needs_correction" => {
+                    serde_json::from_value(reply["fault"].clone()).ok()
+                }
+                Err(error) => error
+                    .downcast_ref::<McpApplicationError>()
+                    .map(|error| error.0.clone())
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<CandidateConflict>()
+                            .map(|error| error.0.clone())
+                    })
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<UndeclaredBeliefCandidate>()
+                            .map(|error| error.0.clone())
+                    }),
+                _ => None,
+            };
+            if let Some(fault) = refusal {
+                control
+                    .reply(submission, PublicationReply::RefusedWithoutWrite(fault))
+                    .await?;
+            } else if result
+                .as_ref()
+                .is_ok_and(|reply| reply["status"] == "needs_correction")
+            {
+                bail!("submission refusal did not contain a typed fault; read back the review");
+            }
+            result
+        }
+        None => client.tool(name, args).await,
+    };
+    let mut value = result?;
     if matches!(
         value["status"].as_str(),
         Some("needs_input" | "needs_correction")
@@ -227,7 +367,10 @@ async fn scoped_tool(
     if name == "get_experience" {
         let state = parse_state(value.clone())?;
         ensure!(
-            state.experience.project == project && state.experience.id == selected.experience.id,
+            state.experience.project == project
+                && state.experience.id == selected.experience.id
+                && state.revision == selected.revision
+                && state.review_revision == selected.review_revision,
             "MCP returned out-of-scope experience"
         );
     }
@@ -243,9 +386,9 @@ async fn scoped_tool(
                     .ok_or_else(|| anyhow!("invalid belief search result"))?
             };
             ensure!(
-                beliefs
-                    .iter()
-                    .all(|b| b["project"] == project || b["project"].is_null()),
+                beliefs.iter().all(
+                    |b| b["project"] == project || b.get("project").is_some_and(Value::is_null)
+                ),
                 "MCP returned out-of-scope beliefs"
             );
         }
@@ -257,13 +400,10 @@ async fn scoped_tool(
                 .as_array()
                 .ok_or_else(|| anyhow!("invalid learning context"))?;
             ensure!(
-                beliefs
-                    .iter()
-                    .all(|b| b["project"] == project || b["project"].is_null())
-                    && patterns
-                        .iter()
-                        .all(|p| p["pattern"]["project"] == project
-                            || p["pattern"]["project"].is_null()),
+                beliefs.iter().all(
+                    |b| b["project"] == project || b.get("project").is_some_and(Value::is_null)
+                ) && patterns.iter().all(|p| p["pattern"]["project"] == project
+                    || p["pattern"].get("project").is_some_and(Value::is_null)),
                 "MCP returned out-of-scope learning context"
             );
         }
@@ -367,35 +507,7 @@ pub async fn run<B: Backend>(settings: &RuntimeConfig, state: &State, backend: &
     .0
 }
 
-pub(super) async fn run_selected<B: Backend>(
-    settings: &RuntimeConfig,
-    state: &State,
-    backend: &mut B,
-    target: Option<ExperienceState>,
-) -> Report {
-    run_queued(settings, state, backend, target, &mut Session::default())
-        .await
-        .0
-}
-
-pub(super) async fn run_queued<B: Backend>(
-    settings: &RuntimeConfig,
-    state: &State,
-    backend: &mut B,
-    target: Option<ExperienceState>,
-    session: &mut Session,
-) -> (Report, Next) {
-    run_batch(
-        settings,
-        state,
-        backend,
-        target,
-        session,
-        cases::Storage::Database,
-    )
-    .await
-}
-
+#[cfg(test)]
 async fn run_batch<B: Backend>(
     settings: &RuntimeConfig,
     state: &State,
@@ -417,6 +529,8 @@ async fn run_batch<B: Backend>(
         &mut attempts,
         &mut session.ready,
         storage,
+        None,
+        None,
     )
     .await;
     let next = match result {
@@ -462,28 +576,7 @@ async fn run_batch<B: Backend>(
     )
 }
 
-pub async fn setup_failure(
-    settings: &RuntimeConfig,
-    state: &State,
-    reason: &'static str,
-    error: &anyhow::Error,
-) -> (Report, Next) {
-    let mut report = Report::new("blocked", 0, 0, 0, 0, 0);
-    report.block_reason = Some(reason.into());
-    report.failure_detail = Some(format!("{error:#}"));
-    report.capture_source(error);
-    report.preserve_deferrals(state.path());
-    let next = Next::Correct {
-        code: reason,
-        action: format!("Select an available backend and account in [llm]. {error:#}"),
-    };
-    (
-        finish_report(settings, state, report, true, &next).await,
-        next,
-    )
-}
-
-async fn finish_report(
+pub(super) async fn finish_report(
     settings: &RuntimeConfig,
     state: &State,
     mut report: Report,
@@ -493,10 +586,14 @@ async fn finish_report(
     report.operator_needed =
         Some(matches!(next, Next::Correct { .. }) || !report.deferred_reviews.is_empty());
     report.recovery_action = Some(match next {
+        _ if report.block_reason.as_deref() == Some("invalid_judge_reply") => {
+            super::diagnose::INVALID_RETRY.into()
+        }
         Next::Scan if report.pending > 0 && report.deferred_reviews.is_empty() => {
             "The watcher will check the source again after the other ready reviews.".into()
         }
         Next::Scan => "The watcher continues with the next eligible review.".into(),
+        Next::Reload => "The watcher will reload configuration and reread pending work.".into(),
         Next::WorkEvent => "The watcher is subscribed to new or changed work.".into(),
         Next::Reconnect => {
             "The watcher will reconnect to PostgreSQL and read the queue again.".into()
@@ -505,7 +602,6 @@ async fn finish_report(
             format!("The provider requested a wait of {wait:?}. The watcher resumes automatically.")
         }
         Next::Correct { action, .. } => action.clone(),
-        Next::Lock(_) => "The watcher resumes when the current judge releases the lock.".into(),
     });
     report.stamp();
     if let Err(error) = state.record_incident(&report) {
@@ -523,25 +619,24 @@ async fn finish_report(
     report
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_inner<B: Backend>(
+pub(super) async fn close_confirmed(
     settings: &RuntimeConfig,
     state: &State,
-    backend: &mut B,
+    db: &tokio_postgres::Client,
+    held: &DeferredReview,
+) -> Result<()> {
+    state.confirm_review(held.id, held.revision)?;
+    notification::review_recovered(settings, state.path(), held)?;
+    cases::close(db, held).await.context(cases::Access)
+}
+
+pub(super) async fn load_deferrals(
+    settings: &RuntimeConfig,
+    state: &State,
+    client: &mut Client,
+    db: Option<&tokio_postgres::Client>,
     report: &mut Report,
-    target: Option<ExperienceState>,
-    attempts: &mut std::collections::HashMap<Uuid, super::transcript::Attempt>,
-    ready: &mut std::collections::VecDeque<Entry>,
-    storage: cases::Storage,
-) -> Result<Next> {
-    let mut client = Client::start(
-        &settings.judge.mcp_command,
-        &settings.judge.mcp_args,
-        &settings.path,
-    )
-    .await?;
-    // Production holds come from the database; unit MCP fixtures have no SQL server.
-    let db = storage.connect(&settings.core.database).await?;
+) -> Result<()> {
     let previous = state::read(state.path()).unwrap_or_else(|error| {
         eprintln!(
             "Could not read the previous judge report. Using PostgreSQL repair cases: {error:#}"
@@ -551,7 +646,7 @@ async fn run_inner<B: Backend>(
     let legacy = previous
         .as_ref()
         .filter(|old| old.guided_repair && !old.database_cases);
-    if let Some(db) = &db {
+    if let Some(db) = db {
         if let Some(old) = legacy {
             for held in &old.deferred_reviews {
                 if let Some(case) = &held.repair {
@@ -565,35 +660,60 @@ async fn run_inner<B: Backend>(
             .await
             .context(cases::Access)?
         {
-            if still_deferred(&held, revision, reviewed) {
-                if cases::handler_restored(db, &held).await.unwrap_or(false) {
-                    continue;
+            let phase = lifecycle::observe(db, &held, revision, reviewed)
+                .await
+                .context(cases::Access)?;
+            match lifecycle::scan(phase) {
+                Scan::Forget => {
+                    notification::withdraw_obsolete(settings, state.path(), &held)?;
+                    cases::close(db, &held).await.context(cases::Access)?;
                 }
-                notification::queue_repair(settings, state, &held);
-                report.deferred_reviews.push(held);
-            } else {
-                if reviewed == held.revision {
-                    if let Err(error) = state.confirm_review(held.id, held.revision) {
-                        eprintln!("Could not save confirmation in the judge status: {error:#}");
-                    }
-                    if let Err(error) =
-                        notification::review_recovered(settings, state.path(), &held)
-                    {
+                Scan::Settle => {
+                    if let Err(error) = close_confirmed(settings, state, db, &held).await {
                         eprintln!(
-                            "Could not queue the notice for confirmed review {}: {error:#}",
+                            "Review saved. Will retry closing case {}: {error:#}",
                             held.id
                         );
-                        continue;
                     }
                 }
-                cases::close(db, &held).await.context(cases::Access)?;
+                Scan::WithdrawThenRun => {
+                    let notifier =
+                        mimir_notifications::Notifier::new(&settings.email, state.path())?;
+                    notification::withdraw_obsolete_request(&notifier, &held)?;
+                    cases::release_obsolete_request(db, &held)
+                        .await
+                        .context(cases::Access)?;
+                }
+                Scan::Eligible => {}
+                Scan::Hold => {
+                    if phase == Phase::Draft {
+                        notification::answer_recovered(settings, state.path(), &held)?;
+                    }
+                    if lifecycle::mail(phase) == Mail::Remind {
+                        let mut notice = held.clone();
+                        if let Some(case) = notice
+                            .repair
+                            .as_mut()
+                            .filter(|case| case.dialogue.is_none())
+                        {
+                            case.diagnostic_id = db.query_opt("SELECT id FROM mimir_failed_review_transcripts WHERE experience_id=$1 AND source_revision=$2 ORDER BY created_at DESC,id DESC LIMIT 1",&[&held.id,&held.revision]).await?.map(|r|r.get(0));
+                        }
+                        notification::queue_repair(settings, state, &notice);
+                    }
+                    report.deferred_reviews.push(held);
+                }
             }
         }
         report.database_cases = true;
     } else if let Some(old) = legacy {
         for held in &old.deferred_reviews {
             let value = client.tool("get_experience", json!({"id":held.id})).await?;
-            if !value.is_null() && held.repair.is_some() {
+            if !value.is_null()
+                && held
+                    .repair
+                    .as_ref()
+                    .is_some_and(|case| !case.obsolete_request())
+            {
                 let row = parse_state(value)?;
                 if row.experience.id == held.id
                     && still_deferred(held, row.revision, row.reviewed_revision)
@@ -602,6 +722,117 @@ async fn run_inner<B: Backend>(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+pub(super) struct WorkerReport {
+    pub report: Report,
+    pub next: Result<Next>,
+    pub ready: std::collections::VecDeque<Entry>,
+    pub transcripts: super::transcript::Pending,
+    pub prepared: Option<Reply>,
+}
+
+pub(super) async fn run_controlled(
+    settings: &RuntimeConfig,
+    state: &State,
+    selected: ExperienceState,
+    turn: Entry,
+    control: &mut Control,
+    repair_requested: bool,
+) -> WorkerReport {
+    let mut report = Report::new("blocked", 0, 0, 0, 0, 0);
+    let mut ready = std::collections::VecDeque::new();
+    let mut transcripts = std::collections::HashMap::new();
+    let draft_only = turn.preparation == Preparation::Provisional;
+    let mut prepared = None;
+    let backend: Result<Box<dyn Backend + Send>> = match settings.llm.backend {
+        super::config::Backend::Api => super::api::ApiBackend::new(&settings.llm).map(|backend| {
+            backend.map_or_else(
+                || Box::new(UnavailableBackend) as Box<dyn Backend + Send>,
+                |backend| Box::new(backend) as Box<dyn Backend + Send>,
+            )
+        }),
+        _ => super::harness::Harness::new(&settings.llm)
+            .map(|backend| Box::new(backend) as Box<dyn Backend + Send>),
+    };
+    let next = match backend {
+        Ok(mut backend) => {
+            run_inner(
+                settings,
+                state,
+                backend.as_mut(),
+                &mut report,
+                Some(selected),
+                &mut transcripts,
+                &mut ready,
+                cases::Storage::Database,
+                Some((control, turn)),
+                repair_requested.then_some(&mut prepared),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    if draft_only {
+        // Never promote a failed dialogue into autonomous recovery or a
+        // durable question. Keep its provisional answers out of diagnostics.
+        prepared.get_or_insert_with(|| {
+            Reply::Refused(
+                next.as_ref()
+                    .err()
+                    .map(|error| format!("{error:#}"))
+                    .unwrap_or_else(|| {
+                        "The judge returned no proposal. Retry or leave the case pending.".into()
+                    }),
+            )
+        });
+        transcripts.clear();
+    }
+    let mut pending = super::transcript::Pending::default();
+    pending.extend(&settings.core.database, transcripts.into_values());
+    if repair_requested && next.is_ok() {
+        pending.flush(&settings.core.database, &mut report).await;
+    }
+    WorkerReport {
+        report,
+        next,
+        ready,
+        transcripts: pending,
+        prepared,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_inner<B: Backend + ?Sized>(
+    settings: &RuntimeConfig,
+    state: &State,
+    backend: &mut B,
+    report: &mut Report,
+    target: Option<ExperienceState>,
+    attempts: &mut std::collections::HashMap<Uuid, super::transcript::Attempt>,
+    ready: &mut std::collections::VecDeque<Entry>,
+    storage: cases::Storage,
+    controlled: Option<(&mut Control, Entry)>,
+    mut preparation: Option<&mut Option<Reply>>,
+) -> Result<Next> {
+    let (mut control, control_turn) = match controlled {
+        Some((control, turn)) => (Some(control), Some(turn)),
+        None => (None, None),
+    };
+    let mut client = Client::start(
+        &settings.judge.mcp_command,
+        &settings.judge.mcp_args,
+        &settings.path,
+    )
+    .await?;
+    // Production holds come from the database; unit MCP fixtures have no SQL server.
+    let db = storage.connect(&settings.core.database).await?;
+    if control.is_some() {
+        report.database_cases = db.is_some();
+    } else {
+        load_deferrals(settings, state, &mut client, db.as_ref(), report).await?;
     }
     let mut arguments = json!({});
     if let Some(count) = settings.judge.batch_size {
@@ -650,7 +881,7 @@ async fn run_inner<B: Backend>(
                         );
                         Ok(row)
                     });
-                match source {
+                let resolution = match source {
                     Ok(Some(row))
                         if entry.pending(&row)
                             && settings
@@ -659,45 +890,29 @@ async fn run_inner<B: Backend>(
                                 .as_ref()
                                 .is_none_or(|p| *p == row.experience.project) =>
                     {
-                        match &entry.task {
-                            Task::Prepare => vec![row],
-                            Task::VerifySource => {
-                                ready.push_back(Entry {
-                                    task: Task::Prepare,
-                                    ..entry.clone()
-                                });
-                                vec![]
-                            }
-                            Task::VerifyOutcome(obstacle) => {
-                                match obstacle.clone().after_pending_read(entry.clone()) {
-                                    Resolution::Requeue(turn) => ready.push_back(turn),
-                                    Resolution::Shared(next) => return Ok(next),
-                                    Resolution::Repair(case) => {
-                                        retain_case(
-                                            settings,
-                                            state,
-                                            db.as_ref(),
-                                            report,
-                                            entry,
-                                            case,
-                                        )
-                                        .await?;
-                                    }
-                                }
-                                vec![]
-                            }
+                        match entry.pending_resolution() {
+                            Some(result) => Err(result),
+                            None => Ok(vec![row]),
                         }
                     }
-                    Ok(_) => vec![],
-                    Err(error) => {
-                        if matches!(entry.task, Task::Prepare) {
-                            ready.push_back(Entry {
-                                task: Task::VerifySource,
-                                ..entry.clone()
-                            });
-                        } else {
-                            let case = RepairCase::new(Remedy::RestoreRead, "The review result could not be read. Restore source access and verify the revision.", format!("{error:#}"));
-                            retain_case(settings, state, db.as_ref(), report, entry, case).await?;
+                    Ok(_) => Ok(vec![]),
+                    Err(error) => Err(entry.failed_read(format!("{error:#}"))),
+                };
+                match resolution {
+                    Ok(rows) => rows,
+                    Err(resolution) => {
+                        match resolution {
+                            Resolution::Requeue(turn) => ready.push_back(turn),
+                            Resolution::Shared(next) => return Ok(next),
+                            Resolution::Repair(case) => {
+                                if let Err(error) =
+                                    retain_case(settings, state, db.as_ref(), report, entry, case)
+                                        .await
+                                {
+                                    ready.push_front(entry.clone());
+                                    return Err(error);
+                                }
+                            }
                         }
                         vec![]
                     }
@@ -758,39 +973,193 @@ async fn run_inner<B: Backend>(
     }
     let mut any_failed = false;
     for selected in &batch {
+        backend.restart();
         let mut failed = false;
         let mut obstacle = None;
-        let turn = scheduled.clone().unwrap_or_else(|| Entry::first(selected));
+        let turn = scheduled
+            .clone()
+            .or_else(|| control_turn.clone())
+            .unwrap_or_else(|| Entry::first(selected));
         let attempt = attempts
             .entry(selected.experience.id)
             .or_insert_with(|| super::transcript::Attempt::new(selected));
-        let mut last: Option<Value> = None;
+        let previous_answers = match db.as_ref() {
+            Some(db) => cases::answers(db, selected.experience.id, selected.revision).await?,
+            None => Vec::new(),
+        };
+        let preparing = preparation.is_some();
+        let final_tool = if preparing {
+            PREPARE_REVIEW_TOOL
+        } else {
+            "review_experience"
+        };
+        let mut last = if let Some(dialogue) = &turn.discussion {
+            Some(json!({"kind":"discussion", "answers":previous_answers,
+                "conversation":dialogue.messages, "previous_proposal":dialogue.previous,
+                "guidance":"You are speaking directly to the operator. Answer their latest question in plain language, explain what the evidence establishes and its limits, and say what changed. Use prepare_review for the complete proposed learning changes with this explanation in rationale. Preserve the previous proposal when answering a question unless the evidence or operator calls for a change. Propose a concrete reusable procedure when warranted. A new belief requires an independently supporting passage. If blocked, ask the user a specific question with context. Never ask them to write a review or lesson. No message grants permission to save."}))
+        } else if preparing {
+            Some(json!({"kind":"answers", "answers":previous_answers,
+                "guidance":"Prepare a draft for the operator. Use prepare_review to return the proposal for approval. In the rationale, state the finding, cite the recorded evidence, and explain what remains uncertain. Ask one specific question only if a missing fact or decision prevents you from preparing a draft."}))
+        } else {
+            (!previous_answers.is_empty())
+                .then(|| json!({"kind":"answers", "answers":previous_answers}))
+        };
+        let mut window = super::window::Window::default();
+        let mut correcting_reply = false;
+        let mut invalid_detail = None;
         let mut candidate_rejections = 0;
         let mut candidate_rejection_detail = None;
         let mut last_rejection: Option<(String, String, Option<SourceFailure>)> = None;
         let mut rejected_requests = Vec::new();
         let mut submission_requested = false;
+        let mut concluding = false;
+        let draft_tools = preparing.then(|| {
+            client.allowed_tools().iter().cloned().map(|mut tool| {
+                if tool["name"] == "review_experience" {
+                    tool["name"] = json!(PREPARE_REVIEW_TOOL);
+                    tool["description"] = json!("Return the proposed review to the operator for approval. This draft-only tool cannot save reviews, beliefs, patterns, or other learning changes.");
+                }
+                tool
+            }).collect::<Vec<_>>()
+        });
+        let submission_tools: Vec<_> = draft_tools
+            .as_deref()
+            .unwrap_or_else(|| client.allowed_tools())
+            .iter()
+            .filter(|tool| tool["name"] == final_tool)
+            .cloned()
+            .collect();
         let mut needs_repair = false;
         let mut corrected_draft = None;
         let mut automatic_submission = None;
         let mut confirmed_review = false;
         let mut repair_explanation = "The judge ended without saving a review.".to_owned();
         loop {
+            if let Some(control) = control.as_deref_mut() {
+                if let Err(error) = control.resume().await {
+                    client.stop().await;
+                    return Err(error);
+                }
+            }
+            let continuing_batch = backend.has_pending();
             let next_action = match automatic_submission.take() {
                 Some(action) => Ok(action),
                 None => {
-                    backend
-                        .next(selected, last.as_ref(), client.allowed_tools())
-                        .await
+                    let owns_process = backend.owns_process();
+                    let tools = if concluding {
+                        &submission_tools
+                    } else {
+                        draft_tools
+                            .as_deref()
+                            .unwrap_or_else(|| client.allowed_tools())
+                    };
+                    let visible;
+                    let tools = if concluding {
+                        tools
+                    } else {
+                        visible = window.offer(tools);
+                        &visible
+                    };
+                    let next = backend.next(selected, last.as_ref(), tools);
+                    match control.as_deref_mut() {
+                        Some(control) if owns_process => {
+                            super::process::CANCELLATION
+                                .scope(control.stop_signal(), next)
+                                .await
+                        }
+                        Some(control) => tokio::select! {
+                            biased;
+                            _ = control.stopped() => Err(Superseded.into()),
+                            result = next => result,
+                        },
+                        None => next.await,
+                    }
                 }
             };
+            if next_action.is_ok()
+                || next_action
+                    .as_ref()
+                    .is_err_and(|error| error.is::<SourceFailure>())
+            {
+                if let Some(control) = control.as_deref_mut() {
+                    if let Err(error) = control.result().await {
+                        client.stop().await;
+                        return Err(error);
+                    }
+                }
+            }
+            // Ownership reads are private. No requested operation or evidence
+            // result is released until every reference in this turn is admitted.
+            let next_action = match next_action {
+                Ok(Action::RejectedMessage { source }) => {
+                    backend.restart();
+                    Err(source.into())
+                }
+                Ok(action) => {
+                    let checks = if continuing_batch {
+                        ownership(0, &action).into_iter().collect()
+                    } else {
+                        backend.ownership_checks(&action)
+                    };
+                    match check_ownership(&mut client, selected, checks).await {
+                        Ok(()) => Ok(action),
+                        Err(error) => {
+                            backend.restart();
+                            if let Some(refusal) = error.downcast_ref::<Refusal>() {
+                                let detail = refusal.fault.message.clone();
+                                if correcting_reply {
+                                    invalid_detail = Some(detail);
+                                    break;
+                                }
+                                last = Some(
+                                    json!({"error":"invalid_judge_reply","message":detail,"fault":refusal.fault,
+                                "guidance":"Replace the entire turn using only evidence in the selected project."}),
+                                );
+                                correcting_reply = true;
+                                continue;
+                            }
+                            obstacle = Some(Obstacle::Tool(format!("{error:#}")));
+                            break;
+                        }
+                    }
+                }
+                Err(error) => Err(error),
+            };
             let action = match next_action {
+                Err(error) if error.is::<Superseded>() => {
+                    client.stop().await;
+                    return Err(error);
+                }
                 Ok(action) => action,
+                Err(error) if error.is::<SourceFailure>() => {
+                    let source = error
+                        .downcast::<SourceFailure>()
+                        .expect("classified invalid reply");
+                    let detail = format!("{}: {}", source.stage, source.detail);
+                    if correcting_reply {
+                        invalid_detail = Some(detail);
+                        break;
+                    }
+                    last = Some(
+                        json!({"error":"invalid_judge_reply","message":detail,"guidance":"Replace the entire reply using the supplied schema. Nothing was executed. Do not request submission."}),
+                    );
+                    correcting_reply = true;
+                    continue;
+                }
                 Err(error) => {
-                    let source = error.downcast_ref::<SourceFailure>();
-                    attempt.event("model_error", None, json!({
-                        "reason":format!("{error:#}"), "input":source.map(|source| &source.excerpt)
-                    }));
+                    attempt.model_error(&error);
+                    if error.is::<super::window::TooLarge>() {
+                        failed = true;
+                        let detail = error.to_string();
+                        report.block_reason = Some("review_requires_repair".into());
+                        report.failure_detail = Some(detail.clone());
+                        obstacle = Some(Obstacle::Decision(RepairCase::new(
+                            Remedy::EditReview,
+                            "The judge input was too large for this review.",
+                            detail,
+                        )));
+                        break;
+                    }
                     if candidate_rejections == 0 {
                         failed = true;
                         let delay = error
@@ -828,19 +1197,57 @@ async fn run_inner<B: Backend>(
                     break;
                 }
             };
+            let returned_review = matches!(action, Action::Review { .. });
+            let action = match action {
+                Action::Review { rationale, changes } => Action::Tool {
+                    name: "review_experience".into(),
+                    arguments: super::contract::review_args(selected, &rationale, &changes),
+                },
+                other => other,
+            };
             let tool_name = match &action {
                 Action::Tool { name, .. } | Action::RejectedTool { name, .. } => Some(name.clone()),
-                Action::Done => None,
+                _ => None,
             };
             match action {
-                Action::Done => {
-                    attempt.event("model_done", None, Value::Null);
+                Action::Review { .. } => unreachable!("converted to a host operation"),
+                Action::CompletionClaim { explanation } if preparing => {
+                    attempt.event("explanation", None, json!({"reasoning": explanation}));
+                    if concluding {
+                        let reason =
+                            "The judge explained its finding twice without returning a draft.";
+                        attempt.event("missing_submission", None, json!({"reason": reason}));
+                        obstacle = Some(Obstacle::NoSubmission(reason.into()));
+                        break;
+                    }
+                    concluding = true;
+                    last = Some(json!({"error":"draft_not_returned",
+                        "guidance":"Return the finding now using prepare_review. If you cannot prepare the draft from the available evidence, ask the operator for the specific missing information or decision."}));
+                }
+                Action::CompletionClaim { explanation } => {
+                    attempt.event("completion_claim", None, json!({"explanation":explanation}));
                     match observe(&mut client, selected).await {
-                        Ok("confirmed" | "corrected") => {
+                        Ok("corrected") => {
+                            backend.restart();
+                            break;
+                        }
+                        Ok("confirmed") => {
                             confirmed_review = true;
+                            if backend.has_pending() {
+                                last = Some(
+                                    json!({"status":"confirmed", "guidance":"The review is confirmed. Remaining messages will be delivered."}),
+                                );
+                                continue;
+                            }
                         }
                         Ok("pending") if !submission_requested => {
                             submission_requested = true;
+                            concluding = last_rejection.is_none() && candidate_rejections == 0;
+                            attempt.event(
+                                "submission_requested",
+                                Some("review_experience"),
+                                json!({"focused": concluding}),
+                            );
                             last = Some(json!({
                                 "error":"review_not_saved",
                                 "message":"There is no saved review for the selected experience revision.",
@@ -848,16 +1255,19 @@ async fn run_inner<B: Backend>(
                                 "experience_revision":selected.revision,
                                 "expected_review_revision":selected.review_revision,
                                 "previous_rejection":last_rejection.as_ref().map(|(_, detail, _)| detail),
-                                "guidance":"Submit review_experience for the selected experience and revisions. Correct the rejected fields before submitting."
+                                "guidance":"Finish the review now using the source evidence and tool results already available. Call review_experience for the selected experience and revisions. If there is no grounded new belief, omit belief candidates and submit your assessment of the source evidence. Ask a specific question only if a missing fact or decision prevents review. A completion claim does not save a review."
                             }));
                             continue;
                         }
                         Ok("pending") => {
                             if last_rejection.is_none() && candidate_rejections == 0 {
-                                obstacle = Some(Obstacle::NoSubmission(
-                                    "The judge stopped without submitting the requested review."
-                                        .into(),
-                                ));
+                                let reason = "The judge declared the review finished twice, but never submitted it.";
+                                attempt.event(
+                                    "missing_submission",
+                                    None,
+                                    json!({"reason": reason}),
+                                );
+                                obstacle = Some(Obstacle::NoSubmission(reason.into()));
                             }
                             needs_repair = true;
                             last_rejection.get_or_insert_with(|| (
@@ -885,6 +1295,42 @@ async fn run_inner<B: Backend>(
                         break;
                     }
                 }
+                Action::Question {
+                    recipient: super::interaction::Audience::Host,
+                    ..
+                } => {
+                    backend.restart();
+                    let detail = "The host cannot act on prose. Return the finding or request a specific missing fact from the user.";
+                    if correcting_reply {
+                        invalid_detail = Some(detail.into());
+                        break;
+                    }
+                    correcting_reply = true;
+                    last = Some(json!({"error":"invalid_judge_reply","message":detail,
+                      "guidance":if preparing {"Call prepare_review to present a draft."} else {"Return a review with rationale and changes_json. Mimir saves it."}}));
+                }
+                Action::Question {
+                    recipient,
+                    need,
+                    question,
+                    context,
+                } => {
+                    let message = super::interaction::Message::Question {
+                        recipient,
+                        need,
+                        question,
+                        context,
+                    };
+                    attempt.event("question", None, serde_json::to_value(&message)?);
+                    let mut case = RepairCase::new(Remedy::AnswerQuestion,
+                        "The judge needs an answer before it can finish this review.",
+                        "Answer the question in repair. If the review is pending, Mimir will prepare a draft using your answer for you to approve.".into());
+                    case.dialogue = Some(message);
+                    case.answers = previous_answers.clone();
+                    obstacle = Some(Obstacle::Decision(case));
+                    break;
+                }
+                Action::RejectedMessage { .. } => unreachable!("rejected before dispatch"),
                 Action::RejectedTool { name, source } => {
                     if name == "review_experience" {
                         corrected_draft = None;
@@ -907,12 +1353,139 @@ async fn run_inner<B: Backend>(
                     last_rejection = Some((name, source.to_string(), Some(source)));
                 }
                 Action::Tool { name, arguments } => {
+                    if preparing && name == "review_experience" {
+                        let reason = "The judge requested publication during draft preparation. No review was saved.";
+                        attempt.event("missing_submission", Some(&name), json!({"reason":reason}));
+                        obstacle = Some(Obstacle::NoSubmission(reason.into()));
+                        break;
+                    }
+                    if concluding && name != final_tool {
+                        let reason = if preparing {
+                            format!("The judge requested {name} after being asked to return the draft. No draft was prepared.")
+                        } else {
+                            format!("The judge tried {name} after declaring the review finished and being asked to submit it. No review was submitted.")
+                        };
+                        attempt.event("missing_submission", Some(&name), json!({"reason": reason}));
+                        obstacle = Some(Obstacle::NoSubmission(reason));
+                        break;
+                    }
+                    concluding = false;
+                    if let Some(output) = preparation
+                        .as_deref_mut()
+                        .filter(|_| name == PREPARE_REVIEW_TOOL)
+                    {
+                        match model_review(selected, &arguments, "mimir-operator") {
+                            Ok(review) => {
+                                *output = Some(Reply::Prepared(Box::new(PreparedReview {
+                                    expected_review: selected.review_revision,
+                                    review,
+                                })));
+                                attempts.remove(&selected.experience.id);
+                                client.stop().await;
+                                return Ok(Next::Scan);
+                            }
+                            Err(error) => {
+                                let reason = format!("The proposed review is invalid: {error:#}");
+                                attempt.event(
+                                    "tool_rejection",
+                                    Some(&name),
+                                    json!({"reason":reason}),
+                                );
+                                if last_rejection
+                                    .as_ref()
+                                    .is_some_and(|(previous, detail, _)| {
+                                        *previous == name && *detail == reason
+                                    })
+                                {
+                                    obstacle = Some(Obstacle::NoSubmission(reason));
+                                    break;
+                                }
+                                last = Some(
+                                    json!({"error":"invalid_prepared_review", "reason":reason,
+                                    "guidance":"Correct the draft and return it using prepare_review."}),
+                                );
+                                last_rejection = Some((name, reason, None));
+                                continue;
+                            }
+                        }
+                    }
                     let submitted_review = (name == "review_experience").then(|| {
                         corrected_draft = None;
                         arguments.clone()
                     });
-                    attempt.event("tool_request", Some(&name), arguments.clone());
-                    match scoped_tool(&mut client, selected, &name, arguments).await {
+                    let request = arguments.clone();
+                    let outcome = if name == super::window::READ {
+                        Ok(window.read(&arguments))
+                    } else {
+                        scoped_tool(
+                            &mut client,
+                            selected,
+                            &name,
+                            arguments,
+                            control.as_deref_mut(),
+                        )
+                        .await
+                    };
+                    // Some checks depend on the current source and must run in
+                    // the store transaction. Only a definite refusal guarantees
+                    // no write. Ambiguous outcomes still require readback.
+                    if returned_review {
+                        let refusal = match &outcome {
+                            Ok(value) if value["status"] == "needs_correction" => {
+                                Some(value["fault"].clone())
+                            }
+                            Err(error) => error
+                                .downcast_ref::<McpApplicationError>()
+                                .map(|e| json!(e.0))
+                                .or_else(|| {
+                                    error
+                                        .downcast_ref::<CandidateConflict>()
+                                        .map(|e| json!(e.0))
+                                })
+                                .or_else(|| {
+                                    error
+                                        .downcast_ref::<UndeclaredBeliefCandidate>()
+                                        .map(|e| json!(e.0))
+                                }),
+                            _ => None,
+                        };
+                        if let Some(fault) = refusal {
+                            let detail = format!(
+                                "Review rejected at {}. {}",
+                                fault["path"],
+                                fault["message"]
+                                    .as_str()
+                                    .unwrap_or("Correct the changed fields.")
+                            );
+                            if correcting_reply {
+                                invalid_detail = Some(detail);
+                                break;
+                            }
+                            if backend.has_pending() {
+                                backend.restart();
+                            }
+                            last = Some(
+                                json!({"error":"invalid_judge_reply","message":detail,"fault":fault,"guidance":"Return a corrected review. No changes were saved."}),
+                            );
+                            correcting_reply = true;
+                            continue;
+                        }
+                    }
+                    if outcome.as_ref().is_ok_and(|value| {
+                        !matches!(
+                            value["status"].as_str(),
+                            Some("needs_correction" | "needs_input")
+                        )
+                    }) && !backend.has_pending()
+                    {
+                        correcting_reply = false;
+                    }
+                    attempt.event("tool_request", Some(&name), request);
+                    match outcome {
+                        Err(error) if error.is::<Superseded>() => {
+                            client.stop().await;
+                            return Err(error);
+                        }
                         Ok(value) => {
                             attempt.event("tool_result", Some(&name), value.clone());
                             if value.get("status").and_then(Value::as_str) == Some("needs_input") {
@@ -946,12 +1519,20 @@ async fn run_inner<B: Backend>(
                                 repair_explanation = message.to_owned();
                                 last_rejection = Some((name.clone(), detail, None));
                             }
-                            last = Some(value);
+                            last = Some(if !super::window::evidence(&name, &value) {
+                                value
+                            } else {
+                                window.present(value)?
+                            });
                             // The database acknowledgement is authoritative. A model
                             // need not spend another turn saying it is done.
                             if !correction && name == "review_experience" {
                                 match observe(&mut client, selected).await {
-                                    Ok("confirmed" | "corrected") => confirmed_review = true,
+                                    Ok("corrected") => {
+                                        backend.restart();
+                                        break;
+                                    }
+                                    Ok("confirmed") => confirmed_review = true,
                                     Ok(_) => {
                                         obstacle = Some(Obstacle::NoSubmission(
                                             "The review tool returned without a confirmed review."
@@ -963,7 +1544,9 @@ async fn run_inner<B: Backend>(
                                         obstacle = Some(Obstacle::Tool(format!("{error:#}")));
                                     }
                                 }
-                                break;
+                                if !confirmed_review || !backend.has_pending() {
+                                    break;
+                                }
                             }
                         }
                         Err(error)
@@ -1108,10 +1691,86 @@ async fn run_inner<B: Backend>(
                 }
             }
         }
+        if let Some(detail) = invalid_detail {
+            // The watcher may write its local status only. Drop the attempt
+            // before transcript flushing and skip all durable recovery paths.
+            attempts.remove(&selected.experience.id);
+            client.stop().await;
+            if let Some(output) = preparation.as_deref_mut() {
+                *output = Some(Reply::Refused(format!(
+                    "Invalid judge reply. {detail} No review was saved."
+                )));
+            }
+            report.pending += 1;
+            report.block_reason = Some("invalid_judge_reply".into());
+            report.failure_detail = Some(detail.clone());
+            report.diagnostic = Some(FailureDiagnostic::new(
+                selected.experience.id,
+                "judge_reply",
+                &detail,
+            ));
+            return Ok(Next::Scan);
+        }
+        // AfterAnswer.afterPreparation permits a new genuine question.
+        // Any other failure must leave the answered case intact for reopening.
+        if turn.preparation == Preparation::Provisional
+            || (turn.preparation == Preparation::AfterAnswer
+                && !matches!(&obstacle, Some(Obstacle::Decision(case)) if case.user_question()))
+        {
+            client.stop().await;
+            let detail = match obstacle {
+                Some(Obstacle::Decision(case)) => {
+                    if let Some(message) = &case.dialogue {
+                        if let Some(output) = preparation.as_deref_mut() {
+                            *output = Some(Reply::Question(repair::dialogue_text(message)));
+                        }
+                        return Ok(Next::Scan);
+                    }
+                    case.detail
+                }
+                Some(
+                    Obstacle::Model(reason, _)
+                    | Obstacle::NoSubmission(reason)
+                    | Obstacle::Tool(reason),
+                ) => reason,
+                None => last_rejection
+                    .map(|(_, reason, _)| reason)
+                    .or_else(|| report.diagnostic.as_ref().map(|d| d.detail.clone()))
+                    .unwrap_or(repair_explanation),
+            };
+            bail!("{detail}");
+        }
         if needs_repair && !confirmed_review && obstacle.is_none() {
             report
                 .block_reason
                 .get_or_insert_with(|| "review_requires_repair".into());
+        }
+        if let Some(Obstacle::Decision(case)) = &obstacle {
+            if case.dialogue.is_some() {
+                // Deliver every queued question, even if an earlier call has
+                // committed the review. Cleanup precedes the durable dialogue.
+                client.stop().await;
+                retain_case(
+                    settings,
+                    state,
+                    db.as_ref(),
+                    report,
+                    &Entry::first(selected),
+                    case.clone(),
+                )
+                .await?;
+                // A question is not an operational failure or a pending readback.
+                attempts.remove(&selected.experience.id);
+                client = Client::start(
+                    &settings.judge.mcp_command,
+                    &settings.judge.mcp_args,
+                    &settings.path,
+                )
+                .await?;
+                report.block_reason = Some("review_needs_answer".into());
+                any_failed = true;
+                continue;
+            }
         }
         if confirmed_review {
             attempts.remove(&selected.experience.id);
@@ -1129,6 +1788,12 @@ async fn run_inner<B: Backend>(
             )));
         }
         if !confirmed_review {
+            if let Some(Obstacle::NoSubmission(detail)) = &obstacle {
+                report.block_reason = Some("no_submission".into());
+                report.diagnostic.get_or_insert_with(|| {
+                    FailureDiagnostic::new(selected.experience.id, "review_experience", detail)
+                });
+            }
             if let Some((name, detail, source)) = last_rejection {
                 if report.diagnostic.is_none() {
                     report.diagnostic = Some(FailureDiagnostic::new(
@@ -1216,9 +1881,24 @@ async fn run_inner<B: Backend>(
     for selected in &batch {
         match observe(&mut client, selected).await {
             Ok(outcome @ ("confirmed" | "corrected")) => {
+                let awaiting_answer = outcome == "confirmed"
+                    && report.deferred_reviews.iter().any(|pin| {
+                        pin.id == selected.experience.id
+                            && pin.revision == selected.revision
+                            && pin
+                                .repair
+                                .as_ref()
+                                .is_some_and(|case| case.dialogue.is_some())
+                    });
                 attempts.remove(&selected.experience.id);
                 report.deferred_reviews.retain(|pin| {
-                    pin.id != selected.experience.id || pin.revision != selected.revision
+                    pin.id != selected.experience.id
+                        || pin.revision != selected.revision
+                        || (awaiting_answer
+                            && pin
+                                .repair
+                                .as_ref()
+                                .is_some_and(|case| case.dialogue.is_some()))
                 });
                 if outcome == "confirmed" {
                     report.confirmed += 1;
@@ -1279,7 +1959,7 @@ async fn run_inner<B: Backend>(
             .into(),
         );
     }
-    if !retries.is_empty() && scheduled.is_none() {
+    if !retries.is_empty() && scheduled.is_none() && control.is_none() {
         arguments
             .as_object_mut()
             .expect("selection arguments")
@@ -1311,24 +1991,32 @@ async fn run_inner<B: Backend>(
         }
     }
     ready.extend(retries);
+    if control.is_some() {
+        client.stop().await;
+    }
     Ok(shared.unwrap_or(Next::Scan))
 }
 
-async fn retain_case(
+pub(super) async fn retain_case(
     settings: &RuntimeConfig,
     state: &State,
     db: Option<&tokio_postgres::Client>,
     report: &mut Report,
     entry: &Entry,
-    case: RepairCase,
+    mut case: RepairCase,
 ) -> Result<()> {
     if let Some(db) = db {
+        if case.answers.is_empty() {
+            case.answers = cases::answers(db, entry.id, entry.revision).await?;
+        }
         let mut stored = case.clone();
         stored.transcript_pending = false;
-        if !cases::open(db, entry.id, entry.revision, &stored)
+        if let Some(saved) = cases::open(db, entry.id, entry.revision, &stored)
             .await
             .context(cases::Access)?
         {
+            case.question_id = saved.question_id;
+        } else {
             return Ok(());
         }
     }
@@ -1356,6 +2044,7 @@ mod tests {
         ));
     }
     use super::*;
+    use isolation::SeedLegacyBeliefs;
     use mimir_core::{
         config::Config,
         learning::{Experience, ObservationSource, Outcome},
@@ -1380,6 +2069,10 @@ mod tests {
         service: Arc<MimirService>,
     }
     impl Backend for Fake {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1392,7 +2085,9 @@ mod tests {
                     bail!("fake backend crashed after one review");
                 }
                 if self.calls > 1 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 match self.mode {
                     Mode::Review | Mode::Stale | Mode::Partial => Ok(Action::Tool {
@@ -1402,7 +2097,9 @@ mod tests {
                                 "experience_revision":selected.revision,"reviewer":"untrusted-model",
                                 "rationale":"deterministic review of test observation"}}),
                     }),
-                    Mode::FalseDone => Ok(Action::Done),
+                    Mode::FalseDone => Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    }),
                     Mode::Crash => bail!("fake backend crashed"),
                     Mode::Correct => {
                         let mut updated = selected.experience.clone();
@@ -1410,7 +2107,9 @@ mod tests {
                         self.service
                             .record_experience(&updated, selected.revision)
                             .await?;
-                        Ok(Action::Done)
+                        Ok(Action::CompletionClaim {
+                            explanation: String::new(),
+                        })
                     }
                 }
             })
@@ -1436,6 +2135,10 @@ mod tests {
     }
 
     impl Backend for MechanicalCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1463,7 +2166,9 @@ mod tests {
                     }
                 }
                 if self.calls > 1 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 Ok(Action::Tool {
                     name: "review_experience".into(),
@@ -1535,6 +2240,10 @@ mod tests {
     }
 
     impl Backend for ReferenceCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1597,11 +2306,42 @@ mod tests {
         calls: usize,
     }
 
+    #[derive(Default)]
+    struct RepeatedExplanation(usize);
+    impl Backend for RepeatedExplanation {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
+        fn next<'a>(
+            &'a mut self,
+            _: &'a ExperienceState,
+            last: Option<&'a Value>,
+            _: &'a [Value],
+        ) -> Pin<Box<dyn Future<Output = Result<Action>> + Send + 'a>> {
+            Box::pin(async move {
+                self.0 += 1;
+                assert!(self.0 <= 2);
+                if self.0 == 2 {
+                    assert_eq!(last.unwrap()["error"], "invalid_judge_reply");
+                }
+                Ok(super::super::interaction::Message::Explanation {
+                    reasoning: "Ready to save".into(),
+                }
+                .into_action())
+            })
+        }
+    }
+
     struct NoReview {
         calls: usize,
     }
 
     impl Backend for NoReview {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1611,7 +2351,9 @@ mod tests {
             Box::pin(async move {
                 self.calls += 1;
                 if self.calls >= 26 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 Ok(Action::Tool {
                     name: "get_experience".into(),
@@ -1622,6 +2364,10 @@ mod tests {
     }
 
     impl Backend for ToolCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -1633,7 +2379,9 @@ mod tests {
                     let feedback = last.ok_or_else(|| anyhow!("missing submission instruction"))?;
                     ensure!(feedback["error"] == "review_not_saved");
                     self.calls += 1;
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 if self.calls > 0 {
                     let feedback = last.ok_or_else(|| anyhow!("missing tool feedback"))?;
@@ -1660,7 +2408,9 @@ mod tests {
                 }
                 self.calls += 1;
                 if matches!(self.case, RejectionCase::Exhausted) && self.calls == 26 {
-                    return Ok(Action::Done);
+                    return Ok(Action::CompletionClaim {
+                        explanation: String::new(),
+                    });
                 }
                 if self.calls == 1 || matches!(self.case, RejectionCase::Exhausted) {
                     return Ok(match self.case {
@@ -1786,7 +2536,7 @@ mod tests {
                 }
             }
             assert!(
-                scoped_tool(&mut client, &selected, "review_experience", invalid)
+                scoped_tool(&mut client, &selected, "review_experience", invalid, None)
                     .await
                     .is_err(),
                 "{path}"
@@ -1798,6 +2548,7 @@ mod tests {
             &selected,
             "review_experience",
             arguments.clone(),
+            None,
         )
         .await
         .expect("key-only extracted items must reach PostgreSQL allocation");
@@ -1913,6 +2664,56 @@ mod tests {
         std::fs::create_dir(dir.join("logs")).unwrap();
         let settings = super::super::config::load(Some(&config_path)).unwrap();
         let state = State::lock(dir.join("state")).unwrap().unwrap();
+        #[derive(Default)]
+        struct HostRequests(usize);
+        impl Backend for HostRequests {
+            fn restart(&mut self) {}
+            fn has_pending(&self) -> bool {
+                false
+            }
+            fn next<'a>(
+                &'a mut self,
+                _: &'a ExperienceState,
+                last: Option<&'a Value>,
+                _: &'a [Value],
+            ) -> Pin<Box<dyn Future<Output = Result<Action>> + Send + 'a>> {
+                Box::pin(async move {
+                    self.0 += 1;
+                    if self.0 == 1 {
+                        return Ok(Action::Question {
+                            need: None,
+                            recipient: super::super::interaction::Audience::Host,
+                            question: "Save".into(),
+                            context: "Ready".into(),
+                        });
+                    }
+                    assert_eq!(self.0, 2);
+                    assert_eq!(last.unwrap()["error"], "invalid_judge_reply");
+                    Ok(super::super::interaction::Message::Obstacle {
+                        recipient: super::super::interaction::Audience::User,
+                        reason: "Ready".into(),
+                        requested_remedy: "Save".into(),
+                    }
+                    .into_action())
+                })
+            }
+        }
+        let host_state = State::lock(dir.join("host")).unwrap().unwrap();
+        let mut host = HostRequests::default();
+        let refused = run(&settings, &host_state, &mut host).await;
+        assert_eq!(host.0, 2);
+        assert_eq!(refused.block_reason.as_deref(), Some("invalid_judge_reply"));
+        assert!(refused.deferred_reviews.is_empty());
+        assert!(!dir.join("reviews.jsonl").exists());
+        drop(host_state);
+        let explanation_state = State::lock(dir.join("explanations")).unwrap().unwrap();
+        let mut repeated = RepeatedExplanation::default();
+        let stopped = run(&settings, &explanation_state, &mut repeated).await;
+        assert_eq!(repeated.0, 2);
+        assert!(stopped.deferred_reviews.is_empty());
+        assert_eq!(stopped.block_reason.as_deref(), Some("invalid_judge_reply"));
+        assert!(stopped.diagnostics_id.is_none());
+        drop(explanation_state);
         let mut backend = NoReview { calls: 0 };
         let mut session = Session::default();
         let (initial, _) = run_batch(
@@ -2049,6 +2850,10 @@ mod tests {
     }
 
     impl Backend for GraphScopeCorrection {
+        fn restart(&mut self) {}
+        fn has_pending(&self) -> bool {
+            false
+        }
         fn next<'a>(
             &'a mut self,
             selected: &'a ExperienceState,
@@ -2061,7 +2866,7 @@ mod tests {
                     1 => {
                         let belief = last.context("missing global belief")?;
                         ensure!(belief["id"] == self.global.to_string());
-                        ensure!(belief["project"].is_null());
+                        ensure!(belief.get("project").is_some_and(Value::is_null));
                         (
                             "explain_belief",
                             json!({"id":self.global,"limit":1,"offset":0}),
@@ -2095,7 +2900,11 @@ mod tests {
                             }),
                         )
                     }
-                    _ => return Ok(Action::Done),
+                    _ => {
+                        return Ok(Action::CompletionClaim {
+                            explanation: String::new(),
+                        })
+                    }
                 };
                 self.calls += 1;
                 Ok(Action::Tool {
@@ -2104,6 +2913,108 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn broken_outcome_read_retains_the_same_repair_in_both_runners() -> Result<()> {
+        use super::super::{parallel, HostedBatch};
+        let fixture = isolation::fixture();
+        let path = fixture.root.join("config.toml");
+        let core = Config::load_from_path(&path)?;
+        fixture.assert_database(&core.database);
+        let service = Arc::new(MimirService::connect(&core).await?);
+        let db = cases::connect(&core.database).await?;
+        for parallel_run in [false, true] {
+            let project = format!("broken-read-{}", Uuid::new_v4());
+            let experience = Experience {
+                id: Uuid::new_v4(),
+                project: project.clone(),
+                context: "test incident".into(),
+                action: "checked result".into(),
+                outcome: Outcome::Success,
+                source: ObservationSource::ToolResult,
+                evidence: vec!["isolated test receipt".into()],
+                belief_ids: vec![],
+                pattern_id: None,
+                learning_items: vec![],
+                source_records: vec![],
+            };
+            let id = service
+                .create_experience(&experience.with_identity(()))
+                .await?
+                .experience
+                .id;
+            let row = service.get_experience(id).await?.unwrap();
+            let mut settings = super::super::config::load(Some(&path))?;
+            settings.judge.project = Some(project.clone());
+            settings.judge.mcp_command = "bash".into();
+            settings.judge.mcp_args = vec![
+                format!("{}/src/judge/retry_fixture.sh", env!("CARGO_MANIFEST_DIR")),
+                id.to_string(),
+                String::new(),
+                "broken-read".into(),
+            ];
+            let state = Arc::new(State::lock(fixture.root.join(&project))?.unwrap());
+            let mut session = Session::default();
+            session.select_scope(&settings);
+            session.ready.push_back(Entry {
+                task: Task::VerifyOutcome(Obstacle::Tool("reply lost".into())),
+                ..Entry::first(&row)
+            });
+            let report = if parallel_run {
+                let mut subscription =
+                    mimir_core::db::WorkSubscription::subscribe(&core.database).await?;
+                let (_send, mut requests) = tokio::sync::mpsc::channel(1);
+                let hosted = HostedBatch {
+                    subscription: &mut subscription,
+                    requests: &mut requests,
+                    initial: None,
+                    incarnation: Uuid::new_v4(),
+                    watch_controls: None,
+                };
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    parallel::run(Arc::new(settings), state, &mut session, hosted),
+                )
+                .await??
+                .0
+            } else {
+                let mut backend = Fake {
+                    mode: Mode::Crash,
+                    calls: 0,
+                    service: service.clone(),
+                };
+                let (report, _) = run_batch(
+                    &settings,
+                    &state,
+                    &mut backend,
+                    None,
+                    &mut session,
+                    cases::Storage::Database,
+                )
+                .await;
+                assert_eq!(backend.calls, 0);
+                report
+            };
+            assert_eq!(report.selected, 0);
+            assert!(session.ready.is_empty());
+            let saved = cases::list(&db, &Some(project.clone())).await?;
+            assert_eq!(
+                saved.len(),
+                1,
+                "parallel={parallel_run}, failure={:?}",
+                report.failure_detail
+            );
+            let held = &saved[0].0;
+            assert_eq!((held.id, held.revision), (id, row.revision));
+            assert!(matches!(
+                held.repair.as_ref().unwrap().remedy,
+                Remedy::RestoreRead
+            ));
+            service.delete_project(&project).await?;
+        }
+        Ok(())
     }
 
     #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
@@ -2144,7 +3055,7 @@ mod tests {
             .unwrap()
             .experience;
         let global = service
-            .add_belief(
+            .seed_legacy_belief(
                 "global scope fixture",
                 0.6,
                 0.5,
@@ -2153,7 +3064,7 @@ mod tests {
             .await
             .unwrap();
         let owned = service
-            .add_belief_in_project(
+            .seed_legacy_belief_in_project(
                 "project scope fixture",
                 0.6,
                 0.5,

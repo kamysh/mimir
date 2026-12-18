@@ -17,9 +17,21 @@ operation error.
 Historical payloads are returned as stored JSON data, including fields from
 an older schema. Reading them does not apply today's validation rules or
 reconstruct an old payload from the current experience. The
-[MCP reply encoder](ApplicationOutput.agda) adds the revision and timestamp,
+[MCP reply encoder](ApplicationOutput.lagda.md) adds the revision and timestamp,
 and [the Rust store](../../crates/core/src/store/learning.rs) obtains both sets
 of rows in one query.
+
+After a correction, the history of one experience can show both
+source revisions and their reviews.
+
+Returning only the latest entries is smaller but hides what the
+first reviewer saw.
+
+A caller reading prior versions may need a record even after a newer source
+invalidates its review. `references` and `referenced` identify which historical rows
+belong in the explanation. `matchingReview` is a stricter question about the current
+head. Using the historical lookup as the current answer could put superseded advice
+back into circulation.
 
 ```agda
 {-# OPTIONS --safe #-}

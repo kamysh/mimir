@@ -1,13 +1,21 @@
 mod api;
+mod attempt_control;
+mod browser;
 mod cases;
 pub mod config;
 mod config_events;
+mod contract;
 mod diagnose;
 mod digest;
 mod evidence;
 mod harness;
+mod interaction;
+mod lifecycle;
+mod lifecycle_table;
+mod mailbox;
 mod mcp;
 mod notification;
+mod parallel;
 mod process;
 mod recovery;
 mod repair;
@@ -15,12 +23,19 @@ mod runner;
 mod state;
 mod transcript;
 mod watcher;
+mod window;
 
 /// Shared policy for both provider APIs and external harnesses. The host still
 /// validates scope and revisions; these instructions govern evidence attribution.
-fn review_guidance(selected: &mimir_core::learning::ExperienceState) -> String {
+const PREPARE_REVIEW_TOOL: &str = "prepare_review";
+
+fn review_guidance(
+    selected: &mimir_core::learning::ExperienceState,
+    tools: &[serde_json::Value],
+) -> String {
+    let operation = contract::guidance(tools);
     format!(
-        "{}\n{}",
+        "{operation}\n{}\n{}",
         include_str!("review-guidance.txt"),
         evidence::guidance(&selected.experience)
     )
@@ -33,11 +48,10 @@ use std::path::PathBuf;
 const INVALID_CONFIG: i32 = 2;
 const UNAVAILABLE: i32 = 5;
 const INCOMPLETE: i32 = 3;
-const ALREADY_RUNNING: i32 = 4;
 
 #[derive(Subcommand)]
 pub enum JudgeCommand {
-    /// Explain the current failure and recovery action without database/model access.
+    /// Browse failures, inspect attempts and repair reviews. Redirect output for plain text.
     Diagnose {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -50,21 +64,26 @@ pub enum JudgeCommand {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Review pending work, or the explicit selection in configuration.
-    Run {
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
-    /// Review continuously; wait for work events when idle. SIGHUP retries a corrected prerequisite.
+    /// Watch for pending reviews. SIGHUP reloads configuration.
     Watch {
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Inspect or repair a deferred review for one source revision.
+    /// Pause reminders for exact active question keys supplied as a JSON array.
+    ReminderHold {
+        #[arg(long)]
+        input: PathBuf,
+        /// Resume the original schedule, including any overdue reminder.
+        #[arg(long)]
+        release: bool,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Discuss a held case with the judge. Inspect evidence and decide what to remember.
     Repair {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -74,19 +93,22 @@ pub enum JudgeCommand {
         experience: uuid::Uuid,
         #[arg(long)]
         revision: i64,
-        /// Start a new judge attempt from the stored source.
+        /// Prepare a new draft from the stored source and ask before saving.
         #[arg(long, conflicts_with = "review")]
         retry: bool,
         /// Submit a complete corrected review JSON file.
         #[arg(long)]
         review: Option<PathBuf>,
     },
-    /// Read the last local run report.
+    /// See the last recorded watcher state, review counts, and deferred work.
     Status {
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Print the existing machine-readable snapshot.
+        #[arg(long)]
+        json: bool,
     },
-    /// Read a failed review transcript.
+    /// Find a failed attempt and print its cause and private diagnostic details.
     Diagnostics {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -106,7 +128,7 @@ pub enum JudgeCommand {
 pub async fn dispatch(command: JudgeCommand) -> i32 {
     if !matches!(
         &command,
-        JudgeCommand::Run { .. } | JudgeCommand::Watch { .. } | JudgeCommand::Repair { .. }
+        JudgeCommand::Repair { .. } | JudgeCommand::Diagnose { .. }
     ) {
         return dispatch_inner(command).await;
     }
@@ -142,11 +164,45 @@ pub async fn dispatch(command: JudgeCommand) -> i32 {
 async fn dispatch_inner(command: JudgeCommand) -> i32 {
     match command {
         JudgeCommand::Diagnose { config, state_dir } => {
-            match diagnose::show(config.as_deref(), state_dir.as_deref()) {
+            use std::io::IsTerminal;
+            let mut no_current_actions = false;
+            if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                match browser::run(config.as_deref(), state_dir.as_deref()).await {
+                    Ok(true) => return 0,
+                    Ok(false) => no_current_actions=true,
+                    Err(e) => eprintln!("Cannot open the interactive case list ({e:#}). Showing the last recorded status."),
+                }
+            }
+            match diagnose::show(config.as_deref(), state_dir.as_deref(), no_current_actions) {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("Cannot read diagnostic state: {error}");
                     UNAVAILABLE
+                }
+            }
+        }
+        JudgeCommand::ReminderHold {
+            input,
+            release,
+            config,
+            state_dir,
+        } => {
+            match notification::hold_questions(
+                &input,
+                release,
+                config.as_deref(),
+                state_dir.as_deref(),
+            ) {
+                Ok(n) => {
+                    println!(
+                        "{} {n} question reminders",
+                        if release { "Released" } else { "Held" }
+                    );
+                    0
+                }
+                Err(error) => {
+                    eprintln!("Reminder selection failed: {error:#}");
+                    INCOMPLETE
                 }
             }
         }
@@ -164,11 +220,6 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
                 INVALID_CONFIG
             }
         },
-        JudgeCommand::Run { config, state_dir } => {
-            run_once(config, state_dir, false, &mut recovery::Session::default())
-                .await
-                .code
-        }
         JudgeCommand::Watch { config, state_dir } => watcher::run(config, state_dir).await,
         JudgeCommand::Repair {
             config,
@@ -184,6 +235,7 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
                 experience,
                 revision,
                 retry,
+                None,
                 review.as_deref(),
             )
             .await
@@ -195,18 +247,33 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
                 }
             }
         }
-        JudgeCommand::Status { state_dir } => {
+        JudgeCommand::Status { state_dir, json } => {
             let path = match state::resolve(state_dir.as_deref()) {
                 Ok(path) => path,
-                Err(_) => {
-                    println!(
-                        "{}",
-                        json!({"status":"invalid_config","reason":"invalid_state_path"})
-                    );
+                Err(error) => {
+                    if json {
+                        println!(
+                            "{}",
+                            json!({"status":"invalid_config","reason":"invalid_state_path"})
+                        );
+                    } else {
+                        eprintln!("Invalid judge state directory: {error:#}");
+                    }
                     return INVALID_CONFIG;
                 }
             };
             match (state::read(&path), state::read_failure(&path)) {
+                (Ok(report), Ok(_)) if !json => match diagnose::overview(&path, report.as_ref()) {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!("Cannot read judge state: {error:#}");
+                        UNAVAILABLE
+                    }
+                },
+                _ if !json => {
+                    eprintln!("Cannot read judge state at {}", path.display());
+                    UNAVAILABLE
+                }
                 (Ok(Some(report)), Ok(last_failure)) => {
                     println!(
                         "{}",
@@ -253,22 +320,7 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
                     return INVALID_CONFIG;
                 }
             };
-            let database = match config::load(config.as_deref()) {
-                Ok(settings) => {
-                    let key = id.or_else(|| {
-                        state::read(&path)
-                            .ok()
-                            .flatten()
-                            .and_then(|report| report.diagnostics_id)
-                    });
-                    transcript::lookup(&settings.core.database, key, list).await
-                }
-                Err(error) => Err(error),
-            };
-            if let Ok(Some(value)) = &database {
-                print_diagnostics(value, json);
-                return 0;
-            }
+            let selected_config = config.unwrap_or_else(mimir_core::config::Config::config_path);
             let result = (|| {
                 let diagnostics = state::read_diagnostics(&path)?;
                 if list {
@@ -288,37 +340,79 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
                             })
                         })
                         .collect::<Vec<_>>();
-                    if attempts.is_empty() && database.is_err() {
-                        return Ok(json!({"status":"no_diagnostics"}));
-                    }
                     return Ok::<_, anyhow::Error>(
                         json!({"status":"available","attempts":attempts}),
                     );
                 }
-                let first_failure =
-                    state::read_failure(&path)?.and_then(|incident| incident.first.diagnostics_id);
+                let first_failure = if id.is_none() {
+                    state::read_failure(&path)?.and_then(|incident| incident.first.diagnostics_id)
+                } else {
+                    None
+                };
                 let selected = match id.or(first_failure) {
                     Some(id) => diagnostics.attempts.iter().find(|trace| trace.id == id),
                     None => diagnostics.attempts.last(),
                 };
                 Ok(selected.map_or_else(
-                    || json!({"status":"no_diagnostics"}),
+                    || json!({"status":"no_diagnostics", "id":id.or(first_failure)}),
                     |trace| json!({"status":"available","trace":trace}),
                 ))
             })();
             match result {
-                Ok(value) if value["status"] == "no_diagnostics" && database.is_err() => {
-                    eprintln!("Cannot read PostgreSQL transcripts. Check the database connection and the selected configuration.");
-                    if json {
-                        println!(
-                            "{}",
-                            json!({"status":"unavailable","reason":"database_unavailable"})
-                        );
+                Ok(value) if list => {
+                    let stored = match config::load(Some(&selected_config)) {
+                        Ok(settings) => transcript::lookup(&settings.core.database, None, true)
+                            .await
+                            .ok()
+                            .flatten()
+                            .ok_or("database_unavailable"),
+                        Err(_) => Err("invalid_config"),
+                    };
+                    let merged = diagnostic_list(value, stored);
+                    print_diagnostics(&merged, json, &selected_config, &path);
+                    0
+                }
+                Ok(value) if value["status"] == "no_diagnostics" && !value["id"].is_null() => {
+                    let Ok(settings) = config::load(Some(&selected_config)) else {
+                        if json {
+                            println!(
+                                "{}",
+                                json!({"status":"invalid_config","reason":"invalid_config"})
+                            );
+                        } else {
+                            eprintln!(
+                                "Cannot load the selected configuration for transcript lookup."
+                            );
+                        }
+                        return INVALID_CONFIG;
+                    };
+                    let key = serde_json::from_value::<uuid::Uuid>(value["id"].clone())
+                        .expect("serialized trace ID");
+                    match transcript::lookup(&settings.core.database, Some(key), false).await {
+                        Ok(trace) => {
+                            print_diagnostics(
+                                &trace.unwrap_or(value),
+                                json,
+                                &selected_config,
+                                &path,
+                            );
+                            0
+                        }
+                        Err(_) => {
+                            if json {
+                                println!(
+                                    "{}",
+                                    json!({"status":"unavailable","reason":"database_unavailable"})
+                                );
+                            } else {
+                                eprintln!("Cannot read the selected PostgreSQL transcript.");
+                            }
+                            UNAVAILABLE
+                        }
                     }
-                    UNAVAILABLE
                 }
                 Ok(value) => {
-                    print_diagnostics(&value, json);
+                    print_diagnostics(&value, json, &selected_config, &path);
                     0
                 }
                 Err(_) => {
@@ -337,62 +431,241 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
     }
 }
 
-fn print_diagnostics(value: &serde_json::Value, raw: bool) {
+// JudgeStatusProtocol.mergeAttempts. Database rows arrive newest first.
+fn diagnostic_list(
+    local: serde_json::Value,
+    stored: Result<serde_json::Value, &'static str>,
+) -> serde_json::Value {
+    let mut output =
+        stored.unwrap_or_else(|reason| json!({"status":"partial","reason":reason,"attempts":[]}));
+    let rows = output["attempts"]
+        .as_array_mut()
+        .expect("internal diagnostics summary");
+    let mut seen: std::collections::HashSet<_> = rows.iter().map(|row| row["id"].clone()).collect();
+    if let Some(legacy) = local["attempts"].as_array() {
+        rows.extend(
+            legacy
+                .iter()
+                .rev()
+                .filter(|row| seen.insert(row["id"].clone()))
+                .cloned(),
+        );
+    }
+    output
+}
+
+#[test]
+fn legacy_attempts_survive_outages_and_overlap_only_once() {
+    let local = json!({"attempts":[{"id":"old"},{"id":"both"},{"id":"recent"}]});
+    let combined = diagnostic_list(
+        local.clone(),
+        Ok(json!({"attempts":[{"id":"both","source_revision":8}]})),
+    );
+    assert_eq!(
+        combined["attempts"],
+        json!([{"id":"both","source_revision":8},{"id":"recent"},{"id":"old"}])
+    );
+    let partial = diagnostic_list(local, Err("database_unavailable"));
+    assert_eq!(partial["status"], "partial");
+    assert_eq!(partial["attempts"].as_array().unwrap().len(), 3);
+}
+
+fn print_diagnostics(
+    value: &serde_json::Value,
+    raw: bool,
+    config: &std::path::Path,
+    state_dir: &std::path::Path,
+) {
     if raw {
         println!("{value}");
         return;
     }
+
     if let Some(attempts) = value["attempts"].as_array() {
-        if attempts.is_empty() {
+        if value["status"] == "partial" {
+            let cause = if value["reason"] == "invalid_config" {
+                "Cannot load the selected configuration."
+            } else {
+                "Cannot read PostgreSQL transcripts."
+            };
+            println!("{cause} Only local attempts are shown.");
+        } else if attempts.is_empty() {
             println!("No failed-review transcripts are available.");
         }
         for attempt in attempts {
             let id = attempt["id"].as_str().unwrap_or("unknown");
-            let experience = attempt["experience_id"].as_str().unwrap_or("unknown");
+            let selected = attempt["selected_ids"]
+                .get(0)
+                .and_then(serde_json::Value::as_str);
+            let experience = attempt["experience_id"]
+                .as_str()
+                .or(selected)
+                .unwrap_or("unknown");
             let revision = attempt["source_revision"]
                 .as_i64()
                 .map_or_else(|| "unknown".into(), |revision| revision.to_string());
-            println!("Transcript {id} for experience {experience}, source revision {revision}.");
+            let date = attempt["created_at"].as_str().unwrap_or("time unavailable");
+            println!("{date} — attempt {id}, experience {experience}, revision {revision}");
+        }
+        if !attempts.is_empty() {
+            println!(
+                "Read an attempt: mimir judge diagnostics --id <attempt-id> --config {} --state-dir {}",
+                notification::quote(config), notification::quote(state_dir)
+            );
         }
         return;
     }
+
     let trace = &value["trace"];
     if trace.is_null() {
-        println!("No matching failed-review transcript is available.");
+        println!("No matching failed-review transcript. Use mimir judge diagnostics --list to see the saved attempts.");
         return;
+    }
+    let id = trace["id"].as_str().unwrap_or("unknown");
+    let selected = trace["selected_ids"]
+        .get(0)
+        .and_then(serde_json::Value::as_str);
+    let experience = trace["experience_id"]
+        .as_str()
+        .or(selected)
+        .unwrap_or("unknown");
+    let revision = trace["source_revision"]
+        .as_i64()
+        .map_or_else(|| "unknown".into(), |revision| revision.to_string());
+    println!("Attempt {id} — experience {experience}, source revision {revision}");
+    if let Some(date) = trace["created_at"].as_str() {
+        println!("Recorded at {date}.");
     }
     let events = trace["transcript"]["events"]
         .as_array()
         .or_else(|| trace["events"].as_array());
-    println!("Saved failed review attempt.");
-    if let Some(events) = events {
-        if let Some(event) = events.iter().rev().find(|event| {
+    let terminal_event = events.and_then(|events| {
+        events.iter().rev().find(|event| {
             matches!(
                 event["kind"].as_str(),
-                Some("tool_rejection" | "tool_parse_rejection" | "tool_error" | "model_error")
-            )
-        }) {
-            if let Some(reason) = event["detail"]["reason"]
-                .as_str()
-                .or_else(|| event["detail"].as_str())
+                Some(
+                    "tool_rejection"
+                        | "tool_parse_rejection"
+                        | "tool_error"
+                        | "model_error"
+                        | "question"
+                        | "obstacle"
+                        | "host_handoff"
+                        | "missing_submission"
+                )
+            ) || (event["kind"] == "tool_result"
+                && matches!(
+                    event["detail"]["status"].as_str(),
+                    Some("needs_input" | "needs_correction")
+                ))
+        })
+    });
+    if let Some(summary) = events.and_then(|events| browser::protocol_failure(events)) {
+        println!("{summary}");
+    } else if let Some(event) = terminal_event {
+        let detail = &event["detail"];
+        let reason = detail["reason"]
+            .as_str()
+            .or_else(|| detail["fault"]["message"].as_str())
+            .or_else(|| detail["question"].as_str())
+            .or_else(|| detail.as_str());
+        match &detail["process"] {
+            process
+                if ["stdout", "stderr"]
+                    .iter()
+                    .any(|key| process[key].as_str().is_some_and(window::refused)) =>
             {
-                println!("Why it failed: {reason}");
+                println!("Why it stopped: the backend rejected the review input because it exceeded its size limit.");
+            }
+            _ => {
+                if let Some(reason) = reason {
+                    println!("Why it stopped: {reason}");
+                } else if event["kind"] == "tool_result" {
+                    println!(
+                        "The tool returned {} without recording a reason.",
+                        detail["status"]
+                    );
+                } else {
+                    println!("The transcript has no recorded failure reason.");
+                }
+            }
+        }
+        if let Some(action) = detail["requested_remedy"]
+            .as_str()
+            .or_else(|| detail["requested_action"].as_str())
+        {
+            let owner = if detail["recipient"] == "user" {
+                "operator"
+            } else {
+                "judge"
+            };
+            println!("Requested action ({owner}): {action}");
+        }
+    } else if events.is_some_and(|events| {
+        events.iter().any(|event| {
+            matches!(
+                event["kind"].as_str(),
+                Some("model_done" | "completion_claim")
+            )
+        }) && !events
+            .iter()
+            .any(|event| event["kind"] == "tool_request" && event["tool"] == "review_experience")
+    }) {
+        println!("Why it stopped: the judge declared completion without submitting a review.");
+    } else if let Some(reason) = trace["block_reason"].as_str() {
+        println!("Why it stopped: {reason}");
+    } else {
+        println!("The transcript has no recorded failure reason.");
+    }
+    if let (Ok(id), Some(revision)) = (experience.parse(), trace["source_revision"].as_i64()) {
+        println!(
+            "Open the current repair: {}",
+            notification::repair_command_for(config, state_dir, id, revision)
+        );
+    }
+    if let Some(event) = terminal_event {
+        print!("{}", process_diagnostics(&event["detail"]));
+    }
+    println!("Use --json for the complete private transcript.");
+}
+
+// Only explicit diagnostic inspection prints captured streams. Routine logs,
+// reports and notifications use the summary stored alongside them.
+fn process_diagnostics(detail: &serde_json::Value) -> String {
+    let mut text = String::new();
+    for (field, heading) in [
+        ("stderr", "Failed process error output"),
+        ("stdout", "Failed process response"),
+    ] {
+        if let Some(stream) = detail["process"][field].as_str().filter(|s| !s.is_empty()) {
+            text.push_str(heading);
+            text.push_str(":\n");
+            text.push_str(stream);
+            if !stream.ends_with('\n') {
+                text.push('\n');
             }
         }
     }
-    if let (Some(id), Some(revision)) = (
-        trace["experience_id"].as_str(),
-        trace["source_revision"].as_i64(),
-    ) {
-        println!("To open the guided repair, run the repair command from the alert for experience {id}, source revision {revision}.");
-    }
-    println!("Add --json to see the raw transcript.");
+    text
+}
+
+#[test]
+fn explicit_process_diagnostics_show_complete_streams_without_json_wrappers() {
+    let stream = format!("{}\nRecovery instruction at the end", "x".repeat(70000));
+    let rendered = process_diagnostics(&serde_json::json!({
+        "process": { "stderr": stream, "stdout": "response" }
+    }));
+    assert!(rendered.contains(&stream));
+    assert!(rendered.starts_with("Failed process error output:\n"));
+    assert!(rendered.ends_with("Failed process response:\nresponse\n"));
+    assert!(process_diagnostics(&serde_json::json!({"reason": "old record"})).is_empty());
 }
 
 struct RunOutcome {
-    code: i32,
     degraded: bool,
     next: recovery::Next,
+    database_ready: bool,
+    failure_detail: Option<String>,
 }
 
 /// Delay until the next occurrence of the local time a provider message
@@ -448,90 +721,40 @@ fn record_startup_failure(
     }
 }
 
+struct HostedBatch<'a> {
+    subscription: &'a mut mimir_core::db::WorkSubscription,
+    requests: &'a mut tokio::sync::mpsc::Receiver<mailbox::RequestHandle>,
+    initial: Option<mailbox::RequestHandle>,
+    incarnation: uuid::Uuid,
+    watch_controls: Option<watcher::WatchControls<'a>>,
+}
+
 async fn run_once(
-    config: Option<PathBuf>,
-    state_dir: Option<PathBuf>,
-    watch_mode: bool,
+    settings: config::RuntimeConfig,
+    path: PathBuf,
     session: &mut recovery::Session,
+    hosted: HostedBatch<'_>,
 ) -> RunOutcome {
-    let settings = match config::load(config.as_deref()) {
-        Ok(settings) => settings,
-        Err(error) => {
-            record_startup_failure(
-                config.as_deref(),
-                state_dir.as_deref(),
-                "invalid_config",
-                &error,
-                None,
-            );
-            if !watch_mode {
-                eprintln!("judge configuration: {error}");
-                println!(
-                    "{}",
-                    json!({"status":"invalid_config","error":error.to_string()})
-                );
-            }
-            return RunOutcome {
-                code: INVALID_CONFIG,
-                degraded: true,
-                next: recovery::Next::Correct {
-                    code: "invalid_config",
-                    action: format!("{error:#}. Correct the reported configuration setting."),
-                },
-            };
-        }
-    };
     session.select_scope(&settings);
-    let path = match state::resolve(state_dir.as_deref()) {
-        Ok(path) => path,
-        Err(_) => {
-            if !watch_mode {
-                println!(
-                    "{}",
-                    json!({"status":"invalid_config","reason":"invalid_state_path"})
-                );
-            }
-            return RunOutcome {
-                code: INVALID_CONFIG,
-                degraded: true,
-                next: recovery::Next::Correct {
-                    code: "invalid_state_path",
-                    action: "Select an absolute, accessible judge state directory.".into(),
-                },
-            };
-        }
-    };
-    let state = match state::State::lock(path.clone()) {
-        Ok(Some(state)) => state,
-        Ok(None) => {
-            if !watch_mode {
-                println!("{}", json!({"status":"already_running"}));
-            }
-            return RunOutcome {
-                code: ALREADY_RUNNING,
-                degraded: false,
-                next: recovery::Next::Lock(path),
-            };
-        }
+    let state = match state::State::owned(path.clone()) {
+        Ok(state) => state,
         Err(error) => {
-            if !watch_mode {
-                println!(
-                    "{}",
-                    json!({"status":"unavailable","reason":"state_unavailable"})
-                );
-            }
             let action = format!(
                 "Restore ownership and private read/write access to {}. {error:#}",
                 path.display()
             );
-            if let Err(mail_error) =
-                notification::shared_action(config.as_deref(), &path, "state_unavailable", &action)
-            {
+            if let Err(mail_error) = notification::shared_action(
+                Some(&settings.path),
+                &path,
+                "state_unavailable",
+                &action,
+            ) {
                 eprintln!("{action} The alert outbox is also unavailable: {mail_error:#}");
             }
             return RunOutcome {
-                code: UNAVAILABLE,
                 degraded: true,
+                database_ready: false,
+                failure_detail: None,
                 next: recovery::Next::Correct {
                     code: "state_unavailable",
                     action,
@@ -540,34 +763,33 @@ async fn run_once(
         }
     };
     let _=state.write_runtime(&json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"phase":"reviewing","config_format":settings.operations.config_version}));
-    let (report, next) = match settings.llm.backend {
-        config::Backend::Api => match api::ApiBackend::new(&settings.llm) {
-            Ok(Some(mut backend)) => {
-                runner::run_queued(&settings, &state, &mut backend, None, session).await
-            }
-            Ok(None) => {
-                runner::setup_failure(
-                    &settings,
-                    &state,
-                    "backend_configuration",
-                    &anyhow::anyhow!("Select an installed judge backend in [llm]."),
-                )
-                .await
-            }
-            Err(error) => {
-                runner::setup_failure(&settings, &state, "backend_configuration", &error).await
-            }
-        },
-        _ => match harness::Harness::new(&settings.llm) {
-            Ok(mut backend) => {
-                runner::run_queued(&settings, &state, &mut backend, None, session).await
-            }
-            Err(error) => {
-                runner::setup_failure(&settings, &state, "backend_configuration", &error).await
-            }
-        },
+    let settings = std::sync::Arc::new(settings);
+    let state = std::sync::Arc::new(state);
+    let (report, next) = match parallel::run(settings.clone(), state.clone(), session, hosted).await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            let mut report = state::Report::new("blocked", 0, 0, 0, 0, 0);
+            report.block_reason = Some("mcp_or_configuration_error".into());
+            report.failure_detail = Some(format!("{error:#}"));
+            report.capture_source(&error);
+            let next = if watcher::temporary_database_failure(&error) {
+                recovery::Next::Reconnect
+            } else {
+                recovery::Next::Correct {
+                    code: "tool_client",
+                    action: format!(
+                        "Restore the judge service and request another scan. {error:#}"
+                    ),
+                }
+            };
+            (
+                runner::finish_report(&settings, &state, report, true, &next).await,
+                next,
+            )
+        }
     };
-    if report.status != "idle" {
+    if report.status != "idle" && !matches!(&next, recovery::Next::Reconnect) {
         let logging = &settings.operations.logging;
         if let Err(error) = logging.prepare().and_then(|()| {
             logging.event(
@@ -586,27 +808,10 @@ async fn run_once(
         }
     }
     let _=state.write_runtime(&json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"phase":"batch_finished","outcome":report.status,"config_format":settings.operations.config_version}));
-    let code = match report.status.as_str() {
-        "idle" | "complete" => 0,
-        "partial" | "blocked" => INCOMPLETE,
-        _ => UNAVAILABLE,
-    };
-    if !watch_mode {
-        if report.transcripts_pending != 0 {
-            eprintln!("The failed-review transcript could not be saved to PostgreSQL before this command exited.");
-        }
-        if report.notification == "retry_pending" {
-            eprintln!("Email is queued. If no watcher is running, start `mimir judge watch` with the same configuration and state directory to deliver it.");
-        }
-        println!(
-            "{}",
-            serde_json::to_string(&report)
-                .unwrap_or_else(|_| "{\"status\":\"unavailable\"}".into())
-        );
-    }
     RunOutcome {
-        code,
         degraded: report.operator_needed.unwrap_or(false),
+        database_ready: report.database_cases && !matches!(&next, recovery::Next::Reconnect),
+        failure_detail: report.failure_detail.clone(),
         next,
     }
 }
@@ -639,8 +844,8 @@ mod watch_tests {
         }
     }
 
-    #[tokio::test]
-    async fn invalid_configuration_replaces_stale_status_and_preserves_incident() {
+    #[test]
+    fn invalid_configuration_replaces_stale_status_and_preserves_incident() {
         let dir =
             std::env::temp_dir().join(format!("mimir-judge-config-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
@@ -657,14 +862,16 @@ mod watch_tests {
             .write(&state::Report::new("idle", 0, 0, 0, 0, 0))
             .unwrap();
         drop(state);
-        let outcome = run_once(
-            Some(config),
-            Some(state_dir.clone()),
-            true,
-            &mut recovery::Session::default(),
-        )
-        .await;
-        assert_eq!(outcome.code, INVALID_CONFIG);
+        let error = config::load(Some(&config))
+            .err()
+            .expect("invalid configuration");
+        record_startup_failure(
+            Some(&config),
+            Some(&state_dir),
+            "invalid_config",
+            &error,
+            None,
+        );
         let report = state::read(&state_dir).unwrap().unwrap();
         assert_eq!(report.status, "blocked");
         assert_eq!(report.block_reason.as_deref(), Some("invalid_config"));

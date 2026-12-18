@@ -12,7 +12,19 @@ A result includes its passage UUID, document, section, and text. Parent
 text is included when the parent still belongs to the same document
 and project in that snapshot.
 
-[PostgreSQL cosine distance](https://github.com/pgvector/pgvector#vector-operators) · [Rust document search](../../crates/core/src/lib.rs#L1028)
+[PostgreSQL cosine distance](https://github.com/pgvector/pgvector#vector-operators) · [Rust document search](../../crates/core/src/lib.rs#L993)
+
+A query for restart instructions can return the matching passage
+and its ID for a later citation.
+
+Returning text alone saves space but makes identical passages
+hard to cite.
+
+Suppose a child passage belongs to the requested project but its parent identifier
+resolves outside the document. Appending that parent as context would defeat the
+scope check on the hit. `parentFor` applies the additional association rule.
+`eligible` and `ordered` answer separate questions about membership and distance,
+leaving equal-distance ties unconstrained.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -135,6 +147,14 @@ data Result : Set where
   unavailable : Text → Result
   found : List Hit → Result
 
+```
+
+An empty eligible set is a valid answer to a completed search. An unusable embedding
+prevents that search from being performed. Follow `invalidEmbedding` and
+`afterEmbedding` to locate the earlier failure branch before interpreting an empty
+list.
+
+```agda
 afterSearch : Text ⊎ List Hit → Script Result
 afterSearch (inj₁ error) = done (unavailable error)
 afterSearch (inj₂ hits) = done (found hits)

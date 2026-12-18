@@ -31,11 +31,14 @@ fn midnight(day: NaiveDate) -> Result<DateTime<Utc>> {
         .ok_or_else(|| anyhow!("local midnight is unavailable"))
 }
 
-fn reporting_day(now: DateTime<Local>, configured: NaiveTime) -> Option<NaiveDate> {
-    if now.time() < configured {
-        return None;
+fn reporting_day(now: DateTime<Local>, configured: NaiveTime) -> Result<Option<NaiveDate>> {
+    let day = now.date_naive();
+    if now < delivery_on(day, configured)? {
+        return Ok(None);
     }
-    now.date_naive().pred_opt()
+    day.pred_opt()
+        .map(Some)
+        .ok_or_else(|| anyhow!("digest date underflow"))
 }
 
 fn first_day(last: Option<&str>, through: NaiveDate) -> Result<Option<NaiveDate>> {
@@ -168,7 +171,7 @@ async fn content(
     through: NaiveDate,
     status: &str,
     timezone: &str,
-) -> Result<String> {
+) -> Result<(String, Vec<super::state::DeferredReview>)> {
     client
         .batch_execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
@@ -198,8 +201,9 @@ async fn content(
         )
         .await?
         .get(0);
+    let cases = super::cases::actionable(client).await?;
     client.batch_execute("COMMIT").await?;
-    render(&rows, baseline, backlog, status, timezone)
+    Ok((render(&rows, baseline, backlog, status, timezone)?, cases))
 }
 
 pub async fn tick(
@@ -208,7 +212,7 @@ pub async fn tick(
     configured: NaiveTime,
 ) -> Result<bool> {
     let now = Local::now();
-    let Some(through) = reporting_day(now, configured) else {
+    let Some(through) = reporting_day(now, configured)? else {
         return Ok(false);
     };
     let settings = config::load(config_path)?;
@@ -223,7 +227,7 @@ pub async fn tick(
     };
     let client = mimir_core::db::connect(&settings.core.database).await?;
     let report = state::read(&state::resolve(state_dir)?).ok().flatten();
-    let mut body = content(
+    let (mut body, cases) = content(
         &client,
         first,
         through,
@@ -231,9 +235,8 @@ pub async fn tick(
         &now.format("%Z").to_string(),
     )
     .await?;
-    body.push_str(&super::diagnose::summary(report.as_ref()));
-    if let Some(report) = &report {
-        for held in &report.deferred_reviews {
+    {
+        for held in &cases {
             if let Some(case) = &held.repair {
                 writeln!(
                     body,
@@ -244,7 +247,7 @@ pub async fn tick(
             }
         }
     }
-    body.push_str("Help: https://github.com/kamysh/mimir/blob/v3.3.4/docs/operations.md\n");
+    body.push_str("Help: https://github.com/kamysh/mimir/blob/v3.4.0/docs/operations.md\n");
     let digest = Digest {
         through_day: through.to_string(),
         body,
@@ -278,6 +281,12 @@ mod tests {
             panic!("fixture must use a repeated local time");
         };
         assert_eq!(delivery_on(fall, clock).unwrap(), first.min(second));
+        let repeated = Utc
+            .with_ymd_and_hms(2026, 11, 1, 9, 10, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        assert!(repeated.time() < clock && repeated > first.min(second));
+        assert_eq!(reporting_day(repeated, clock).unwrap(), fall.pred_opt());
         let next = next_delivery(first.max(second), clock).unwrap();
         assert_eq!(next.date_naive(), fall.succ_opt().unwrap());
     }
@@ -294,8 +303,8 @@ mod tests {
             .single()
             .unwrap();
         let configured = NaiveTime::from_hms_opt(14, 15, 0).unwrap();
-        assert_eq!(reporting_day(early, configured), None);
-        assert_eq!(reporting_day(due, configured), day.pred_opt());
+        assert_eq!(reporting_day(early, configured).unwrap(), None);
+        assert_eq!(reporting_day(due, configured).unwrap(), day.pred_opt());
         assert_eq!(first_day(None, day).unwrap(), Some(day));
         assert_eq!(
             first_day(Some("2026-10-08"), day).unwrap(),

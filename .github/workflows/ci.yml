@@ -22,4 +22,4 @@ jobs:
       - name: Agda aggregate and reader topics
         run: nix develop --command bash scripts/formal/check-readers.sh
       - name: Formal coverage
-        run: bash scripts/formal/check-coverage.sh
+        run: nix develop --command bash scripts/formal/check-coverage.sh

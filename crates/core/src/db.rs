@@ -1,5 +1,9 @@
 use anyhow::Result;
 use include_dir::{include_dir, Dir};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
 use tokio_postgres::Client;
 
 use crate::config::{DatabaseConfig, SslMode};
@@ -133,12 +137,111 @@ async fn open(
 
 pub async fn connect(cfg: &DatabaseConfig) -> Result<Client> {
     let (client, conn) = open(cfg).await?;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         if let Err(e) = conn.await {
             tracing::error!("postgres connection error: {e}");
         }
     });
+    // MCP owns every connection opened by its active request, including
+    // migration connections. Other callers keep the existing connection API.
+    let mut task = Some(task);
+    let _ = CONNECTION_OWNER.try_with(|owner| {
+        let mut owned = owner.lock().unwrap_or_else(|error| error.into_inner());
+        owned.retain(|driver| !driver.task.is_finished());
+        owned.push(OwnedConnection {
+            task: task.take().expect("connection registered once"),
+            cancellation: client.cancel_token(),
+            config: cfg.clone(),
+        });
+    });
     Ok(client)
+}
+
+struct OwnedConnection {
+    task: tokio::task::JoinHandle<()>,
+    cancellation: tokio_postgres::CancelToken,
+    config: DatabaseConfig,
+}
+
+impl Drop for OwnedConnection {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+tokio::task_local! {
+    static CONNECTION_OWNER: Arc<Mutex<Vec<OwnedConnection>>>;
+}
+
+/// Session-local ownership; no saved execution state or database checkpoint.
+#[derive(Default)]
+pub struct ConnectionTasks {
+    owned: Arc<Mutex<Vec<OwnedConnection>>>,
+}
+
+/// Constructible only after every registered connection task has stopped.
+pub struct ReleasedConnections {
+    _released: (),
+}
+
+impl ConnectionTasks {
+    pub async fn scope<F: Future>(&self, future: F) -> F::Output {
+        CONNECTION_OWNER.scope(self.owned.clone(), future).await
+    }
+
+    pub async fn cancel_and_release(&self) -> ReleasedConnections {
+        self.stop(true).await
+    }
+
+    pub async fn release(&self) -> ReleasedConnections {
+        self.stop(false).await
+    }
+
+    async fn stop(&self, cancel_running: bool) -> ReleasedConnections {
+        let tasks =
+            std::mem::take(&mut *self.owned.lock().unwrap_or_else(|error| error.into_inner()));
+        for mut driver in tasks {
+            if cancel_running && !driver.task.is_finished() {
+                // Cancel the server statement as well as closing its local
+                // driver. A failed cancellation still discards the connection;
+                // it is never reused with unfinished rollback queued on it.
+                let cancellation = async {
+                    let tls = crate::tls::connector(
+                        &driver.config.ssl_mode,
+                        driver.config.ssl_root_cert.as_deref(),
+                        driver.config.ssl_client_cert.as_deref(),
+                        driver.config.ssl_client_key.as_deref(),
+                    )?;
+                    driver.cancellation.cancel_query(tls).await?;
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await;
+                if let Err(error) = cancellation {
+                    tracing::warn!(%error, "Could not send database cancellation; discarding the owned connection");
+                }
+            }
+            driver.task.abort();
+            if let Err(error) = (&mut driver.task).await {
+                if !error.is_cancelled() {
+                    tracing::warn!(%error, "Owned database task ended during cleanup");
+                }
+            }
+        }
+        ReleasedConnections { _released: () }
+    }
+}
+
+impl Drop for ConnectionTasks {
+    fn drop(&mut self) {
+        for driver in self
+            .owned
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+        {
+            driver.task.abort();
+        }
+    }
 }
 
 /// Own a database subscription before checking pending reviews. PostgreSQL

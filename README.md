@@ -12,6 +12,10 @@ and explain why it matters to today's task.
   prior review's contribution.
 - Inspect provenance and the observations behind a belief.
 
+[How a team learns from experience (PDF)](docs/book/Mimir-4.0.0.pdf) follows a
+failed test through review and correction in Mimir 4.0.0. The twelve chapters
+lead into the complete Agda specification, with a glossary and module index.
+
 Mimir uses PostgreSQL and Apache AGE. Its CLI and MCP server support clients
 including Codex and Claude Code. A separate optional judge reviews recorded
 experiences when launched; installing Mimir does not start that judge.
@@ -198,7 +202,7 @@ chmod 600 ~/.pgpass
 Run the setup script (creates the role, database, extensions, and grants):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v3.3.4/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v4.0.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container postgres-ai --host localhost --port 5432 --user mimir --db mimir
 ```
 
@@ -223,9 +227,14 @@ psql -h localhost -U mimir -d mimir -c '\conninfo' >/dev/null && echo OK
 
 This step installs the two mimir binaries to `~/.local/bin`. It is one of three pieces — see Step 5 for the MCP server registration.
 
-Install the **3.3.4** release. This block selects one archive for your platform:
+Install **4.0.0**. For an upgrade, stop the existing judge watcher first.
+The commands check the archive checksum and both versions before replacing
+the executables. Verify that both installed commands report 4.0.0.
 
 ```bash
+export PATH="$HOME/.local/bin:$PATH"
+(
+set -eu
 mkdir -p "$HOME/.local/bin"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)  TARBALL=mimir-linux-amd64.tar.gz ;;
@@ -233,17 +242,34 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
   *) echo "Use Building from source for this platform" >&2; exit 1 ;;
 esac
-curl -fL "https://github.com/kamysh/mimir/releases/download/v3.3.4/${TARBALL}" \
-  | tar -xz -C "$HOME/.local/bin"
-chmod +x "$HOME/.local/bin/mimir" "$HOME/.local/bin/mimir-mcp"
-export PATH="$HOME/.local/bin:$PATH"
-mimir --version  # must report 3.3.4
+work=$(mktemp -d "$HOME/.local/bin/.mimir-4.0.0.XXXXXXXX")
+cd "$work"
+base="https://github.com/kamysh/mimir/releases/download/v4.0.0"
+curl -fsSL "$base/$TARBALL" -o "$TARBALL"
+curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
+case "$(uname -s)" in
+  Darwin) shasum -a 256 -c "$TARBALL.sha256" ;;
+  Linux)  sha256sum -c "$TARBALL.sha256" ;;
+esac
+tar -xzf "$TARBALL" mimir mimir-mcp
+chmod +x mimir mimir-mcp
+for name in mimir mimir-mcp; do
+  test "$("./$name" --version)" = "$name 4.0.0"
+done
+mv -f mimir "$HOME/.local/bin/mimir"
+mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
+rm "$TARBALL" "$TARBALL.sha256"
+cd "$HOME/.local/bin"
+rmdir "$work"
+./mimir --version
+./mimir-mcp --version
+)
 ```
 
 The release workflow builds Linux x86_64, Linux ARM64 and Apple Silicon.
 For Intel macOS, use [Building from source](#building-from-source).
 
-After installing both Mimir 3.3.4 binaries, update the installed Mimir skill
+After installing both Mimir 4.0.0 binaries, update the installed Mimir skill
 and reconnect your MCP client to load the new tool schema. For a new experience,
 omit `experience.id` and keep the UUID returned by `record_experience` for later
 lookups and corrections.
@@ -256,21 +282,11 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 
 `curl` downloads do **not** set this attribute, so the command above is unnecessary if you used the `curl` snippet. (It will print "Permission denied" or "no such xattr" — that's expected, not a problem.)
 
-**Verify the download** — each release publishes a `${TARBALL}.sha256` file:
-
-```bash
-curl -fL "https://github.com/kamysh/mimir/releases/download/v3.3.4/${TARBALL}" -o "${TARBALL}"
-curl -fL "https://github.com/kamysh/mimir/releases/download/v3.3.4/${TARBALL}.sha256" -o "${TARBALL}.sha256"
-sha256sum -c "${TARBALL}.sha256"   # macOS: shasum -a 256 -c "${TARBALL}.sha256"
-```
-
-**Verify:**
-
-```bash
-mimir --help >/dev/null && echo OK
-```
-
 ### Updating an existing installation
+
+See the [4.0.0 release notes](docs/releases/4.0.0.md) for changes since 3.3.4.
+Replace any scheduled `mimir judge run` invocation with a single persistent
+`mimir judge watch` process. Use `mimir judge status --json` in scripts.
 
 **Upgrading to 2.2.0 requires configuration format 1 and an explicit log directory.**
 After replacing binaries, run `mimir config check`. Missing required settings
@@ -298,7 +314,7 @@ the judge requires learning contract 3. See the
 Restart the existing
 judge process and reconnect MCP clients so they use the updated executable.
 See [operations and troubleshooting](docs/operations.md) for log limits and
-`mimir judge diagnose`, the plain-English failure report.
+`mimir judge diagnose`, the interactive list of held reviews.
 
 ### Step 4: Configure mimir
 
@@ -468,8 +484,37 @@ docker ps --filter name=postgres-ai
 
 Mimir supplies the durable learning operations; an LLM agent or experiential
 runner interprets observations and proposes hypotheses. `mimir judge watch`
-can poll the queue when launched; no service or timer is installed by this
-source change.
+owns the judge queue for the machine and picks up pending work automatically.
+Start it before opening a repair.
+
+Run `mimir judge diagnose` in a terminal. Select a row with ↑ or ↓ and press
+Enter to inspect the cause. Tab opens the attempt history. Esc returns to the
+list. For a Handoff, press Enter again to retry from the original evidence.
+No answer is needed. The watcher prepares a fresh draft without the failed
+conversation. Inspect the draft and press Ctrl-S to save or R to leave it
+pending. If preparation fails, Enter retries and Esc returns to the list.
+The same workflow is available with `mimir judge repair --experience UUID
+--revision N --retry` in a terminal.
+
+For other cases, press Enter on the detail screen to open the repair. For a held
+question or missing proposal, the judge shows the source and the reason it
+stopped. Type a question or correction and press Enter. Press Enter on an
+empty line to ask what is worth remembering. The watcher uses the configured
+model, the recorded evidence, and the conversation so far.
+
+- Press Ctrl-B to save an answer to the original question. If the review is
+  pending, Mimir prepares a draft. Inspect it before pressing Ctrl-S. If you
+  leave, reopen the Draft row in `mimir judge diagnose`. The watcher keeps
+  the answer across restarts and waits for your approval.
+- Tab switches between dialogue, evidence, and the current and previous proposals.
+  Use the arrow keys or Page Up and Page Down to scroll.
+- Escape cancels a pending model call. After a failure, Enter retries with the
+  same message and Escape allows editing. Ctrl-U clears the input.
+- F2 or Ctrl-D opens the decision screen. Ctrl-S submits the displayed changes.
+  R rejects the proposal and leaves the incident pending. Escape goes back.
+- Ctrl-Q leaves without submitting. Conversation turns stay provisional and
+  are lost on exit. Scripted input and explicit `--review` keep their existing
+  behavior. Account and configuration problems retain the setup prompt.
 
 The application loop is:
 
@@ -608,8 +653,8 @@ or `--check format` for a focused local check. Publication uses the full default
 The tests cover causal projection/retraction, retry idempotence, stale and
 concurrent reviews, reversible supersession, project isolation, corrected
 pattern outcomes, and incremental processing beyond 200 experiences.
-`spec/Mimir/Learning.agda` proves general contribution replacement and stale
-review exclusion laws; the aggregate specification is `spec/Mimir.agda`.
+`spec/Mimir/Learning.lagda.md` proves general contribution replacement and stale
+review exclusion laws; the aggregate specification is `spec/Mimir.lagda.md`.
 These laws model the lifecycle, not the SQL implementation itself.
 
 ## CLI reference
@@ -630,7 +675,7 @@ These laws model the lifecycle, not the SQL implementation itself.
 | `mimir decay [--factor 0.99] [--project NAME]` | Apply time decay to belief confidences |
 | `mimir contradictions [--project NAME]` | List active contradictions in the graph |
 | `mimir doc load PATH [--project NAME]` | Index a markdown file for semantic search |
-| `mimir doc query CONTEXT [--project NAME] [--limit N]` | Semantic search over chunks |
+| `mimir doc query CONTEXT [--project NAME] [--limit N]` | Semantic search over chunks. Copy the leading chunk ID into `mimir evidence add`. |
 | `mimir doc clear PATH` | Remove all chunks and embeddings for a document |
 
 ## Building from source

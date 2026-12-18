@@ -12,6 +12,33 @@ use uuid::Uuid;
 use crate::documents::{DocumentChunk, QueryResult};
 use crate::graph::{Belief, Edge, EdgeType, MemoryType, Pattern, Probability};
 
+fn retention_duration(hours: f64) -> Result<chrono::Duration> {
+    ensure!(
+        hours.is_finite() && hours >= 0.0,
+        "Invalid retention period."
+    );
+    if hours == 0.0 {
+        return Ok(chrono::Duration::zero());
+    }
+    // Scale the exact binary significand. A float multiplication can round
+    // down to an integer before ceil sees the fractional part.
+    let bits = hours.to_bits();
+    let exponent = (bits >> 52) as u32;
+    let significand = (bits & ((1 << 52) - 1)) | (u64::from(exponent != 0) << 52);
+    let numerator = u128::from(significand) * 3_600_000;
+    let shift = 1075_u32.saturating_sub(exponent.max(1));
+    let millis = if shift >= 128 {
+        1
+    } else {
+        numerator.div_ceil(1_u128 << shift)
+    };
+    ensure!(
+        millis <= i64::MAX as u128,
+        "Retention period exceeds the supported range."
+    );
+    Ok(chrono::Duration::milliseconds(millis as i64))
+}
+
 // The approved READ COMMITTED contract requires the application to select
 // isolation explicitly. Inheriting REPEATABLE READ could freeze a snapshot
 // before the learning advisory lock becomes available.
@@ -21,6 +48,17 @@ async fn learning_transaction(client: &mut Client) -> Result<tokio_postgres::Tra
         .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
         .start()
         .await?)
+}
+
+// All learning writers must acquire the same transaction-scoped lock
+// before their first application read. Read-only overlays do not contend.
+async fn locked_learning_transaction(
+    client: &mut Client,
+) -> Result<tokio_postgres::Transaction<'_>> {
+    let tx = learning_transaction(client).await?;
+    tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
+        .await?;
+    Ok(tx)
 }
 
 // ---------------------------------------------------------------------------
@@ -418,6 +456,10 @@ pub struct AgeStore {
 }
 
 impl AgeStore {
+    pub(crate) async fn retrieval_client(&self) -> tokio::sync::MutexGuard<'_, Client> {
+        self.client.lock().await
+    }
+
     pub(crate) async fn connection_is_closed(&self) -> bool {
         self.client.lock().await.is_closed()
     }
@@ -467,9 +509,7 @@ impl AgeStore {
         provenance: Option<&crate::learning::IndependentProvenance>,
     ) -> Result<Belief> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let mut belief = belief.clone();
         belief.id = tx.query_one("SELECT gen_random_uuid()", &[]).await?.get(0);
         self.insert_belief_on(tx.client(), &belief, provenance)
@@ -556,9 +596,7 @@ impl AgeStore {
         passage_id: Uuid,
     ) -> Result<Belief> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         belief.id = tx.query_one("SELECT gen_random_uuid()", &[]).await?.get(0);
         self.insert_belief_on(tx.client(), &belief, provenance)
             .await?;
@@ -632,9 +670,7 @@ impl AgeStore {
     /// Delete a belief and all its edges by ID. Returns true if found and deleted.
     pub async fn delete_belief(&self, id: Uuid) -> Result<bool> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let deleted = self.delete_belief_in(&tx, id).await?;
         tx.commit().await?;
         Ok(deleted)
@@ -682,12 +718,10 @@ $$) AS (ok ag_catalog.agtype)"#
         &self,
         project: Option<&str>,
         threshold: Probability,
-        grace: chrono::Duration,
+        grace_hours: f64,
     ) -> Result<usize> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let edges = match project {
             Some(project) => {
                 self.get_defeats_with_timestamps_by_project_on(tx.client(), project)
@@ -709,10 +743,12 @@ $$) AS (ok ag_catalog.agtype)"#
             .into_iter()
             .map(|belief| (belief.id, belief))
             .collect();
+        let now = chrono::Utc::now();
+        let grace = retention_duration(grace_hours)?;
         let candidates = crate::inference::InferenceEngine::new().find_expired_defeated(
             &edges,
             &beliefs,
-            chrono::Utc::now(),
+            now,
             threshold.value(),
             grace,
         );
@@ -746,9 +782,7 @@ $$) AS (ok ag_catalog.agtype)"#
         let exec_count = format!("EXECUTE {stmt_count}('{}')", sql_esc(&agtype_json));
 
         let mut connection = self.client.lock().await;
-        let tx = learning_transaction(&mut connection).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut connection).await?;
         let client = tx.client();
         client.simple_query(&prepare_count).await?;
         let msgs = client.simple_query(&exec_count).await;
@@ -912,9 +946,7 @@ $$) AS (id ag_catalog.agtype)"#
             return Ok(());
         }
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.update_beliefs_beta_on(tx.client(), updates).await?;
         tx.commit().await?;
         Ok(())
@@ -949,7 +981,7 @@ $$) AS (id ag_catalog.agtype)"#
         self.list_beliefs_on(&client).await
     }
 
-    async fn list_beliefs_on(&self, client: &Client) -> Result<Vec<Belief>> {
+    pub(crate) async fn list_beliefs_on(&self, client: &Client) -> Result<Vec<Belief>> {
         let g = &self.graph_name;
         let sql = format!(
             r#"SELECT
@@ -987,7 +1019,7 @@ $$) {BELIEF_RETURN_COLUMNS}"#
         self.list_beliefs_by_project_on(&client, project).await
     }
 
-    async fn list_beliefs_by_project_on(
+    pub(crate) async fn list_beliefs_by_project_on(
         &self,
         client: &Client,
         project: &str,
@@ -1021,15 +1053,17 @@ $$) {BELIEF_RETURN_COLUMNS}"#
 
     /// Count all Belief vertices. Used by `stats`.
     pub async fn count_beliefs(&self) -> Result<usize> {
-        self.count_vertices(VertexLabel::Belief).await
+        self.count_vertices(&*self.client.lock().await, VertexLabel::Belief)
+            .await
     }
 
     /// Count all Pattern vertices. Used by `stats`.
     pub async fn count_patterns(&self) -> Result<usize> {
-        self.count_vertices(VertexLabel::Pattern).await
+        self.count_vertices(&*self.client.lock().await, VertexLabel::Pattern)
+            .await
     }
 
-    async fn count_vertices(&self, label: VertexLabel) -> Result<usize> {
+    async fn count_vertices(&self, client: &Client, label: VertexLabel) -> Result<usize> {
         let g = &self.graph_name;
         let label = label.label();
         let sql = format!(
@@ -1039,7 +1073,6 @@ FROM ag_catalog.cypher('{g}', $$
   RETURN count(*) AS n
 $$) AS (n ag_catalog.agtype)"#
         );
-        let client = self.client.lock().await;
         let rows = client.query(&sql, &[]).await?;
         if rows.is_empty() {
             return Ok(0);
@@ -1052,14 +1085,24 @@ $$) AS (n ag_catalog.agtype)"#
     /// CONTRADICTS edges are stored bidirectionally, so the returned value is
     /// the raw directed-edge count (logical pairs × 2).
     pub async fn count_edges(&self) -> Result<(usize, usize, usize, usize)> {
-        let supports = self.count_edges_by_label(EdgeLabel::Supports).await?;
-        let defeats = self.count_edges_by_label(EdgeLabel::Defeats).await?;
-        let causes = self.count_edges_by_label(EdgeLabel::Causes).await?;
-        let contradicts = self.count_edges_by_label(EdgeLabel::Contradicts).await?;
+        self.edge_counts_on(&*self.client.lock().await).await
+    }
+
+    async fn edge_counts_on(&self, client: &Client) -> Result<(usize, usize, usize, usize)> {
+        let supports = self
+            .count_edges_by_label(client, EdgeLabel::Supports)
+            .await?;
+        let defeats = self
+            .count_edges_by_label(client, EdgeLabel::Defeats)
+            .await?;
+        let causes = self.count_edges_by_label(client, EdgeLabel::Causes).await?;
+        let contradicts = self
+            .count_edges_by_label(client, EdgeLabel::Contradicts)
+            .await?;
         Ok((supports, defeats, causes, contradicts))
     }
 
-    async fn count_edges_by_label(&self, label: EdgeLabel) -> Result<usize> {
+    async fn count_edges_by_label(&self, client: &Client, label: EdgeLabel) -> Result<usize> {
         let g = &self.graph_name;
         let label = label.label();
         let sql = format!(
@@ -1069,13 +1112,39 @@ FROM ag_catalog.cypher('{g}', $$
   RETURN count(*) AS n
 $$) AS (n ag_catalog.agtype)"#
         );
-        let client = self.client.lock().await;
         let rows = client.query(&sql, &[]).await?;
         if rows.is_empty() {
             return Ok(0);
         }
         let s: &str = rows[0].get("n");
         Ok(s.parse()?)
+    }
+
+    /// One public statistics response must describe a single committed graph.
+    pub(crate) async fn stats(&self) -> Result<crate::MimirStats> {
+        let mut client = self.client.lock().await;
+        let tx = client
+            .build_transaction()
+            .read_only(true)
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
+        let beliefs = self
+            .count_vertices(tx.client(), VertexLabel::Belief)
+            .await?;
+        let patterns = self
+            .count_vertices(tx.client(), VertexLabel::Pattern)
+            .await?;
+        let (supports, defeats, causes, contradicts) = self.edge_counts_on(tx.client()).await?;
+        tx.commit().await?;
+        Ok(crate::MimirStats {
+            beliefs,
+            patterns,
+            supports,
+            defeats,
+            causes,
+            contradicts,
+        })
     }
 
     /// Returns each defeat and when its link was recorded. Legacy links use the epoch.
@@ -1168,9 +1237,7 @@ $$) AS (defeater_id ag_catalog.agtype, defeated_id ag_catalog.agtype, defeat_rec
 
     pub async fn insert_pattern(&self, pattern: &Pattern) -> Result<Pattern> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let mut pattern = pattern.clone();
         pattern.id = tx.query_one("SELECT gen_random_uuid()", &[]).await?.get(0);
         let g = &self.graph_name;
@@ -1240,9 +1307,7 @@ $$) {PATTERN_RETURN_COLUMNS}"#
         let g = &self.graph_name;
         let id_str = id.to_string();
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let exists = tx.query(&format!("SELECT id::text FROM ag_catalog.cypher('{g}', $$ MATCH (p:Pattern {{id:'{id_str}'}}) RETURN p.id $$) AS (id ag_catalog.agtype)"), &[]).await?;
         if exists.is_empty() {
             return Ok(false);
@@ -1293,6 +1358,15 @@ $$) {PATTERN_RETURN_COLUMNS}"#
     /// Like `list_patterns`, but scoped to a project (same `project =
     /// $project OR project IS NULL` semantics as `list_beliefs_by_project`).
     pub async fn list_patterns_by_project(&self, project: &str) -> Result<Vec<Pattern>> {
+        let client = self.client.lock().await;
+        self.list_patterns_by_project_on(&client, project).await
+    }
+
+    pub(crate) async fn list_patterns_by_project_on(
+        &self,
+        client: &Client,
+        project: &str,
+    ) -> Result<Vec<Pattern>> {
         let g = &self.graph_name;
         let agtype_json = format!(r#"{{"project": "{}"}}"#, json_esc(project));
         let stmt = format!("age_list_patterns_proj_{}", Uuid::new_v4().simple());
@@ -1306,8 +1380,7 @@ $$) {PATTERN_RETURN_COLUMNS}"#
              $$, $1) {PATTERN_RETURN_COLUMNS}"
         );
 
-        let client = self.client.lock().await;
-        let rows = age_query_rows(&client, &stmt, &prepare, &agtype_json).await?;
+        let rows = age_query_rows(client, &stmt, &prepare, &agtype_json).await?;
         let mut patterns = Vec::with_capacity(rows.len());
         for row in &rows {
             patterns.push(pattern_from_simple_row(row)?);
@@ -1321,9 +1394,7 @@ $$) {PATTERN_RETURN_COLUMNS}"#
 
     pub async fn insert_edge(&self, edge: &Edge) -> Result<()> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.insert_edge_on(tx.client(), edge).await?;
         tx.commit().await?;
         Ok(())
@@ -1331,9 +1402,7 @@ $$) {PATTERN_RETURN_COLUMNS}"#
 
     pub(crate) async fn insert_edge_and_propagate(&self, edge: &Edge) -> Result<()> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.insert_edge_on(tx.client(), edge).await?;
         self.propagate_in(&tx, edge.from_id).await?;
         tx.commit().await?;
@@ -1380,9 +1449,7 @@ $$) AS (weight ag_catalog.agtype)"#
         weight: Probability,
     ) -> Result<()> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.insert_contradicts_on(tx.client(), from_id, to_id, weight)
             .await?;
         tx.commit().await?;
@@ -1626,9 +1693,7 @@ $$) AS (from_id ag_catalog.agtype, to_id ag_catalog.agtype, label ag_catalog.agt
     /// If the chunk has a parent_id, also inserts a CONTAINS edge from parent→child.
     pub async fn insert_document_chunk(&self, chunk: &DocumentChunk) -> Result<DocumentChunk> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let mut chunk = chunk.clone();
         chunk.id = tx.query_one("SELECT gen_random_uuid()", &[]).await?.get(0);
         self.insert_document_chunk_on(tx.client(), &chunk).await?;
@@ -1707,9 +1772,7 @@ $$) AS (ok ag_catalog.agtype)"#
     /// Insert one row into public.chunk_embeddings.
     pub async fn insert_chunk_embedding(&self, chunk_id: Uuid, embedding: &[f32]) -> Result<()> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.insert_chunk_embedding_on(tx.client(), chunk_id, embedding)
             .await?;
         tx.commit().await?;
@@ -1814,9 +1877,7 @@ $$) AS (ok ag_catalog.agtype)"#
             return Ok(());
         }
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.delete_document_chunks_in(&tx, ids).await?;
         tx.commit().await?;
         Ok(())
@@ -1875,9 +1936,7 @@ $$) AS (ok ag_catalog.agtype)"#
             return Ok(());
         }
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         self.delete_chunk_embeddings_on(tx.client(), ids).await?;
         tx.commit().await?;
         Ok(())
@@ -1974,6 +2033,75 @@ $$) AS (ok ag_catalog.agtype)"#
     // Belief embeddings (vector half of hybrid query_relevant)
     // -----------------------------------------------------------------------
 
+    async fn missing_vectors_on(
+        &self,
+        client: &Client,
+    ) -> Result<std::collections::BTreeMap<Uuid, String>> {
+        let existing: HashSet<Uuid> = client
+            .query("SELECT belief_id FROM public.belief_embeddings", &[])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut missing = std::collections::BTreeMap::new();
+        for belief in self.list_beliefs_on(client).await? {
+            if !existing.contains(&belief.id) {
+                ensure!(
+                    missing.insert(belief.id, belief.content).is_none(),
+                    "Duplicate belief identity."
+                );
+            }
+        }
+        Ok(missing)
+    }
+
+    pub(crate) async fn missing_vectors(&self) -> Result<std::collections::BTreeMap<Uuid, String>> {
+        let mut client = self.client.lock().await;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let missing = self.missing_vectors_on(tx.client()).await?;
+        tx.commit().await?;
+        Ok(missing)
+    }
+
+    pub(crate) async fn publish_missing_vectors(
+        &self,
+        prepared: &[(Uuid, String, Vec<f32>)],
+    ) -> Result<usize> {
+        let mut client = self.client.lock().await;
+        let tx = locked_learning_transaction(&mut client).await?;
+        let mut missing = self.missing_vectors_on(tx.client()).await?;
+        for (id, text, _) in prepared {
+            ensure!(
+                missing.remove(id).as_ref() == Some(text),
+                "Backfill selection changed. Retry from the beginning."
+            );
+        }
+        ensure!(
+            missing.is_empty(),
+            "Backfill selection grew. Retry from the beginning."
+        );
+        for (id, _, vector) in prepared {
+            let changed=tx.execute("INSERT INTO public.belief_embeddings (belief_id, embedding) VALUES ($1,$2) ON CONFLICT DO NOTHING",&[id,&Vector::from(vector.clone())]).await?;
+            ensure!(
+                changed == 1,
+                "Vector already filled. Rolling back the backfill."
+            );
+        }
+        tx.commit().await.map_err(|error| {
+            if error.as_db_error().is_some() {
+                anyhow::Error::new(error).context("PostgreSQL rejected the backfill commit.")
+            } else {
+                anyhow::Error::new(error).context("The backfill commit outcome is unknown. Run mimir reembed again to check the current missing vectors.")
+            }
+        })?;
+        Ok(prepared.len())
+    }
+
     /// Insert or replace the embedding for a belief.
     pub async fn insert_belief_embedding(&self, belief_id: Uuid, embedding: &[f32]) -> Result<()> {
         let vec = Vector::from(embedding.to_vec());
@@ -2030,13 +2158,13 @@ $$) AS (ok ag_catalog.agtype)"#
     }
 
     /// Rank every eligible belief whose stored vector has a cosine direction.
-    pub(crate) async fn rank_eligible_belief_vectors(
+    pub(crate) async fn rank_eligible_belief_vectors_on(
         &self,
+        client: &Client,
         query_vec: &[f32],
         eligible_ids: &[Uuid],
     ) -> Result<Vec<Uuid>> {
         let vec = Vector::from(query_vec.to_vec());
-        let client = self.client.lock().await;
         let rows = client
             .query(
                 "SELECT belief_id FROM public.belief_embeddings \
@@ -2190,9 +2318,7 @@ $$) {CHUNK_RETURN_COLUMNS}"#
 $$) AS (weight ag_catalog.agtype)"#
         );
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
 
         // Step 1: create the GROUNDS edge (errors if endpoints missing).
         let rows = tx.query(&create_sql, &[]).await?;
@@ -2281,6 +2407,16 @@ $$) AS (belief_id ag_catalog.agtype, chunk_id ag_catalog.agtype, weight ag_catal
         belief_ids: &[Uuid],
         limit: Option<usize>,
     ) -> Result<HashMap<Uuid, Vec<crate::EvidenceRef>>> {
+        let client = self.client.lock().await;
+        self.read_evidence_on(&client, belief_ids, limit).await
+    }
+
+    pub(crate) async fn read_evidence_on(
+        &self,
+        client: &Client,
+        belief_ids: &[Uuid],
+        limit: Option<usize>,
+    ) -> Result<HashMap<Uuid, Vec<crate::EvidenceRef>>> {
         let mut by_belief = HashMap::<_, Vec<_>>::new();
         if belief_ids.is_empty() {
             return Ok(by_belief);
@@ -2302,10 +2438,7 @@ $$) AS (
   section_path text, content text, weight text
 )"#
         );
-        let rows = {
-            let client = self.client.lock().await;
-            client.query(&sql, &[]).await?
-        };
+        let rows = client.query(&sql, &[]).await?;
         for row in rows {
             let belief_id = Uuid::parse_str(row.get("belief_id"))?;
             let content: &str = row.get("content");
@@ -2348,9 +2481,7 @@ $$) AS (
 $$) AS (weight ag_catalog.agtype)"#
         );
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let mut removed_positive_weight = false;
         for row in tx.query(&sql, &[]).await? {
             let weight = row.get::<_, &str>(0).parse::<f64>()?;
@@ -2362,6 +2493,37 @@ $$) AS (weight ag_catalog.agtype)"#
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// One observation of the propagation graph for unscoped retrieval.
+    /// Keep both endpoints even when a node cannot itself appear in results.
+    #[cfg(test)]
+    pub(crate) async fn retrieval_links(&self) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+        let client = self.client.lock().await;
+        self.retrieval_links_on(&client).await
+    }
+
+    pub(crate) async fn retrieval_links_on(
+        &self,
+        client: &Client,
+    ) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+        let arms = ["SUPPORTS", "CAUSES", "DEFEATS"]
+            .iter()
+            .map(|label| format!("MATCH (s:Belief)-[:{label}]->(n:Belief) RETURN s.id, n.id"))
+            .collect::<Vec<_>>()
+            .join(" UNION ");
+        let sql = format!(
+            "SELECT source, target FROM ag_catalog.cypher('{}', $$ {arms} $$) AS (source text, target text)",
+            self.graph_name
+        );
+        let rows = client.query(&sql, &[]).await?;
+        let mut links = HashMap::<Uuid, Vec<Uuid>>::new();
+        for row in rows {
+            let source = Uuid::parse_str(row.try_get(0)?)?;
+            let target = Uuid::parse_str(row.try_get(1)?)?;
+            links.entry(source).or_default().push(target);
+        }
+        Ok(links)
     }
 
     /// Returns all Belief nodes reachable from `start_id` via PROPAGATION edges
@@ -2377,9 +2539,7 @@ $$) AS (weight ag_catalog.agtype)"#
     /// identities are visited once, with no depth limit and no duplicate rows.
     pub async fn get_downstream_beliefs(&self, start_id: Uuid) -> Result<Vec<Belief>> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let result = self.downstream_on(tx.client(), start_id, false).await?;
         tx.commit().await?;
         Ok(result)
@@ -2403,6 +2563,17 @@ $$) AS (weight ag_catalog.agtype)"#
     /// filtering cannot be inlined into a single variable-length-path query.
     pub async fn get_direct_downstream_by_project(
         &self,
+        start_id: Uuid,
+        project: &str,
+    ) -> Result<Vec<Belief>> {
+        let client = self.client.lock().await;
+        self.get_direct_downstream_by_project_on(&client, start_id, project)
+            .await
+    }
+
+    pub(crate) async fn get_direct_downstream_by_project_on(
+        &self,
+        client: &Client,
         start_id: Uuid,
         project: &str,
     ) -> Result<Vec<Belief>> {
@@ -2430,8 +2601,7 @@ $$) AS (weight ag_catalog.agtype)"#
              $$, $1) {BELIEF_RETURN_COLUMNS}"
         );
 
-        let client = self.client.lock().await;
-        let rows = age_query_rows(&client, &stmt, &prepare, &agtype_json).await?;
+        let rows = age_query_rows(client, &stmt, &prepare, &agtype_json).await?;
         let mut beliefs = Vec::with_capacity(rows.len());
         for row in &rows {
             beliefs.push(belief_from_simple_row(row)?);
@@ -2443,6 +2613,17 @@ $$) AS (weight ag_catalog.agtype)"#
     /// one database observation. Empty sources remain present in the result.
     pub async fn get_direct_downstream_batch_by_project(
         &self,
+        sources: &[Uuid],
+        project: &str,
+    ) -> Result<HashMap<Uuid, Vec<Belief>>> {
+        let client = self.client.lock().await;
+        self.get_direct_downstream_batch_by_project_on(&client, sources, project)
+            .await
+    }
+
+    pub(crate) async fn get_direct_downstream_batch_by_project_on(
+        &self,
+        client: &Client,
         sources: &[Uuid],
         project: &str,
     ) -> Result<HashMap<Uuid, Vec<Belief>>> {
@@ -2466,8 +2647,7 @@ $$) AS (weight ag_catalog.agtype)"#
         let prepare = format!(
             "PREPARE {stmt}(agtype) AS SELECT id::text, content::text, probability::text, confidence::text, alpha::text, beta::text, alpha0::text, beta0::text, created_at::text, last_activated_at::text, memory_type::text, project::text, source::text FROM ag_catalog.cypher('{g}', $$ {clauses} $$, $1) AS (id text, content text, probability text, confidence text, alpha text, beta text, alpha0 text, beta0 text, created_at text, last_activated_at text, memory_type text, project text, source text)"
         );
-        let client = self.client.lock().await;
-        for row in age_query_rows(&client, &stmt, &prepare, &params).await? {
+        for row in age_query_rows(client, &stmt, &prepare, &params).await? {
             let source = Uuid::parse_str(
                 row.get("source")
                     .ok_or_else(|| anyhow::anyhow!("missing source"))?,
@@ -2484,9 +2664,7 @@ $$) AS (weight ag_catalog.agtype)"#
     /// frontier as propagation but admitting only CAUSES edges.
     pub async fn get_causal_downstream_beliefs(&self, start_id: Uuid) -> Result<Vec<Belief>> {
         let mut client = self.client.lock().await;
-        let tx = learning_transaction(&mut client).await?;
-        tx.query("SELECT pg_advisory_xact_lock(671942183)", &[])
-            .await?;
+        let tx = locked_learning_transaction(&mut client).await?;
         let result = self.downstream_on(tx.client(), start_id, true).await?;
         tx.commit().await?;
         Ok(result)
@@ -2543,4 +2721,19 @@ impl AgeStore {
             total,
         ))
     }
+}
+
+#[test]
+fn grace_period_cannot_round_down_to_immediate_deletion() {
+    assert_eq!(retention_duration(0.0).unwrap(), chrono::Duration::zero());
+    assert_eq!(
+        retention_duration(f64::from_bits(1)).unwrap(),
+        chrono::Duration::milliseconds(1)
+    );
+    assert!(retention_duration(0.001).unwrap() >= chrono::Duration::milliseconds(3600));
+    assert_eq!(
+        retention_duration(1.5).unwrap(),
+        chrono::Duration::minutes(90)
+    );
+    assert!(retention_duration(f64::MAX).is_err());
 }

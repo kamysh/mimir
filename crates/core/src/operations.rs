@@ -66,6 +66,14 @@ impl Operations {
 /// Preserve comments and all unrelated tables. Reject malformed/future input
 /// before writing; prepare a private owned temporary file and atomically replace.
 pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
+    upgrade_checked(path, directory, |_| Ok(()))
+}
+
+pub fn upgrade_checked(
+    path: &Path,
+    directory: Option<&Path>,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let original = fs::read_to_string(path).context("unable to read configuration")?;
     let mut document: toml_edit::DocumentMut = original
         .parse()
@@ -123,11 +131,12 @@ pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
     let parsed: toml::Value =
         toml::from_str(&content).map_err(|_| anyhow::anyhow!("invalid upgraded config TOML"))?;
     Operations::decode(&parsed)?;
-    let _: crate::config::Config = parsed
+    let config: crate::config::Config = parsed
         .try_into()
         .map_err(|_| anyhow::anyhow!("invalid application configuration; no changes made"))?;
+    config.validate()?;
     if content == original {
-        return Ok(());
+        return validate(path);
     }
     let parent = path
         .parent()
@@ -145,6 +154,7 @@ pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
     let result = (|| -> Result<()> {
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
+        validate(&temporary)?;
         ensure!(
             fs::read_to_string(path)? == original,
             "configuration changed during upgrade; retry after completing the other edit"
@@ -158,6 +168,18 @@ pub fn upgrade(path: &Path, directory: Option<&Path>) -> Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     result.context("configuration upgrade failed; inspect `mimir config check` before retrying")
+}
+
+fn append_entry<W: Write>(
+    file: &mut W,
+    bytes: &[u8],
+    restore: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Err(error) = file.write_all(bytes) {
+        restore(file).map_err(|cleanup| io::Error::other(format!("Log append failed: {error}. Restoring the original log length also failed: {cleanup}")))?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 impl Logging {
@@ -194,11 +216,7 @@ impl Logging {
         let current = self.directory.join("mimir.log");
         let mut file = self.open(&current, true)?;
         let original_length = file.metadata()?.len();
-        if let Err(error) = file.write_all(bytes) {
-            file.set_len(original_length).map_err(|cleanup| io::Error::other(format!("Log append failed: {error}; restoring the original log length also failed: {cleanup}")))?;
-            return Err(error);
-        }
-        Ok(())
+        append_entry(&mut file, bytes, |file| file.set_len(original_length))
     }
     pub fn event(&self, component: &str, message: &str) -> Result<()> {
         self.write(
@@ -233,8 +251,11 @@ impl Write for LogWriter {
     }
     fn flush(&mut self) -> io::Result<()> {
         if !self.buffer.is_empty() {
-            self.logging.write(&self.buffer)?;
+            // A failed restoration can leave a prefix behind. Drop must
+            // never replay the entry when an explicit flush returns an error.
+            let result = self.logging.write(&self.buffer);
             self.buffer.clear();
+            result?;
         }
         Ok(())
     }
@@ -251,6 +272,24 @@ impl Drop for LogWriter {
 mod tests {
     use super::*;
     const DB: &str = "# preserve this comment\n[database]\nhost='localhost'\nport=5432\ndbname='mimir'\nuser='mimir'\npassword='test-only-secret' # preserve this too\n";
+    #[test]
+    fn semantic_upgrade_failure_preserves_original_bytes() {
+        let dir = directory();
+        let path = dir.join("config.toml");
+        let invalid = format!("{DB}[retirement]\ngrace_hours=-1.0\n");
+        fs::write(&path, &invalid).unwrap();
+        assert!(upgrade(&path, Some(&dir.join("logs"))).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        fs::write(&path, DB).unwrap();
+        assert!(
+            upgrade_checked(&path, Some(&dir.join("logs")), |_| anyhow::bail!(
+                "invalid judge"
+            ))
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), DB);
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn directory() -> PathBuf {
         let p = std::env::temp_dir().join(format!("mimir-operations-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&p).unwrap();
@@ -323,6 +362,32 @@ mod tests {
             assert!(Operations::decode(&toml::from_str::<toml::Value>(metadata).unwrap()).is_err());
         }
     }
+    #[test]
+    fn failed_restoration_reports_both_errors_and_never_replays() {
+        let mut buf = [0u8; 2];
+        let error = append_entry(&mut &mut buf[..], b"long", |_| {
+            Err(io::Error::other("restore denied"))
+        })
+        .unwrap_err();
+        assert_eq!(&buf, b"lo");
+        assert!(error.to_string().contains("Log append failed"));
+        assert!(error.to_string().contains("restore denied"));
+
+        let dir = directory();
+        let logging = Logging {
+            directory: dir.clone(),
+        };
+        fs::remove_dir(&dir).unwrap();
+        let mut writer = LogWriter::new(logging.clone());
+        writer.write_all(b"first").unwrap();
+        assert!(writer.flush().is_err());
+        logging.prepare().unwrap();
+        writer.write_all(b"second").unwrap();
+        drop(writer);
+        assert_eq!(fs::read(dir.join("mimir.log")).unwrap(), b"second");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn concurrent_repeated_errors_retain_complete_entries() {
         let dir = directory();

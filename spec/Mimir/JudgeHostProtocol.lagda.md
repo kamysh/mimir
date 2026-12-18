@@ -1,5 +1,9 @@
 # How the judge watcher completes and resumes work
 
+[Judge command coordination](JudgeCommandCoordination.lagda.md) specifies
+the replacement for the serial batch dispatcher. The lifecycle and review
+semantics below apply to the work it admits.
+
 The watcher subscribes to database work notifications before it checks the
 queue. Each fresh subscription is immediately followed by a batch attempt.
 A successful nonempty batch starts another batch, and an empty queue waits
@@ -21,46 +25,63 @@ leaves a rejected review deferred, the watcher immediately checks for other
 eligible work. The report retains the failure reason. If only deferred work
 remains, the watcher waits for a work event.
 
-[JudgeBatchReadback](JudgeBatchReadback.agda) defines confirmation and
-deferral. [JudgeWorkflowComposition](JudgeWorkflowComposition.agda)
+[JudgeBatchReadback](JudgeBatchReadback.lagda.md) defines confirmation and
+deferral. [JudgeWorkflowComposition](JudgeWorkflowComposition.lagda.md)
 connects the runner's receipts to the batch result.
+
+## Every response has an owner
+
+[Review admission](ReviewDecision.lagda.md) selects the permitted outcomes.
+[The message codec](AgentInteraction.lagda.md) retains the broader vocabulary
+so that the application can explain an invalid turn. Reading a message never
+grants permission to act on it. Only an admitted finding can enter autonomous
+publication. A draft uses the separate [operator workflow](OperatorRecovery.lagda.md).
+A missing decision addressed to a person can become a question. Requests
+for the host to submit a review never can.
+
+An answer can be unavailable when the judge runs without an attached user.
+This closes and cleans up the attempt before opening a question for that exact
+source revision. The existing repair interface displays the question and asks
+for an answer. The answer closes the question. A pending review remains excluded
+from automatic work while the operator prepares a draft from the original
+source and saved evidence. A confirmed review stays closed. A restart retains the user's information,
+without retaining an unfinished program or an old tool-call queue. The
+question does not ask the user to construct a review.
+
+Each question has its own PostgreSQL-issued identity. Another question about
+the same review must produce its own immediate alert; repeated scans of the
+same question preserve its notification identity. Saving an answer resolves
+that question's mail, including withdrawing an unsent request. It does not
+establish that the review is complete. That still requires database readback.
+
+Pending messages prevent completion, including when an earlier tool call
+already saved the review. A claim of completion is invalid. Any uncertain earlier save requires readback.
+Every successful revision outcome carries evidence of an acknowledged review
+or a changed source revision. A model statement supplies neither proof.
+
+The pending conversation belongs to the current attempt. Cleanup can discard
+that attempt and restart from the original stored source. The interaction
+contract adds no database checkpoint for unfinished work.
 
 ## Recovering a review that did not save
 
 | What happened | What Mimir does next |
 | --- | --- |
-| The judge says it is done and there is no confirmed review | Read PostgreSQL before accepting completion. If the selected revision is still pending, tell the judge to submit `review_experience` for that selection. If it again declares completion without a saved review after receiving that instruction, try the mechanical correction below before opening a repair case. If the source changed, select its new revision normally. |
+| The judge claims completion, sends progress, delegates a save or returns a malformed response | Reject the entire turn. Supply the failed field, reason and expected decision. After one unsuccessful correction, report an error locally. Preserve prior state and continue independent work. |
 | An assessment, feedback entry, or link refers to an undeclared belief candidate | Return the field path, entry index, and missing key to the judge. It can declare a supported belief under that key, reference an existing eligible belief by its database UUID, or remove the unsupported reference. A new declaration still requires an indexed supporting passage and an embedding before publication. |
 | A graph explanation is requested outside the selected project | Give the judge the scope correction and continue. It may explain a belief in the selected project or read an eligible global belief as context. The project boundary applies to the corrected request. |
 
-After a refusal, the next submission must address the reported defect. If
-the judge repeats the same invalid field or stops without a saved review,
-Mimir can correct the latest rejected draft when the typed fault points to
-an assessment that uses a declared procedure as a belief. It removes the
-assessments with that type mismatch, keeps the procedures and extracted
-statements, and marks a complete source unresolved if a statement from it
-lost its last assessment. It preserves other entries and never guesses a
-replacement belief. The same source and review revision checks, full review
-validation, transactional publication, and PostgreSQL readback apply to the
-corrected draft. A refusal cannot save a review or advance its revision.
-The mechanically corrected draft goes through the ordinary submission path.
-Any new rejection is returned to the judge with its current field path and
-explanation. This includes errors exposed only after the first defect was
-removed, such as a quotation that does not match its source. The latest
-rejection replaces the previous explanation and renews the request to submit
-a corrected review. A mechanical submission cannot directly open a repair
-case or declare success. Its response is checked through the same PostgreSQL
-readback as every other review submission.
-
-If no permitted mechanical correction exists, or the judge repeats an
-already explained rejection, clean up the attempt and use the existing fresh
-attempt policy. An eventual repair case must explain the latest unresolved
-rejection. Process other eligible work while that case awaits its remedy.
+A refusal must identify the failed input. The evaluator must correct it.
+Never guess a replacement reference, silently drop a disputed judgment or
+publish part of a rejected turn. A person editing a previously held review
+can choose to remove an unsupported judgment only after seeing its impact
+on coverage. That choice starts a new validated submission. A failed model
+turn cannot create a hold, publish a transcript or enqueue mail.
 
 Only an unresolved case with a concrete remedy can keep a source revision
 on hold. The watcher reconstructs those holds from the repair cases. An
-old status report alone cannot prevent a review from running. The failed
-attempt's transcript remains available. Each fresh attempt begins with the
+old status report alone cannot prevent a review from running. An eligible operational
+transcript remains available. A rejected reply never qualifies. Each fresh attempt begins with the
 stored source. [Failed reviews](JudgeRevisionPolicy.lagda.md) describes the
 order of fresh attempts and how a completed remedy releases a hold.
 
@@ -79,7 +100,7 @@ failure notification.
 
 ## Action required
 
-When automatic correction cannot proceed, Mimir immediately makes an alert
+When a verified service obstruction or a genuine human decision needs attention, Mimir makes an alert
 eligible for delivery, independent of the daily statistics schedule. It
 identifies the affected experience and revision when there is one, explains
 the specific obstacle, and gives a concrete action the recipient can take.
@@ -92,10 +113,18 @@ configuration change wakes a check of the affected prerequisite. The checker
 must confirm restoration before the notification system closes the episode.
 A later failure of that prerequisite can then produce a new alert.
 
-The judge builds one transcript per attempted source revision in memory.
+For operational failures the judge builds one transcript per attempted
+source revision in memory. Invalid model turns and provisional dialogue
+are excluded from durable diagnostics. Discard such a rejected turn before
+any transcript, case or notification write.
+For a failed subprocess with eligible operational evidence, it keeps the complete captured standard output,
+standard error and exit status in that transcript, including when a provider
+limit is recognized. Status messages carry the failure summary; they do not
+repeat the captured streams. Neither capture nor provider classification may
+shorten the evidence before the failed transcript is saved.
 Each tool response appears once, at the call that returned it. A confirmed
-review or a superseded source discards the transcript. A review that ends
-unresolved publishes its transcript in PostgreSQL; a pin selected but never
+review or a superseded source discards the transcript. Only an unresolved operational
+failure publishes its eligible transcript in PostgreSQL; a pin selected but never
 attempted produces no transcript. A failed database readback requires an
 authoritative check before publication, since the review may have saved.
 The alert links to the saved transcript or says that publication is pending.
@@ -103,8 +132,7 @@ A running watcher retries a pending transcript on reconnection. Pending
 transcripts exist only in memory and may be lost if that process exits.
 Operational logs record outcomes and actions without per-step debug entries.
 
-For an assessment with an invalid target, the email directs the operator to
-`mimir judge repair --experience <uuid> --revision <revision>`. The command
+For a historical hold with an invalid target, select the case in the held list. The application
 opens the rejected submission for that exact revision and explains the
 assessment, its evidence and the invalid target. A proposed procedure is a
 different type from a belief. The operator can choose a durable belief
@@ -119,7 +147,7 @@ concurrent operator's save is not reported as the current operator's edit.
 
 Diagnostics present the cause and next action in plain language by default.
 Raw transcript JSON requires `--json`. For a missing submission,
-`--retry` starts a fresh attempt that requires an actual review submission. Before
+`--retry` prepares a fresh draft that requires explicit approval before saving. Before
 applying an answer, Mimir rereads the selected source and review revisions.
 If the source changed or somebody already reviewed it, show the current
 state and use that state for the next decision. Otherwise apply the repair
@@ -142,13 +170,26 @@ When PostgreSQL is temporarily unavailable, the watcher reconnects, including
 when a disconnect happens during the wait after a blocked batch. The
 reconnect wait exists because a disconnected subscriber cannot receive a
 work notification. The watcher reports the outage once and checks the
-queue after it reconnects.
+queue after it reconnects. The first restoration attempt after connection loss
+is immediate. Failed attempts are spaced five seconds apart: approximately
+twelve attempts per minute during an outage, with at most five seconds of
+added detection delay after recovery. This is an explicitly approved pacing
+policy, not an operation deadline or a retry-count limit.
+
+An outage is logged once. Retry clocks, configuration edits and explicit retry
+signals do not reopen that same episode. A successful subscription alone does
+not close it: a completed attempt must also confirm database readback. The
+notification policy sends failure mail immediately, reminders at elapsed
+1 hour, 8 hours and 24 hours, then daily, and recovery mail after confirmation.
+Missed reminders are coalesced; reconnect checks do not generate mail or logs.
 
 The batch returns its next action alongside its human-readable report. The
 watcher can wait for new work only when selection found no eligible review.
+Exclude exhausted invalid responses for the rest of this scan cycle. This
+exclusion is transient. Only retry, configuration reload or restart resets the cycle. New work preserves it.
 A failed attempt has to identify its recovery action at the point of failure.
 
-Lock contention wakes on release of the lock. A known provider reset wakes at
+A second owner is refused. Internal contention wakes on release of the lock. A known provider reset wakes at
 the time supplied by the provider. Each wait first checks whether its
 condition has already been satisfied. If an operator must change a setting,
 restore access or select a working backend, the watcher immediately queues
@@ -161,7 +202,7 @@ subscription and checks the stored queue. Email delivery proceeds separately.
 | Where work stopped | What allows work to continue |
 | --- | --- |
 | Configuration, database setup, or state access | Give the operator the specific correction. Recheck the prerequisite and start a new batch when it is restored. |
-| Another judge owns the lock | Wait for its release, then subscribe and check pending work. |
+| Another judge owns the endpoint | Refuse the duplicate owner. Route permitted client work to the current owner. |
 | Database connection | Reconnect and check the queue. A shared outage is reported once per episode. |
 | Tool startup, handshake, or incompatible selection response | The failed startup releases its child. Correct the named MCP connection or compatibility problem, then start from the stored work. A failed lookup of one held revision keeps only that revision on hold. |
 | Model exit, tool failure, or a missing submission | Close the attempt, check the database and apply the [review recovery rule](JudgeRevisionPolicy.lagda.md). |
@@ -172,6 +213,17 @@ subscription and checks the stored queue. Email delivery proceeds separately.
 The [watcher](../../crates/cli/src/judge/watcher.rs) and
 [batch runner](../../crates/cli/src/judge/runner.rs) are the corresponding runtime entry points.
 [Operations](../../docs/operations.md) describes the operator actions.
+
+After a worker stops, the next pass checks the outstanding work
+before resuming it.
+
+Blind replay saves a read but may repeat a completed review.
+
+The hard case for a long running service is work that arrives between checking the
+queue and going to sleep. A poll after a fixed delay bounds that gap only if the
+poller keeps running and makes an idle service wake needlessly. Read the
+subscription, wake and repair cases together. Each wait describes which event can
+make another attempt useful.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -292,7 +344,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     completed : ∀ program before after events client report → Built (Config.Runtime.llm settings) program before →
       W.Runs settings configPath before nothing (W.W.start settings configPath mode) events after client report → Dropped client → Executed settings held configPath mode report
     setupFailure : ∀ detail observed events report → BuildFailed (Config.Runtime.llm settings) detail →
-      F.Runs (Finalization.finish (setupReport observed detail) nothing) events report → Executed settings held configPath mode (Host.batch report (Host.whenCorrected (Host.selectWorkingBackend detail)))
+      F.Runs (Finalization.finish (setupReport observed detail) nothing) events report → Executed settings held configPath mode (Host.batch report (Host.whenCorrected (Host.selectWorkingBackend detail)) false)
 
   coreOf : C.Loaded → Core.Config
   coreOf loadedConfiguration = Config.Runtime.core
@@ -307,6 +359,8 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     incident status : L.Locked → R.Report → Effect
     stdout : Output → Effect
     reportDiagnostic : Text → Effect
+    reportDatabaseOutage : Text → Effect
+    reportDatabaseRecovery : Effect
     subscribeWork waitForReconnect : Effect
     queueAction clearAction probeRemedy : Host.Remedy → Effect
     waitForRepair : WakeCondition → Maybe WorkSubscription → Effect
@@ -324,12 +378,14 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   Reply (status held report) = Text ⊎ ⊤
   Reply (stdout _) = ⊤
   Reply (reportDiagnostic _) = ⊤
+  Reply (reportDatabaseOutage _) = ⊤
+  Reply reportDatabaseRecovery = ⊤
   Reply subscribeWork = SubscriptionFailure ⊎ WorkSubscription
   Reply (waitForWork _) = Text ⊎ WorkWake
   Reply (dropWorkSubscription _) = ⊤
   Reply (queueAction remedy) = ⊤
   Reply (clearAction remedy) = ⊤
-  Reply (probeRemedy _) = Bool
+  Reply (probeRemedy _) = Text ⊎ ⊤
   Reply (waitForRepair condition subscription) = RepairWake condition subscription
   Reply waitForReconnect = ReconnectWake
   module P = Effects.Protocol Effect Reply
@@ -354,7 +410,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   emit false output = ask (stdout output) done
 
   failed : Bool → Output → Host.Exit → Host.Continuation → Script Host.Outcome
-  failed watch output code next = emit watch output >>= λ _ → done (Host.outcome code next)
+  failed watch output code next = emit watch output >>= λ _ → done (Host.outcome false code next)
 
   pathProblem : SP.Error → Text
   pathProblem SP.xdgRelative = toList "XDG_STATE_HOME must be an absolute path. Correct it or select an absolute state directory."
@@ -389,6 +445,10 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterLog mode watch loadedConfiguration observed with Operational.LogAttempt.outcome observed
   ... | OperationalLog.For.failed detail files = ask (reportDiagnostic detail) (λ _ →
     ask (queueAction (Host.restoreLogAccess detail)) (λ _ → afterLogging mode watch loadedConfiguration))
+  ... | OperationalLog.For.uncertain a b = ask (reportDiagnostic detail) (λ _ →
+    ask (queueAction (Host.restoreLogAccess detail)) (λ _ → afterLogging mode watch loadedConfiguration))
+    where detail = toList "Log append failed: " Data.List.++ a Data.List.++
+            toList ". Restoring the original log length also failed: " Data.List.++ b
   ... | OperationalLog.For.written files = afterLogging mode watch loadedConfiguration
 
   logFailureContinues : ∀ mode watch loadedConfiguration observed detail files events result →
@@ -404,7 +464,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterConfig mode watch (inj₁ detail) = persistBlocked (toList "invalid_config") detail >>= λ _ → announce watch
     where
     announce : Bool → Script Host.Outcome
-    announce true = ask (reportDiagnostic detail) (λ _ → done (Host.outcome Host.invalidConfig (Host.whenCorrected (Host.correctConfiguration detail))))
+    announce true = ask (reportDiagnostic detail) (λ _ → done (Host.outcome false Host.invalidConfig (Host.whenCorrected (Host.correctConfiguration detail))))
     announce false = ask (reportDiagnostic detail) (λ _ → failed false (invalidConfig detail) Host.invalidConfig (Host.whenCorrected (Host.correctConfiguration detail)))
   afterConfig mode watch (inj₂ loadedConfiguration) = ask (prepareLog loadedConfiguration) (afterLog mode watch loadedConfiguration)
 
@@ -420,16 +480,28 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     serving : WorkSubscription → List Recovery.Entry → Script Host.Outcome → WatchState
     controlling : Script WatchState → WatchState
 
+```
+
+A working connection and an active subscription are separate resources. A fresh
+connection cannot receive events addressed to the old subscription. The reconnect
+path therefore has to lead back through subscription and a new look at the backlog.
+`outageRetryResubscribes` records that obligation.
+
+```agda
   reconnect : Script WatchState
   reconnect = ask waitForReconnect λ where
     retryDue → done (subscribing true)
-    configurationChanged → done (subscribing false)
-    explicitRetry → done (subscribing false)
+    configurationChanged → done (subscribing true)
+    explicitRetry → done (subscribing true)
 
   awaitDatabase : Text → Script WatchState
   awaitDatabase detail = persistBlocked (toList "database_unavailable") detail >>= λ _ →
-    ask (reportDiagnostic (toList "PostgreSQL is unavailable; Mimir will retry the connection. " ++ detail))
+    ask (reportDatabaseOutage detail)
       (λ _ → reconnect)
+
+  restartDatabase : Text → Script WatchState
+  restartDatabase detail = persistBlocked (toList "database_unavailable") detail >>= λ _ →
+    ask (reportDatabaseOutage detail) (λ _ → done (subscribing true))
 
   resetSubscription : Maybe WorkSubscription → Script WatchState
   resetSubscription nothing = done (subscribing false)
@@ -441,8 +513,8 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
 
   recheck : Maybe WorkSubscription → Host.Remedy → Script WatchState
   recheck subscription remedy = ask (probeRemedy remedy) λ where
-    true → resumeCorrected subscription remedy
-    false → resetSubscription subscription
+    (inj₂ tt) → resumeCorrected subscription remedy
+    (inj₁ _) → resetSubscription subscription
 
   recheckCondition : WakeCondition → Maybe WorkSubscription → Script WatchState
   recheckCondition (corrected remedy) subscription = recheck subscription remedy
@@ -458,7 +530,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   resumeRepair condition subscription configurationChanged = recheckCondition condition subscription
   resumeRepair condition subscription explicitRetry = recheckCondition condition subscription
   resumeRepair condition (just subscription) (databaseDisconnected detail) =
-    ask (dropWorkSubscription subscription) (λ _ → awaitDatabase detail)
+    ask (dropWorkSubscription subscription) (λ _ → restartDatabase detail)
 
   await : WakeCondition → Maybe WorkSubscription → Script WatchState
   await condition subscription = ask (waitForRepair condition subscription) (resumeRepair condition subscription)
@@ -476,8 +548,16 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   afterSubscription true (inj₁ (databaseUnavailable _)) = controlling reconnect
   afterSubscription _ (inj₂ subscription) = watching subscription (once Recovery.scanQueue true)
 
+```
+
+When a batch hands control back, its outcome determines what can wake the host. A
+repair becoming available can matter even when no new experience has arrived. Use
+`batchResultHasContinuation` to locate the next decision and `repairWakesIdleQueue`
+to follow that particular wake.
+
+```agda
   afterWork : WorkSubscription → Text ⊎ WorkWake → Script WatchState
-  afterWork subscription (inj₁ detail) = ask (dropWorkSubscription subscription) (λ _ → awaitDatabase detail)
+  afterWork subscription (inj₁ detail) = ask (dropWorkSubscription subscription) (λ _ → restartDatabase detail)
   afterWork subscription (inj₂ configurationChanged) = ask (dropWorkSubscription subscription) (λ _ → done (subscribing false))
   afterWork subscription (inj₂ (repairCompleted problem evidence)) = done (watching subscription (once Recovery.scanQueue true))
   afterWork subscription (inj₂ workAvailable) = done (watching subscription (once Recovery.scanQueue true))
@@ -488,24 +568,24 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   serve subscription (item ∷ rest) = serving subscription rest (once (Recovery.runEntry item) true)
 
   afterWatch : WorkSubscription → Host.Outcome → WatchState
-  afterWatch subscription (Host.outcome _ (Host.scheduled work)) = serve subscription work
-  afterWatch subscription (Host.outcome _ Host.whenDatabaseReturns) = controlling
-    (ask (dropWorkSubscription subscription) (λ _ → reconnect))
-  afterWatch subscription (Host.outcome _ Host.whenProviderAvailable) =
+  afterWatch subscription (Host.outcome _ _ (Host.scheduled work)) = serve subscription work
+  afterWatch subscription (Host.outcome _ _ Host.whenDatabaseReturns) = controlling
+    (ask (dropWorkSubscription subscription) (λ _ → restartDatabase (toList "Database connection unavailable during review work.")))
+  afterWatch subscription (Host.outcome _ _ Host.whenProviderAvailable) =
     controlling (await providerAvailable (just subscription))
-  afterWatch subscription (Host.outcome _ Host.scan) = watching subscription (once Recovery.scanQueue true)
-  afterWatch subscription (Host.outcome _ Host.whenWorkArrives) =
+  afterWatch subscription (Host.outcome _ _ Host.scan) = watching subscription (once Recovery.scanQueue true)
+  afterWatch subscription (Host.outcome _ _ Host.whenWorkArrives) =
     controlling (ask (waitForWork subscription) (afterWork subscription))
-  afterWatch subscription (Host.outcome _ Host.whenLockReleased) =
+  afterWatch subscription (Host.outcome _ _ Host.whenLockReleased) =
     controlling (await lockReleased (just subscription))
-  afterWatch subscription (Host.outcome _ (Host.whenProviderResets time)) =
+  afterWatch subscription (Host.outcome _ _ (Host.whenProviderResets time)) =
     controlling (await (providerReset time) (just subscription))
-  afterWatch subscription (Host.outcome _ (Host.whenCorrected remedy)) =
+  afterWatch subscription (Host.outcome _ _ (Host.whenCorrected remedy)) =
     controlling (requestCorrection (just subscription) remedy)
 
   afterTurn : WorkSubscription → List Recovery.Entry → Host.Outcome → WatchState
-  afterTurn subscription rest (Host.outcome _ Host.scan) = serve subscription rest
-  afterTurn subscription rest (Host.outcome _ (Host.scheduled later)) = serve subscription (rest ++ later)
+  afterTurn subscription rest (Host.outcome _ _ Host.scan) = serve subscription rest
+  afterTurn subscription rest (Host.outcome _ _ (Host.scheduled later)) = serve subscription (rest ++ later)
   afterTurn subscription rest result = afterWatch subscription result
 
   -- One eligible peer has finished. Work it adds behind the target cannot
@@ -513,7 +593,7 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
   peerCannotPostpone : ∀ subscription {target ahead queue} →
     Recovery.BeforeTurn target ahead queue → ∀ later code →
     Σ (List Recovery.Entry) (λ remaining → Recovery.BeforeTurn target ahead remaining ×
-      afterTurn subscription queue (Host.outcome code (Host.scheduled later)) ≡ serve subscription remaining)
+      afterTurn subscription queue (Host.outcome false code (Host.scheduled later)) ≡ serve subscription remaining)
   peerCannotPostpone subscription order later code = _ , Recovery.appendPreservesTurn order later , refl
 
   data WatchStep : Set where
@@ -554,6 +634,8 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
     written : ∀ held report reply → Receipt (status held report) reply
     printed : ∀ output → Receipt (stdout output) tt
     diagnostic : ∀ detail → Receipt (reportDiagnostic detail) tt
+    outageDiagnostic : ∀ detail → Receipt (reportDatabaseOutage detail) tt
+    recoveryDiagnostic : Receipt reportDatabaseRecovery tt
     subscribed : ∀ result → Receipt subscribeWork result
     subscriptionDropped : ∀ subscription → Receipt (dropWorkSubscription subscription) tt
     workEvent : ∀ subscription event → Receipt (waitForWork subscription) event
@@ -608,13 +690,92 @@ module Run (conversion : Conversion.Contract) (format : Encoding.Formatting)
       (watching subscription (once Recovery.scanQueue true))
   subscriptionStartsBatch outageReported subscription = external refl (subscribed (inj₂ subscription))
 
+  -- Reporting is gated where controller effects are assembled. A repeated
+  -- failure cannot emit another outage diagnostic through any continuation.
+  data DatabaseEpisode : Set where available disrupted verified : DatabaseEpisode
+
+  SessionState = DatabaseEpisode × WatchState
+
+  data SessionNext : Set where
+    advanceSession : SessionState → SessionNext
+    awaitSession : (effect : Effect) → (Reply effect → SessionState) → SessionNext
+
+  gate : DatabaseEpisode → WatchStep → SessionNext
+  gate episode (WatchStep.internal state) = advanceSession (episode , state)
+  gate available (WatchStep.external (reportDatabaseOutage detail) next) =
+    awaitSession (reportDatabaseOutage detail) (λ _ → disrupted , next tt)
+  gate disrupted (WatchStep.external (reportDatabaseOutage detail) next) = advanceSession (disrupted , next tt)
+  gate verified (WatchStep.external (reportDatabaseOutage detail) next) = advanceSession (verified , next tt)
+  gate episode (WatchStep.external reportDatabaseRecovery next) = advanceSession (episode , next tt)
+  gate episode (WatchStep.external effect next) = awaitSession effect (λ reply → episode , next reply)
+
+  failedReadback : WorkSubscription → WatchState
+  failedReadback subscription = controlling (ask (dropWorkSubscription subscription) (λ _ → reconnect))
+
+```
+
+A failing connection can be observed on many successive scans. Reporting every scan
+as a new outage would turn an availability problem into a flood of notices.
+`repeatedOutageIsSilent` and `unsolicitedRecoveryIsSilent` cover the two mistaken
+repetitions. Only evidence of recovery can close the recorded episode.
+
+```agda
+```
+
+## Which event ends a database outage?
+
+An idle scan that actually read the queue demonstrates reachability.
+Starting a client or fixing its configuration alone says nothing about
+PostgreSQL. Carry the observation from batch selection to the outcome.
+A subsequent disconnect overrides an earlier read in the same batch.
+Only a disrupted session can enter the verified phase and its next step
+consumes that phase. Polling an independent flag here could acknowledge
+an unrelated connection. For other prerequisites use the success or
+error of the check for the named remedy, never a free readiness flag.
+
+```agda
+  nextSession : SessionState → SessionNext
+  nextSession (verified , state) = awaitSession reportDatabaseRecovery (λ _ → available , state)
+  nextSession (disrupted , watching subscription (done (Host.outcome _ code Host.whenDatabaseReturns))) =
+    advanceSession (disrupted , failedReadback subscription)
+  nextSession (disrupted , serving subscription rest (done (Host.outcome _ code Host.whenDatabaseReturns))) =
+    advanceSession (disrupted , failedReadback subscription)
+  nextSession (disrupted , watching subscription (done result)) with Host.Outcome.readDatabase result
+  ... | true = advanceSession (verified , afterWatch subscription result)
+  ... | false = advanceSession (disrupted , afterWatch subscription result)
+  nextSession (disrupted , serving subscription rest (done result)) with Host.Outcome.readDatabase result
+  ... | true = advanceSession (verified , afterTurn subscription rest result)
+  ... | false = advanceSession (disrupted , afterTurn subscription rest result)
+  nextSession (episode , state) = gate episode (nextWatch state)
+
+  data SessionTransition : SessionState → Maybe P.Event → SessionState → Set where
+    sessionInternal : ∀ {before after} → nextSession before ≡ advanceSession after →
+      SessionTransition before nothing after
+    sessionExternal : ∀ {before effect next reply} → nextSession before ≡ awaitSession effect next →
+      Receipt effect reply → SessionTransition before (just (effect , reply)) (next reply)
+
+  repeatedOutageIsSilent : ∀ detail next →
+    nextSession (disrupted , controlling (ask (reportDatabaseOutage detail) next)) ≡
+      advanceSession (disrupted , controlling (next tt))
+  repeatedOutageIsSilent detail next = refl
+
+  unsolicitedRecoveryIsSilent : ∀ episode next →
+    gate episode (WatchStep.external reportDatabaseRecovery next) ≡ advanceSession (episode , next tt)
+  unsolicitedRecoveryIsSilent available next = refl
+  unsolicitedRecoveryIsSilent disrupted next = refl
+  unsolicitedRecoveryIsSilent verified next = refl
+
+  verifiedRecoveryClosesEpisode : ∀ state →
+    nextSession (verified , state) ≡ awaitSession reportDatabaseRecovery (λ _ → available , state)
+  verifiedRecoveryClosesEpisode state = refl
+
   -- Delivery failure and cleanup never suspend the review controller. The
   -- public watcher combines both transition systems rather than awaiting mail
   -- inside a review step. A fresh delivery consumes the original message.
-  module Notifications = Delivery.Alongside WatchState (Maybe P.Event) WatchTransition
+  module Notifications = Delivery.Alongside SessionState (Maybe P.Event) SessionTransition
 
   watch : Notifications.State
-  watch = watchCore , Delivery.idle
+  watch = (available , watchCore) , Delivery.idle
 
   data Runs {A : Set} : Script A → List P.Event → A → Set where
     returned : ∀ result → Runs (done result) [] result

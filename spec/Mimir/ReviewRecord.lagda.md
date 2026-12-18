@@ -21,21 +21,30 @@ and links. Extracted identities and quotations remain tied to the original
 observations. The corrected review, updated assessments, and affected
 belief values become visible together on commit.
 
-[ReviewPlanning](ReviewPlanning.agda) checks the source, freshness, and
-replay conditions. [ReviewPreparationPublication](ReviewPreparationPublication.agda)
+[ReviewPlanning](ReviewPlanning.lagda.md) checks the source, freshness, and
+replay conditions. [ReviewPreparationPublication](ReviewPreparationPublication.lagda.md)
 connects the new review to the approved contributions and links.
-[LearningOperations](LearningOperations.agda) supplies the transaction and
+[LearningOperations](LearningOperations.lagda.md) supplies the transaction and
 requires a commit for a fresh result. New beliefs also require
 [prepared grounding and embedding](ReviewBeliefPreparation.lagda.md).
 [The Rust store](../../crates/core/src/store/learning.rs) rechecks both
 revisions inside the locked transaction before accepting a changed review.
+
+After an experience correction, an old draft names the previous source revision even if its review counter is unchanged.
+
+A review counter alone is easier to compare but cannot detect changed evidence. Check both revisions before planning the update.
+
+The expected review revision crosses a boundary between signed storage and natural
+numbers. Taking its magnitude too soon would let minus one claim to be revision one.
+The outer `plan` checks the sign and leaves room for a successor below or at the
+signed maximum before conversion.
 
 ```agda
 {-# OPTIONS --safe #-}
 module Mimir.ReviewRecord where
 
 open import Data.Bool using (Bool; true; false; _∧_)
-open import Data.List using (List; []; _∷_; map)
+open import Data.List using (List; []; _∷_; map; _++_)
 open import Data.Maybe using (just; nothing)
 open import Data.Nat using (ℕ; suc)
 open import Mimir.UUIDGroups using (UUID)
@@ -76,25 +85,37 @@ module For (calculation : Posterior.Calculation)
   module N = Numerical.For calculation (Store.World.publication before) (Observation.Snapshot.experience old)
     requested clock unique expected (Store.identities before) (Store.World.grounding before)
 
+  receiptItems = Observation.Snapshot.itemIDs old ++ Observation.itemBindings (Review.extracted requested)
+
   convert : N.Decision → Decision
   convert (N.refused failure) = rejected (invalid failure)
   convert (N.numericFailure failure) = rejected (numeric failure)
-  convert (N.replay receipt) = replay (record old { candidateIDs = N.P.replayBindings receipt })
+  convert (N.replay receipt) = replay (record old { candidateIDs = N.P.replayBindings receipt ; itemIDs = receiptItems })
   convert d@(N.fresh selected nodes same limit) = fresh
     (record before
       { publication = N.proposed d
-      ; current = Store.reviewed (record result { candidateIDs = [] }) (Store.World.current before)
+      ; current = Store.reviewed (record result { candidateIDs = [] ; itemIDs = Observation.Snapshot.itemIDs old }) (Store.World.current before)
       ; reviewTimes = Store.reviewTime (Review.experienceID requested) (suc expected) now ∷ Store.World.reviewTimes before }) result limit
     where
     result = record old
       { reviewRevision = + suc expected
       ; reviewedRevision = Observation.Snapshot.revision old
+      ; itemIDs = receiptItems
       ; candidateIDs = Candidates.Prepared.bindings
           (N.F.P.Prepared.reservation (N.F.Fresh.preparation selected)) }
 
   plan : (Candidate → UUID) → Decision
   plan identities = convert (N.plan identities)
 
+```
+
+Existence of the experience is only the first check. A malformed snapshot, a
+snapshot inconsistent with the store and duplicate graph identities each prevent
+selecting a reliable starting point. Rejecting them costs an extra validation pass
+but prevents an arbitrary duplicate from becoming authoritative. At the end
+`proposed` changes the world only for a fresh decision.
+
+```agda
 checkState : (calculation : Posterior.Calculation) → Store.World → Observation.Snapshot → Review → ℕ → (Candidate → ℤ) → ℤ → (Candidate → UUID) → Decision
 checkState calculation before old requested expected clock now identities with Observation.checkSnapshot old
 ... | Validation.rejected failure refutation = rejected (invalid failure)
