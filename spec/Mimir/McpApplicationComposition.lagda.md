@@ -416,8 +416,9 @@ finish without storage.
 
 ## Where Rust implements the boundary
 
-The [MCP request loop](../../crates/mcp/src/main.rs#L1306) reads the tool name and
-arguments and passes them to [the handler](../../crates/mcp/src/main.rs#L756).
-The handler checks the arguments before dispatching through the Rust operation
-table. The request loop then returns a value or a structured status through
-the [tool response formatter](../../crates/mcp/src/main.rs#L174).
+The [stdio dispatcher](../../crates/mcp/src/protocol.rs#L246) applies
+[revision selection](McpEnvelope.lagda.md) before it can reach
+[the tool handler](../../crates/mcp/src/main.rs#L60). The handler checks
+arguments before opening a database connection. For example, an invalid
+limit never reaches storage. The [reply formatter](../../crates/mcp/src/protocol.rs#L285)
+keeps the request ID and selects the correction format for that revision.

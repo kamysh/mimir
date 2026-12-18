@@ -1,6 +1,7 @@
 mod learning;
 #[cfg(test)]
 mod learning_cycle_test;
+mod protocol;
 mod transport;
 use mimir_core::catalogue as operation;
 #[cfg(test)]
@@ -184,22 +185,36 @@ fn agent_json_text(value: &Value) -> serde_json::Result<String> {
 
 const MAX_SEARCH_RESULT_BYTES: usize = 1024 * 1024;
 
+#[cfg(test)]
 fn tool_result_text(tool: &str, value: &Value) -> serde_json::Result<String> {
+    encode_tool_result(tool, value).map(|(text, _)| text)
+}
+
+fn encode_tool_result(tool: &str, value: &Value) -> serde_json::Result<(String, bool)> {
     let text = agent_json_text(value)?;
     if matches!(tool, "query_document" | "query_learning_context")
         && text.len() > MAX_SEARCH_RESULT_BYTES
     {
-        return agent_json_text(&json!({
-            "status": "needs_correction",
-            "code": "result_too_large",
-            "tool": tool,
-            "actual_bytes": text.len(),
-            "max_bytes": MAX_SEARCH_RESULT_BYTES,
-            "reason": "The serialized search result exceeds the MCP tool result limit.",
-            "next_action": "Retry with a smaller positive limit or a narrower search. If one result is still too large, refine the query or project scope."
-        }));
+        return Ok((
+            agent_json_text(&json!({
+                "status": "needs_correction",
+                "code": "result_too_large",
+                "tool": tool,
+                "actual_bytes": text.len(),
+                "max_bytes": MAX_SEARCH_RESULT_BYTES,
+                "reason": "The serialized search result exceeds the MCP tool result limit.",
+                "next_action": "Retry with a smaller positive limit or a narrower search. If one result is still too large, refine the query or project scope."
+            }))?,
+            true,
+        ));
     }
-    Ok(text)
+    Ok((
+        text,
+        matches!(
+            value.get("status").and_then(Value::as_str),
+            Some("needs_input" | "needs_correction")
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -1844,162 +1859,50 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    // Keep the MCP transport available even when PostgreSQL is down at startup.
-    let mut svc = None;
-
-    // Async I/O on stdin/stdout.
-    let stdin = tokio::io::stdin();
-    let mut stdout = tokio::io::stdout();
-    let mut requests = transport::Requests::new(stdin);
-    let reply_channel = transport::ReplyChannel::stdout()?;
     let connections = mimir_core::db::ConnectionTasks::default();
+    let result = serve(&cfg, &connections).await;
+    let _released = connections.release().await;
+    result
+}
 
-    let result = async {
+async fn serve(cfg: &Config, connections: &mimir_core::db::ConnectionTasks) -> Result<()> {
+    let mut stdout = tokio::io::stdout();
+    let channel = transport::ReplyChannel::stdout()?;
+    let mut server = protocol::Server::new(cfg, connections, &channel);
     loop {
         let line = tokio::select! {
-            line = requests.next() => match line? { Some(line) => line, None => break },
-            closed = reply_channel.closed() => {
+            line = server.requests.next() => match line? { Some(line) => line, None => break },
+            closed = channel.closed() => {
                 if let Err(error) = closed { tracing::warn!(%error, "Reply channel failed"); }
                 break;
             }
         };
-
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-
-        let (request, order) = match serde_json::from_slice::<OrderedRequest>(&line) {
-            Ok(raw) => (raw.value, raw.order),
+        let response = match serde_json::from_slice::<OrderedRequest>(&line) {
+            Ok(raw) => match server.frame(raw).await? {
+                protocol::Frame::Closed => break,
+                protocol::Frame::Silent => continue,
+                protocol::Frame::Send(value) => value,
+            },
             Err(e) => {
                 error!("parse error: {}", e);
-                // No id available — use null
-                let resp = err_response(&Value::Null, -32700, &format!("Invalid JSON request: {e}. Send one UTF-8 JSON object per line with jsonrpc=2.0, method, and the required params; correct this request and resubmit."));
-                let mut out = resp.to_string();
-                out.push('\n');
-                stdout.write_all(out.as_bytes()).await?;
-                stdout.flush().await?;
-                continue;
+                err_response(&Value::Null, -32700, &format!("Invalid JSON request: {e}. Send one UTF-8 JSON object per line with jsonrpc=2.0, method, and the required params; correct this request and resubmit."))
             }
         };
-
-        let is_notification = request.get("id").is_none();
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        if !request.is_object() || request["jsonrpc"] != "2.0" || !request["method"].is_string() {
-            let response = err_response(&id, -32600, "Supply jsonrpc 2.0 and a string method. No tool was executed.");
-            stdout.write_all(format!("{response}\n").as_bytes()).await?;
-            stdout.flush().await?;
-            continue;
+        let mut out = response.to_string();
+        out.push('\n');
+        if let Err(error) = stdout.write_all(out.as_bytes()).await {
+            tracing::warn!(%error, "client disconnected before the reply could be written");
+            break;
         }
-        let method = request.get("method").and_then(|v| v.as_str()).unwrap_or("");
-        if is_notification && method.starts_with("notifications/") {
-            continue;
-        }
-        if is_notification || !(id.is_string() || id.is_i64() || id.is_u64()) {
-            let response = err_response(&Value::Null, -32600, "Supply a string or integer request ID. No tool was executed.");
-            stdout.write_all(format!("{response}\n").as_bytes()).await?;
-            stdout.flush().await?;
-            continue;
-        }
-        let params = request
-            .get("params")
-            .cloned()
-            .unwrap_or(Value::Object(serde_json::Map::new()));
-
-        let response = match method {
-            "initialize" => ok_response(
-                &id,
-                json!({
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "mimir", "version": env!("CARGO_PKG_VERSION") }
-                }),
-            ),
-
-            "tools/list" => ok_response(&id, json!({ "tools": tools_list() })),
-
-            "tools/call" => {
-                let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let empty_obj = Value::Object(serde_json::Map::new());
-                let arguments = params.get("arguments").unwrap_or(&empty_obj);
-
-                let call_result = match requests
-                    .run(
-                        &id,
-                        &connections,
-                        call_ordered_tool(&mut svc, &cfg, tool_name, arguments,order.arguments()),
-                        reply_channel.closed(),
-                    )
-                    .await
-                {
-                    transport::Outcome::Completed(result) => result,
-                    transport::Outcome::Cancelled(_released) => {
-                        svc = None;
-                        continue;
-                    }
-                    transport::Outcome::Closed(_released, error) => {
-                        if let Some(error) = error {
-                            tracing::warn!(%error, "Client transport failed; owned work stopped");
-                        }
-                        break;
-                    }
-                };
-
-                match call_result {
-                    Ok(result) => ok_response(
-                        &id,
-                        json!({ "content": [{ "type": "text", "text": tool_result_text(tool_name, &result)? }] }),
-                    ),
-                    Err(e) => {
-                        let reply = if let Some(tool) = e.downcast_ref::<UnknownTool>() {
-                            json!({
-                                "status": "needs_correction",
-                                "tool": tool.0,
-                                "reason": "This tool name is not available.",
-                                "next_action": "Call tools/list and retry with the intended name. Ask the user if the intent is unclear."
-                            })
-                        } else if let Some(refusal) = e.downcast_ref::<Refusal>() {
-                            json!({
-                                "status": "needs_correction",
-                                "path": refusal.fault.path,
-                                "fault": refusal.fault,
-                                "reason": refusal.fault.message,
-                                "next_action": "Correct the request using the reason and path, then retry. Consult the tool schema or ask the user if the intended value is unclear."
-                            })
-                        } else {
-                            json!({"status":"needs_input", "reason":format!("{e:#}"),
-                                "next_action":"Explain this problem to the user and resolve the reported prerequisite before restarting the original request. Do not report the request as completed.", "interaction":"ask_user"})
-                        };
-                        ok_response(
-                            &id,
-                            json!({"content":[{"type":"text", "text":agent_json_text(&reply)?}]}),
-                        )
-                    }
-                }
-            }
-
-            other => {
-                error!("unknown method: {}", other);
-                err_response(&id, -32601, "Method not found. Use a supported MCP method; ask the user if the intended method is unclear.")
-            }
-        };
-
-        if !is_notification {
-            let mut out = response.to_string();
-            out.push('\n');
-            if let Err(error) = stdout.write_all(out.as_bytes()).await {
-                tracing::warn!(%error, "client disconnected before the reply could be written");
-                break;
-            }
-            if let Err(error) = stdout.flush().await {
-                tracing::warn!(%error, "client disconnected before the reply could be flushed");
-                break;
-            }
+        if let Err(error) = stdout.flush().await {
+            tracing::warn!(%error, "client disconnected before the reply could be flushed");
+            break;
         }
     }
-    Ok::<_, anyhow::Error>(())
-    }.await;
-    let _released = connections.release().await;
-    result
+    Ok(())
 }
 
 #[cfg(test)]
