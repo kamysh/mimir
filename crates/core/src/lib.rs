@@ -810,9 +810,6 @@ impl MimirService {
                 // get_direct_downstream_by_project's doc comment), so the
                 // unbounded closure `get_downstream_beliefs` + an
                 // endpoint-only filter would admit that bridging case.
-                let mut visited: std::collections::HashSet<Uuid> =
-                    matched.iter().map(|m| m.id).collect();
-                visited.insert(id);
                 let mut frontier = vec![id];
                 while !frontier.is_empty() {
                     let mut next_frontier = Vec::new();
@@ -825,7 +822,9 @@ impl MimirService {
                             if b.memory_type == MemoryType::Working || superseded.contains(&b.id) {
                                 continue;
                             }
-                            if visited.insert(b.id) {
+                            // RetrievalProtocol.appendNew keeps one identity set
+                            // across all seeds. Only fresh eligible rows add work.
+                            if seen.insert(b.id) {
                                 next_frontier.push(b.id);
                                 matched.push(b);
                             }

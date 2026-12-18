@@ -31,13 +31,14 @@ module Mimir.Recovery
   (Succeeded : Result → Set)
   (Integrity : World → Set) where
 
+open import Data.Nat using (ℕ)
 open import Data.List using (List; []; _∷_; _++_)
 open import Data.List.Membership.Propositional using (_∈_)
 open import Data.Product using (Σ; _×_; _,_)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Relation.Nullary using (¬_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; trans; cong)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; trans; cong; sym; subst₂)
 import Mimir.Effects as Effects
 
 module E = Effects.Protocol Effect Reply
@@ -100,17 +101,24 @@ replies before it can finish. `Next` exposes one decision at a time and
 `MachineRuns` gives meaning to finite evidence about that machine. This permits
 reasoning about a stopped execution without assuming a future reply.
 
+The application chooses a state type and a transition before asking for
+a proof. For example, a search can have pending neighbors while a final
+write awaits only a receipt. Hiding the state type in a machine record
+would let the certificate bring its own transition system. `Machine`
+takes the type as a parameter. `Certified` refers to that particular
+machine, so a proof for an immediate refusal cannot replace one for
+the specified search. `Recoverable` specializes this to finite scripts.
+
 ```agda
 data Next (State : Set) : Set where
   returned : Result → Next State
   perform : (effect : Effect) → (Reply effect → State) → Next State
 
-record Machine : Set₁ where
+record Machine (State : Set) : Set where
   field
-    State : Set
     next : State → Next State
 
-module MachineRuns (machine : Machine) where
+module MachineRuns {State : Set} (machine : Machine State) where
   open Machine machine
 
   data StoppedRun : State → World → World → Set where
@@ -154,8 +162,8 @@ scriptStep : Script Result → Next (Script Result)
 scriptStep (done result) = Next.returned result
 scriptStep (ask effect continuation) = Next.perform effect continuation
 
-scriptMachine : Machine
-scriptMachine = record { State = Script Result ; next = scriptStep }
+scriptMachine : Machine (Script Result)
+scriptMachine = record { next = scriptStep }
 
 module Finite = MachineRuns scriptMachine
 
@@ -209,10 +217,9 @@ chains those equalities. A lost acknowledgement after a possible commit cannot
 simply be classified as such a rollback.
 
 ```agda
-record Recoverable (Input : Set) : Set₁ where
+record Certified {State : Set} (machine : Machine State) (Input : Set) : Set where
   field
-    machine : Machine
-    initial : Input → Machine.State machine
+    initial : Input → State
     expected : (input : Input) → (before : World) → (index : ObservationIndex before) → Observation before index
   module Runs = MachineRuns machine
   Goal : Input → World → World → Set
@@ -232,10 +239,175 @@ record Recoverable (Input : Set) : Set₁ where
   restartsFresh input before after (Runs.failed {middle = middle} first rest) =
     trans (restartsFresh input middle after rest) (rollbackFailed input before middle first)
 
+Recoverable : Set → Set
+Recoverable = Certified scriptMachine
+
+```
+
+## What a recovery certificate alone cannot establish
+
+An operation that always refuses to write could restore the old state
+perfectly. To rule it out, fix the required first state and the decision
+at every state **outside** the certificate. A decision either specifies
+the exact answer or names the next effect and explains how each reply
+changes the remaining work. For example, a failed database read and a
+successful read of an empty list can lead to different answers. Keeping
+the replies in `Path` makes the distinction observable.
+
+`FinitePlan` is an induction tree over all permitted replies. A service
+must answer each outstanding effect for progress to apply. It may answer
+differently on repeated calls, so `Answers` sees the history, newest
+first. The number indexes an environmental bound on growth during graph
+reads. Ordinary scripts place no restriction on answers. A timeout or
+crash before a reply belongs to the interruption law instead.
+
+```agda
+Allowance = ℕ → (e : Effect) → Reply e → ℕ → Set
+
+data Path {S : Set} (rule : S → Next S) : S → List Event → Result → Set where
+  pathEnd : ∀ {s r} → rule s ≡ Next.returned r → Path rule s [] r
+  issue : ∀ {s e k x es r} → rule s ≡ Next.perform e k →
+    Path rule (k x) es r → Path rule s ((e , x) ∷ es) r
+
+data FinitePlan {S : Set} (rule : S → Next S) (allow : Allowance) : ℕ → S → Set where
+  leaf : ∀ {n s r} → rule s ≡ Next.returned r → FinitePlan rule allow n s
+  branch : ∀ {n s e k} → rule s ≡ Next.perform e k →
+    (∀ x m → allow n e x m → FinitePlan rule allow m (k x)) →
+    FinitePlan rule allow n s
+
+Answers : Allowance → Set
+Answers allow = List Event → (n : ℕ) → (e : Effect) →
+  Σ (Reply e) (λ x → Σ ℕ (allow n e x))
+
+module Evaluate {S : Set} {rule : S → Next S} {allow : Allowance}
+  (supply : Answers allow) where
+  outcome : ∀ {n s} → FinitePlan rule allow n s → List Event → List Event × Result
+  outcome (leaf {r = r} _) history = [] , r
+  outcome {n} (branch {e = e} _ more) history with supply history n e
+  ... | x , m , ok with outcome (more x m ok) ((e , x) ∷ history)
+  ...   | es , r = ((e , x) ∷ es) , r
+
+  realizes : ∀ {n s} (p : FinitePlan rule allow n s) h →
+    let es , r = outcome p h in Path rule s es r
+  realizes (leaf eq) h = pathEnd eq
+  realizes {n} (branch {e = e} eq more) h with supply h n e
+  ... | x , m , ok = issue eq (realizes (more x m ok) ((e , x) ∷ h))
+```
+
+We calculate the prerequisites for success backwards through the
+specified decisions. At a leaf the operation's own success predicate
+applies. At a read or write, the selected reply determines the remaining
+prerequisites. This lets a provider failure permit lexical search while
+a required storage failure prevents it. Requiring every external reply
+to be successful would exclude supported fallback paths. No execution
+of the registered machine is a premise of this calculation.
+
+For a concrete retry the store must be able to perform the selected
+effects in order. `Applied` records just that evidence. `retryCompletes`
+constructs the successful run and establishes the specified observation
+from the world before the first attempt. With zero preceding attempts
+the same theorem covers the initial call. `excludesFailure` rules out
+claiming a failure on those same replies.
+
+```agda
+  permits : ∀ {n s} → FinitePlan rule allow n s → List Event → Set
+  permits (leaf {r = r} _) h = Succeeded r
+  permits {n} (branch {e = e} _ more) h with supply h n e
+  ... | x , m , ok = permits (more x m ok) ((e , x) ∷ h)
+
+  enough : ∀ {n s} (p : FinitePlan rule allow n s) h → permits p h →
+    Succeeded (Data.Product.proj₂ (outcome p h))
+  enough (leaf _) h ok = ok
+  enough {n} (branch {e = e} _ more) h ok with supply h n e
+  ... | x , m , valid = enough (more x m valid) ((e , x) ∷ h) ok
+
+uniqueAnswer : ∀ {S} {rule : S → Next S} {s es a b} →
+  Path rule s es a → Path rule s es b → a ≡ b
+uniqueAnswer (pathEnd eq) (pathEnd eq′) with trans (sym eq) eq′
+... | refl = refl
+uniqueAnswer (issue eq rest) (issue eq′ rest′) with trans (sym eq) eq′
+... | refl = uniqueAnswer rest rest′
+
+record Laws {S I : Set} {machine : Machine S} (op : Certified machine I) (i : I)
+  (first : S) (rule : S → Next S) (allow : Allowance) : Set where
+  open Certified op
+  open Machine machine
+  field
+    entry : initial i ≡ first
+    transition : next ≡ rule
+    finite : ∀ n → FinitePlan rule allow n first
+
+  correctness : ∀ {es r} → Path next (initial i) es r → Path rule first es r
+  correctness {es} {r} = subst₂
+    (λ f s → Path f s es r) transition entry
+
+  implement : ∀ {es r} → Path rule first es r → Path next (initial i) es r
+  implement {es} {r} = subst₂
+    (λ f s → Path f s es r) (sym transition)
+    (sym entry)
+
+  progress : ∀ n supply → let es , r = Evaluate.outcome supply (finite n) []
+    in Path next (initial i) es r
+  progress n supply = implement (Evaluate.realizes supply (finite n) [])
+
+  completeness : ∀ n supply → Evaluate.permits supply (finite n) [] →
+    let es , r = Evaluate.outcome supply (finite n) []
+    in Path next (initial i) es r × Succeeded r
+  completeness n supply ok = progress n supply , Evaluate.enough supply (finite n) [] ok
+
+  explain : ∀ {s w w′} → Runs.FailedRun s w w′ →
+    Σ (List Event) (λ es → Σ Result (λ r → Path next s es r × Applied es w w′ × ¬ Succeeded r))
+  explain (Runs.failed eq bad) = [] , _ , pathEnd eq , noEffects , bad
+  explain (Runs.replied eq atomic rest) with explain rest
+  ... | es , r , path , applied , bad = _ , r , issue eq path , appliedEffect atomic applied , bad
+
+  failureJustification : ∀ {w w′} → Runs.FailedRun (initial i) w w′ →
+    Σ (List Event) (λ es → Σ Result (λ r → Path rule first es r × Applied es w w′ × ¬ Succeeded r))
+  failureJustification failedRun with explain failedRun
+  ... | es , r , path , applied , bad = es , r , correctness path , applied , bad
+
+  -- The same observation sequence cannot justify a refusal and
+  -- authorize an answer. No comparison of higher-order states is needed.
+  excludesFailure : ∀ {es r b} → Path rule first es r → Succeeded r →
+    Path next (initial i) es b → ¬ Succeeded b → ⊥
+  excludesFailure required ok actual bad with uniqueAnswer required (correctness actual)
+  ... | refl = bad ok
+
+  -- An externally possible sequence of replies witnesses an actual
+  -- successful run. Applied constrains effects, never the machine's result.
+  execute : ∀ {s es r w u} → Path next s es r → Applied es w u →
+    Succeeded r → Runs.CompletedRun s w (finish r u)
+  execute (pathEnd eq) noEffects ok = Runs.returned eq ok
+  execute (issue eq rest) (appliedEffect atomic effects) ok =
+    Runs.replied eq atomic (execute rest effects ok)
+
+  recovery : ∀ w u → Runs.AttemptedRuns (initial i) w u →
+    (u ≡ w) × (∀ v → Runs.CompletedRun (initial i) u v → Goal i w v)
+  recovery w u attempts = restartsFresh i w u attempts , λ v → converges i w u v attempts
+
+  retryCompletes : ∀ w u v → Runs.AttemptedRuns (initial i) w u →
+    ∀ n supply → Evaluate.permits supply (finite n) [] →
+    let es , r = Evaluate.outcome supply (finite n) []
+    in Applied es u v → Runs.CompletedRun (initial i) u (finish r v) × Goal i w (finish r v)
+  retryCompletes w u v attempts n supply ok applied =
+    completed , converges i w u _ attempts completed
+    where
+    completed = execute (progress n supply) applied (Evaluate.enough supply (finite n) [] ok)
+
+unrestricted : Allowance
+unrestricted n e x m = n ≡ m
+
+scriptFinite : ∀ n p → FinitePlan scriptStep unrestricted n p
+scriptFinite n (done r) = leaf refl
+scriptFinite n (ask e k) = branch refl (λ x m _ → scriptFinite m (k x))
+
+scriptLaws : ∀ {I} (op : Recoverable I) i p → Certified.initial op i ≡ p →
+  Laws op i p scriptStep unrestricted
+scriptLaws op i p eq = record { entry = eq ; transition = refl ; finite = λ n → scriptFinite n p }
+
 fromScript : ∀ {Input} → ScriptRecovery Input → Recoverable Input
 fromScript certified = record
-  { machine = scriptMachine
-  ; initial = ScriptRecovery.script certified
+  { initial = ScriptRecovery.script certified
   ; expected = ScriptRecovery.expected certified
   ; converges = λ input before middle after attempts completed →
       ScriptRecovery.converges certified input before middle after (finiteAttempts attempts) (finiteCompletion completed)
@@ -245,11 +417,13 @@ fromScript certified = record
       ScriptRecovery.rollbackFailed certified input before after (finiteFailure attempt)
   }
 
-module ReadOnlyMachine (machine : Machine)
+module ReadOnlyMachine {State : Set} (machine : Machine State)
   (unchangedEffect : ∀ before effect reply after → Atomic before effect reply after → after ≡ before)
   (unchangedCrash : ∀ before after → Crash before after → after ≡ before)
   (unchangedFinish : ∀ result world → finish result world ≡ world) where
   module M = MachineRuns machine
+  RecoverableFor : Set → Set
+  RecoverableFor = Certified machine
 
   interruptedUnchanged : ∀ {state before after} → M.StoppedRun state before after → after ≡ before
   interruptedUnchanged (M.interrupted ready crash) = unchangedCrash _ _ crash
@@ -271,10 +445,9 @@ module ReadOnlyMachine (machine : Machine)
   attemptsUnchanged (M.interrupted first rest) = trans (attemptsUnchanged rest) (interruptedUnchanged first)
   attemptsUnchanged (M.failed first rest) = trans (attemptsUnchanged rest) (failedUnchanged first)
 
-  readOnly : ∀ {Input} → (Input → Machine.State machine) → Recoverable Input
+  readOnly : ∀ {Input} → (Input → State) → RecoverableFor Input
   readOnly initial = record
-    { machine = machine
-    ; initial = initial
+    { initial = initial
     ; expected = λ _ world index → observe world index world
     ; converges = λ input before middle after attempts completed index →
         cong (observe before index) (trans (completedUnchanged completed) (attemptsUnchanged attempts))
@@ -436,9 +609,9 @@ module FinalPublication {Input : Set} (call : FinalCall Input) where
     ; achieves = λ input before after → λ
         { (replied {reply = reply} atomic (returned succeeded)) → success input before reply _ atomic succeeded }
     }
-  module Certified = Transactional atomicCall
+  module CheckedCall = Transactional atomicCall
   finalPublication : Recoverable Input
-  finalPublication = Certified.transactional
+  finalPublication = CheckedCall.transactional
 
 ```
 
@@ -456,21 +629,21 @@ is deliberately `begin`. Retaining evidence about a prefix does not authorize
 resuming midway through a different request.
 
 ```agda
-data RunState {Input : Set} (operation : Recoverable Input) (input : Input) : Set where
-  running : ∀ events (remaining : Machine.State (Recoverable.machine operation)) →
-    MachineRuns.MachinePrefix (Recoverable.machine operation) (Recoverable.initial operation input) events remaining → RunState operation input
+data RunState {Input State : Set} {machine : Machine State} (operation : Certified machine Input) (input : Input) : Set where
+  running : ∀ events (remaining : State) →
+    MachineRuns.MachinePrefix machine (Certified.initial operation input) events remaining → RunState operation input
 
-start : ∀ {Input} (operation : Recoverable Input) (input : Input) → RunState operation input
-start operation input = running [] (Recoverable.initial operation input) (MachineRuns.stopped _)
+start : ∀ {Input State} {machine : Machine State} (operation : Certified machine Input) (input : Input) → RunState operation input
+start operation input = running [] (Certified.initial operation input) (MachineRuns.stopped _)
 
-advance : ∀ {Input} (operation : Recoverable Input) input events effect next
-  {state : Machine.State (Recoverable.machine operation)} →
-  MachineRuns.MachinePrefix (Recoverable.machine operation) (Recoverable.initial operation input) events state →
-  Machine.next (Recoverable.machine operation) state ≡ Next.perform effect next →
+advance : ∀ {Input State} {machine : Machine State} (operation : Certified machine Input) input events effect next
+  {state : State} →
+  MachineRuns.MachinePrefix machine (Certified.initial operation input) events state →
+  Machine.next machine state ≡ Next.perform effect next →
   (reply : Reply effect) → RunState operation input
-advance operation input events effect next prefix ready reply =
+advance {machine = machine} operation input events effect next prefix ready reply =
   running (events ++ ((effect , reply) ∷ [])) (next reply)
-    (MachineRuns.appendPrefix (Recoverable.machine operation) prefix
+    (MachineRuns.appendPrefix machine prefix
       (MachineRuns.replied ready (MachineRuns.stopped _)))
 
 -- The application supplies a total operation mapping for its closed request

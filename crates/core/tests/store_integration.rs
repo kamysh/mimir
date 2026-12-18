@@ -634,6 +634,50 @@ async fn test_get_edges_among_excludes_outside_set() {
 // Unscoped and project-scoped graph expansion
 // ---------------------------------------------------------------------------
 
+#[ignore = "requires serial execution in the disposable MIMIR_TEST_ROOT database"]
+#[tokio::test]
+async fn scoped_search_drains_shared_descendants_and_cycles_once() {
+    let svc = service().await;
+    let ctx = TestCtx::new().await;
+    let term = Uuid::new_v4().simple().to_string();
+    let mut ids = Vec::new();
+    for content in [
+        format!("{term} first"),
+        format!("{term} second"),
+        "shared".into(),
+        "tail".into(),
+    ] {
+        let belief = ctx
+            .store
+            .insert_belief(&ctx.belief(content, 0.8, 0.7))
+            .await
+            .unwrap();
+        ids.push(belief.id);
+    }
+    for (from, to) in [(0, 2), (1, 2), (2, 3), (3, 0)] {
+        ctx.store
+            .insert_edge(&Edge::new(ids[from], ids[to], EdgeType::Supports, 0.6).unwrap())
+            .await
+            .unwrap();
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        svc.query_relevant(&term, 0, Some(&ctx.project), None),
+    )
+    .await;
+    ctx.cleanup().await;
+    let mut actual: Vec<_> = result
+        .expect("scoped traversal did not finish")
+        .unwrap()
+        .beliefs
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    actual.sort_unstable();
+    ids.sort_unstable();
+    assert_eq!(actual, ids);
+}
+
 #[tokio::test]
 async fn unscoped_retrieval_crosses_hidden_bridge_without_returning_it() {
     let svc = service().await;

@@ -24,7 +24,7 @@ byte. Run it from a clean checkout using the same tool versions.
 
 The verifier reads the PDF itself. It checks text margins, running headers,
 page numbers, internal link destinations, the printed contents, module bookmarks
-and index entries. It compares all 574 Agda listings with the source in order,
+and index entries. It compares all 581 Agda listings with the source in order,
 ignoring whitespace because long lines wrap. Use the original literate files
 for type checking and for indentation-sensitive code.
 
@@ -35,7 +35,7 @@ The [glossary](terms.txt) links the vocabulary of the story to the relevant
 formal modules. The [layout](layout.typ) sets the typography, bookmarks and
 navigation.
 
-The formal reference comes from all 271 [literate Agda modules](../../spec/)
+The formal reference comes from all 273 [literate Agda modules](../../spec/)
 in this checkout. The explanations
 follow individual decisions through the definitions and proofs. Each chapter heading
 ends with the groups it covers, numbered from zero in the [reading guide’s

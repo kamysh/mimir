@@ -81,7 +81,7 @@ def verify():
             row = f"{i:02} {title} {parts[title]} {parts['Rules · '+title]}"
             check(row in pages[2], f"Contents mismatch for {title}")
         modules = [(b.get_title(), n) for b, n in zip(bookmarks, dests) if b.level == 2]
-        check(len(modules) == len(build.src) == 271, "Missing module bookmark")
+        check(len(modules) == len(build.src) == 273, "Missing module bookmark")
         entries = "\n".join(t for n, t in pages.items() if n >= parts["Module index"])
         rows = re.findall(r"(\w+)\s*\.{2,}\s*(\d+)", entries)
         check(len(rows) == len(modules), "Module index size")
@@ -98,7 +98,7 @@ def verify():
         code = [
             m[1] for key in build.order for m in build.proof.finditer(build.src[key])
         ]
-        check(len(code) == text.count("AGDA/") == 574, "Listing count")
+        check(len(code) == text.count("AGDA/") == 581, "Listing count")
         cursor = 0
         for i, source in enumerate(code, 1):
             expected = f"AGDA/{i:03}" + compact(source)

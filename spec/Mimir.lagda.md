@@ -357,6 +357,8 @@ import Mimir.PublicInput
 import Mimir.LearningWire
 import Mimir.PublicRequest
 import Mimir.ApplicationProtocol
+import Mimir.RetrievalProgress
+import Mimir.OperationLaws
 import Mimir.PublicEncoding
 import Mimir.ApplicationOutput
 import Mimir.McpToolExecution

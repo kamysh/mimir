@@ -176,6 +176,7 @@ affect the evaluator’s decision. Both belong to the contract.
 ### Where an operation becomes visible
 
 - [What can an interrupted operation leave behind?](spec/Mimir/Recovery.lagda.md)
+- [Can every registered operation finish for the right reason?](spec/Mimir/OperationLaws.lagda.md)
 - [What must the caller learn after a commit?](spec/Mimir/CommitProtocol.lagda.md)
 - [What does the database promise on commit?](spec/Mimir/DatabaseTransaction.lagda.md)
 - [Which operations must share a lock?](spec/Mimir/DatabaseAdvisoryLock.lagda.md)
@@ -272,6 +273,7 @@ affect the evaluator’s decision. Both belong to the contract.
 ### Finding useful experience without inventing success
 
 - [How Mimir finds relevant beliefs](spec/Mimir/RetrievalProtocol.lagda.md)
+- [Why a search finishes even when the graph has cycles](spec/Mimir/RetrievalProgress.lagda.md)
 - [Which matches reach the reader first?](spec/Mimir/RetrievalRanking.lagda.md)
 - [What evidence accompanies a relevant lesson?](spec/Mimir/LearningContext.lagda.md)
 - [How Mimir retrieves learning context](spec/Mimir/LearningContextProtocol.lagda.md)
@@ -611,7 +613,7 @@ has been modeled or that the implementation follows it.
 | [core/src/judge_coordination.rs](crates/core/src/judge_coordination.rs) | [JudgeCoordination](spec/Mimir/JudgeCoordination.lagda.md), [JudgeCoordinator](spec/Mimir/JudgeCoordinator.lagda.md) |
 | [core/src/learning.rs](crates/core/src/learning.rs) | [LearningOperations](spec/Mimir/LearningOperations.lagda.md), [LearningSchema](spec/Mimir/LearningSchema.lagda.md), [LearningWire](spec/Mimir/LearningWire.lagda.md), [LearningQueryProtocol](spec/Mimir/LearningQueryProtocol.lagda.md), [LearningHistoryWire](spec/Mimir/LearningHistoryWire.lagda.md), [LearningAssessmentQueries](spec/Mimir/LearningAssessmentQueries.lagda.md), [LearningContextProtocol](spec/Mimir/LearningContextProtocol.lagda.md), [LearningPublication](spec/Mimir/LearningPublication.lagda.md), [LearningInput](spec/Mimir/LearningInput.lagda.md), [LearningNormalization](spec/Mimir/LearningNormalization.lagda.md), [ItemAllocation](spec/Mimir/ItemAllocation.lagda.md) |
 | [core/src/learning_sources.rs](crates/core/src/learning_sources.rs) | [SourceSchema](spec/Mimir/SourceSchema.lagda.md), [SourceReview](spec/Mimir/SourceReview.lagda.md), [ReviewAdmission](spec/Mimir/ReviewAdmission.lagda.md) |
-| [core/src/lib.rs](crates/core/src/lib.rs) | [ApplicationProtocol](spec/Mimir/ApplicationProtocol.lagda.md), [ApplicationStore](spec/Mimir/ApplicationStore.lagda.md), [ServiceConnection](spec/Mimir/ServiceConnection.lagda.md), [GraphMutationProtocol](spec/Mimir/GraphMutationProtocol.lagda.md), [GraphReadProtocol](spec/Mimir/GraphReadProtocol.lagda.md), [GraphDeletion](spec/Mimir/GraphDeletion.lagda.md), [ProjectDeletion](spec/Mimir/ProjectDeletion.lagda.md), [InferenceProtocol](spec/Mimir/InferenceProtocol.lagda.md), [RetrievalProtocol](spec/Mimir/RetrievalProtocol.lagda.md), [DocumentLoading](spec/Mimir/DocumentLoading.lagda.md), [DocumentQuery](spec/Mimir/DocumentQuery.lagda.md), [EvidenceRead](spec/Mimir/EvidenceRead.lagda.md), [BeliefEmbedding](spec/Mimir/BeliefEmbedding.lagda.md), [ApplicationBehavior](spec/Mimir/ApplicationBehavior.lagda.md) |
+| [core/src/lib.rs](crates/core/src/lib.rs) | [OperationLaws](spec/Mimir/OperationLaws.lagda.md), [RetrievalProgress](spec/Mimir/RetrievalProgress.lagda.md), [ApplicationProtocol](spec/Mimir/ApplicationProtocol.lagda.md), [ApplicationStore](spec/Mimir/ApplicationStore.lagda.md), [ServiceConnection](spec/Mimir/ServiceConnection.lagda.md), [GraphMutationProtocol](spec/Mimir/GraphMutationProtocol.lagda.md), [GraphReadProtocol](spec/Mimir/GraphReadProtocol.lagda.md), [GraphDeletion](spec/Mimir/GraphDeletion.lagda.md), [ProjectDeletion](spec/Mimir/ProjectDeletion.lagda.md), [InferenceProtocol](spec/Mimir/InferenceProtocol.lagda.md), [RetrievalProtocol](spec/Mimir/RetrievalProtocol.lagda.md), [DocumentLoading](spec/Mimir/DocumentLoading.lagda.md), [DocumentQuery](spec/Mimir/DocumentQuery.lagda.md), [EvidenceRead](spec/Mimir/EvidenceRead.lagda.md), [BeliefEmbedding](spec/Mimir/BeliefEmbedding.lagda.md), [ApplicationBehavior](spec/Mimir/ApplicationBehavior.lagda.md) |
 | [core/src/operations.rs](crates/core/src/operations.rs) | [OperationalConfiguration](spec/Mimir/OperationalConfiguration.lagda.md), [OperationalLogProtocol](spec/Mimir/OperationalLogProtocol.lagda.md), [OperationalLifecycle](spec/Mimir/OperationalLifecycle.lagda.md) |
 | [core/src/password.rs](crates/core/src/password.rs) | [Password](spec/Mimir/Password.lagda.md), [ConnectionProtocol](spec/Mimir/ConnectionProtocol.lagda.md) |
 | [core/src/store.rs](crates/core/src/store.rs) | [GraphWrites](spec/Mimir/GraphWrites.lagda.md), [GraphRecords](spec/Mimir/GraphRecords.lagda.md), [GraphPaths](spec/Mimir/GraphPaths.lagda.md), [DocumentPublication](spec/Mimir/DocumentPublication.lagda.md), [GroundingPublication](spec/Mimir/GroundingPublication.lagda.md) |

@@ -21,12 +21,17 @@ phase_cases() {
       line=$0; sub("^  " declaration " [(]?", "", line)
       split(line, words, /[[:space:])]/); print words[1]
     }
-  ' "$application" | LC_ALL=C sort -u
+  ' "${2:-$application}" | LC_ALL=C sort -u
 }
 for declaration in Certificate operation RunState; do
   diff -u <(phase_names) <(phase_cases "$declaration")
 done
+for declaration in Required proved; do
+  diff -u <(phase_names) <(phase_cases "$declaration" "$repo/spec/Mimir/OperationLaws.lagda.md")
+done
 awk '
+  /^  Certificate [(]searchPhase .* = SearchProof[.]RecoverableFor SearchRequest$/ { next }
+  /^  Certificate [(]contextPhase .* = ContextProof[.]RecoverableFor ContextInput$/ { next }
   /^  Certificate .* = / && $0 !~ /[.]Recoverable / { print "Uncertified operation type: " $0; exit 1 }
 ' "$application"
 awk '
