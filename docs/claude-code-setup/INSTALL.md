@@ -57,6 +57,49 @@ alone does not establish connectivity in an already-open session.
 Sources: [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),
 [Claude MCP](https://code.claude.com/docs/en/mcp).
 
+### Codex permissions for installations and upgrades
+
+A noninteractive Codex run can report `MCP tool call requires approval, but
+approval policy is never`. In that case Codex rejected the call before it
+reached Mimir. A successful server registration or a healthy judge cannot
+recover an experience that the client never submitted.
+
+If you trust the registered Mimir executable and want unattended learning,
+review these [Codex per-tool overrides](https://developers.openai.com/codex/config-reference/).
+They apply to sessions using this configuration across projects.
+`query_learning_context` and `query_relevant` can retrieve stored knowledge.
+`record_experience` can create or revise persistent experiences without
+another prompt. Omit its table if you want to keep the existing write policy.
+
+On first installation or upgrade, check the executable with
+`codex mcp get mimir`. Back up `$CODEX_HOME/config.toml` (normally
+`~/.codex/config.toml`). Merge the following tables into that file.
+Update existing entries in place to avoid duplicate TOML tables. If you
+registered a different server name, replace `mimir` in the table headings.
+
+```toml
+[mcp_servers.mimir.tools.query_learning_context]
+approval_mode = "approve"
+
+[mcp_servers.mimir.tools.query_relevant]
+approval_mode = "approve"
+
+[mcp_servers.mimir.tools.record_experience]
+approval_mode = "approve"
+```
+
+Leave the global approval policy, sandbox and other tools unchanged. These
+permissions allow calls when the agent chooses them. They do not schedule
+writes or guarantee that the agent will record an outcome.
+
+Start a fresh Codex session under the same permissions as the intended job.
+Ask for a known lesson with each lookup tool. For an authorized write test,
+use a disposable Mimir database and verify that `record_experience` returns
+an experience ID and revision 1 for a new observation. Check an unrelated
+tool still follows its previous policy. An already running session may retain
+its previous configuration. To roll back, restore only the previous values
+for these three tools, remove any tables you added and start a fresh session.
+
 ## Install the shared skill and standing guidance
 
 [skill/SKILL.md](skill/SKILL.md) is the canonical skill for both clients.

@@ -227,6 +227,9 @@ psql -h localhost -U mimir -d mimir -c '\conninfo' >/dev/null && echo OK
 
 This step installs the two mimir binaries to `~/.local/bin`. It is one of three pieces — see Step 5 for the MCP server registration.
 
+If you use Codex, review [Mimir tool permissions](docs/claude-code-setup/INSTALL.md#codex-permissions-for-installations-and-upgrades)
+during the upgrade even when the MCP command stays the same.
+
 Install **4.0.0**. For an upgrade, stop the existing judge watcher first.
 The commands check the archive checksum and both versions before replacing
 the executables. Verify that both installed commands report 4.0.0.
@@ -380,6 +383,10 @@ claude mcp add --transport stdio --scope user mimir -- "$HOME/.local/bin/mimir-m
 
 Use the client's `mcp get mimir` to check the configured path, and reconnect or
 open a fresh session to verify an actual tool call.
+
+For new and existing Codex registrations, review [per-tool permissions](docs/claude-code-setup/INSTALL.md#codex-permissions-for-installations-and-upgrades).
+Unattended runs can refuse both lookups and experience recording before
+Mimir receives a request. Replacing the binary leaves these settings unchanged.
 
 ### Step 6: Verify the install
 
