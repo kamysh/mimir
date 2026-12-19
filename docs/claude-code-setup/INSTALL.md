@@ -64,6 +64,12 @@ approval policy is never`. In that case Codex rejected the call before it
 reached Mimir. A successful server registration or a healthy judge cannot
 recover an experience that the client never submitted.
 
+On installation and upgrade, inspect `tools/list` in a fresh connection.
+Mimir advertises each tool’s possible effects independently of Codex permissions.
+For example, `query_intervention` only simulates a change, while `propagate_from`
+saves changes. Retrieval can contact a configured embedding provider.
+Recheck the tool names after upgrades so a renamed tool does not lose its override.
+
 If you trust the registered Mimir executable and want unattended learning,
 review these [Codex per-tool overrides](https://developers.openai.com/codex/config-reference/).
 They apply to sessions using this configuration across projects.

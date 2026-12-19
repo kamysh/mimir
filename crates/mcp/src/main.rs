@@ -461,6 +461,62 @@ mod admission_tests {
     }
 
     #[test]
+    fn advertised_effects_cover_every_tool() {
+        let tools = tools_list();
+        let tools = tools.as_array().unwrap();
+        assert_eq!(tools.len(), operation::Operation::ALL.len());
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let read = matches!(
+                name,
+                "get_belief"
+                    | "list_beliefs"
+                    | "list_patterns"
+                    | "get_contradictions"
+                    | "get_evidence"
+                    | "query_intervention"
+                    | "query_relevant"
+                    | "query_document"
+                    | "query_learning_context"
+                    | "get_learning_review"
+                    | "learning_capabilities"
+                    | "get_lesson_assessment"
+                    | "lesson_assessment_history"
+                    | "explain_belief"
+                    | "pending_experiences"
+                    | "get_experience"
+                    | "experience_history"
+            );
+            let append = matches!(
+                name,
+                "insert_belief"
+                    | "insert_pattern"
+                    | "record_cause"
+                    | "record_support"
+                    | "record_contradiction"
+            );
+            let external = matches!(
+                name,
+                "query_relevant"
+                    | "query_document"
+                    | "query_learning_context"
+                    | "load_document"
+                    | "clear_document"
+                    | "insert_belief"
+                    | "review_experience"
+            );
+            assert_eq!(
+                tool["annotations"],
+                json!({
+                    "readOnlyHint": read, "destructiveHint": !read && !append,
+                    "idempotentHint": read, "openWorldHint": external
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn registered_operations_match_the_advertised_tools() {
         let advertised = tools_list();
         let names = advertised
@@ -766,6 +822,49 @@ mod admission_tests {
     }
 }
 
+// Mimir.McpAnnotations classifies the entire argument space, including
+// corrections, provider-backed queries and review candidates.
+fn tool_annotations(op: operation::Operation) -> Value {
+    use operation::Operation::*;
+    enum Effect {
+        Observe,
+        Append,
+        Change,
+    }
+    let (effect, external) = match op {
+        GetBelief
+        | ListBeliefs
+        | ListPatterns
+        | GetContradictions
+        | GetEvidence
+        | QueryIntervention
+        | GetLearningReview
+        | LearningCapabilities
+        | GetLessonAssessment
+        | LessonAssessmentHistory
+        | ExplainBelief
+        | PendingExperiences
+        | GetExperience
+        | ExperienceHistory => (Effect::Observe, false),
+        QueryRelevant | QueryDocument | QueryLearningContext => (Effect::Observe, true),
+        InsertPattern | RecordSupport | RecordCause | RecordContradiction => {
+            (Effect::Append, false)
+        }
+        InsertBelief => (Effect::Append, true),
+        LoadDocument | ClearDocument | ReviewExperience => (Effect::Change, true),
+        DeleteBelief | DeleteProject | DeletePattern | RecordDefeat | DecayAll
+        | SweepExpiredDefeated | AddEvidence | PropagateFrom | RecordExperience => {
+            (Effect::Change, false)
+        }
+    };
+    json!({
+        "readOnlyHint": matches!(effect, Effect::Observe),
+        "destructiveHint": matches!(effect, Effect::Change),
+        "idempotentHint": matches!(effect, Effect::Observe),
+        "openWorldHint": external,
+    })
+}
+
 fn tools_list() -> Value {
     let mut tools = json!([
         {
@@ -1054,6 +1153,9 @@ fn tools_list() -> Value {
     ]);
     tools.as_array_mut().unwrap().extend(learning::tools());
     for tool in tools.as_array_mut().unwrap() {
+        let op = operation::Operation::parse(tool["name"].as_str().unwrap())
+            .expect("every advertised tool must be registered");
+        tool["annotations"] = tool_annotations(op);
         tool["inputSchema"]["additionalProperties"] = json!(false);
     }
     tools

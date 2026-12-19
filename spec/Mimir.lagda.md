@@ -199,6 +199,7 @@ import Mimir.Judge
 import Mimir.Assessment
 import Mimir.SourceText
 import Mimir.ToolCatalog
+import Mimir.McpAnnotations
 import Mimir.Password
 import Mimir.ConfigurationIO
 import Mimir.Validation
