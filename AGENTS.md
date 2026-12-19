@@ -323,6 +323,11 @@ Verify the actual path and scope with `mcp get mimir`, then establish connectivi
 in the selected client. An error may involve credentials, environment or process
 startup; inspect the reported cause before changing registration or configuration.
 
+For Codex installations and upgrades, inspect the [three per-tool permissions](docs/claude-code-setup/INSTALL.md#codex-permissions-for-installations-and-upgrades)
+even when registration is already correct. Explain the scope of persistent writes
+and obtain authorization before enabling unattended calls. Preserve other tool
+policies and verify the effective permissions in a fresh client.
+
 ## Step 6 — Install the skill, guidance and startup reminder
 
 Follow [Agent setup](docs/claude-code-setup/INSTALL.md). Include this work in the
