@@ -2,7 +2,7 @@ use super::{config, state};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Local, LocalResult, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use mimir_notifications::{Digest, Notifier, Outcome};
-use std::{fmt::Write, path::Path};
+use std::{fmt::Write, future::Future, path::Path, time::Duration};
 use tokio_postgres::Client;
 
 #[derive(Clone, Copy, Default)]
@@ -107,15 +107,24 @@ pub async fn wait_for_delivery(configured: Option<NaiveTime>) -> Result<()> {
     let Some(configured) = configured else {
         return std::future::pending().await;
     };
-    let wake = next_delivery(Local::now(), configured)?;
-    let duration = wake
-        .signed_duration_since(Local::now())
-        .to_std()
-        .unwrap_or_default();
-    // This wake is derived only from the user's calendar setting. It is not
-    // a review polling interval, work deadline or retry delay.
-    tokio::time::sleep(duration).await;
-    Ok(())
+    wait_for_delivery_with(configured, Local::now, tokio::time::sleep).await
+}
+
+async fn wait_for_delivery_with<F: Future<Output = ()>>(
+    configured: NaiveTime,
+    now: impl Fn() -> DateTime<Local>,
+    mut sleep: impl FnMut(Duration) -> F,
+) -> Result<()> {
+    // Tokio timers can pause during system sleep. Keep the original deadline
+    // so waking after it triggers catch-up instead of scheduling tomorrow.
+    let deadline = next_delivery(now(), configured)?;
+    loop {
+        let remaining = deadline.signed_duration_since(now());
+        if remaining <= chrono::Duration::zero() {
+            return Ok(());
+        }
+        sleep(remaining.to_std()?.min(Duration::from_secs(60))).await;
+    }
 }
 
 async fn counts(client: &Client, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<Counts> {
@@ -262,6 +271,55 @@ pub async fn tick(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sleep_across_one_am_triggers_one_catch_up_within_a_minute_of_wake() {
+        use std::cell::Cell;
+
+        let day = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let clock = NaiveTime::from_hms_opt(1, 0, 0).unwrap();
+        let local = |h, m| {
+            Local
+                .from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap())
+                .single()
+                .unwrap()
+        };
+        let wall = Cell::new(local(0, 30));
+        let wake = local(8, 0);
+        let mut waits = 0;
+        wait_for_delivery_with(
+            clock,
+            || wall.get(),
+            |delay| {
+                waits += 1;
+                assert!(delay > Duration::ZERO && delay <= Duration::from_secs(60));
+                // The first timer expires normally. During the second, only
+                // wall time advances until the Mac resumes at 08:00.
+                let start = match waits {
+                    1 => wall.get(),
+                    2 => wake,
+                    _ => panic!("the original 01:00 deadline is already overdue"),
+                };
+                wall.set(start + delay);
+                std::future::ready(())
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!((wake..=wake + Duration::from_secs(60)).contains(&wall.get()));
+        let through = reporting_day(wall.get(), clock).unwrap().unwrap();
+        assert_eq!(through, day.pred_opt().unwrap());
+        assert_eq!(first_day(None, through).unwrap(), Some(through));
+        assert_eq!(
+            first_day(Some(&through.to_string()), through).unwrap(),
+            None
+        );
+        assert_eq!(
+            next_delivery(wall.get(), clock).unwrap().date_naive(),
+            day.succ_opt().unwrap()
+        );
+    }
 
     #[test]
     fn calendar_skips_missing_time_and_delivers_once_on_repeated_time() {

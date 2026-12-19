@@ -459,6 +459,7 @@ affect the evaluator’s decision. Both belong to the contract.
 - [Which service operations can a reviewer reach?](spec/Mimir/JudgeServiceBinding.lagda.md)
 - [Which versions of the learning contract can cooperate?](spec/Mimir/LearningCapabilities.lagda.md)
 - [Which advertised operation matches a requirement?](spec/Mimir/McpToolAdvertisement.lagda.md)
+- [What can an MCP tool call change?](spec/Mimir/McpAnnotations.lagda.md)
 
 ### Protecting local review state
 
