@@ -1,5 +1,13 @@
 # How are missing search vectors restored?
 
+Use the receipt scan of all eligible beliefs. Missing includes unusable,
+stale and conflicting vectors, even when their owner still has a row.
+Replace every selected owner's old rows in one transaction. Appending a
+correct row beside an incompatible one would leave the ambiguity intact.
+The post-write scan must close the backlog under the same encoder. Store-only
+protocol steps hide the evidence. The installation uses the actual snapshots
+on both sides and cannot substitute a more convenient set of receipts.
+
 Prepare missing vectors for the selected records. A vector generated for an
 earlier statement cannot be attached to a different statement just because its
 position is unchanged.
@@ -49,10 +57,10 @@ import Mimir.RetrievalRanking as Ranking
 import Mimir.DatabaseTransaction as DB
 import Mimir.Recovery as Recovery
 
-missing : Store.World → List UUID
-missing before = Ranking.unique (map Graph.BeliefValues.identity
-  (filterᵇ (λ belief → not (Ranking.member (Graph.BeliefValues.identity belief)
-    (map proj₁ (Store.World.beliefVectors before)))) (Store.beliefs before)))
+open import Data.Maybe using (nothing)
+open import Data.Product using (Σ)
+import Mimir.Purpose as App
+import Mimir.IndexAudit as Audit
 
 -- The indexing is association, not numeric identity or UUID order. Every
 -- selected belief has exactly its own nonempty prepared vector.
@@ -77,9 +85,25 @@ data Result : Set where
   reembedded : ℕ → Result
   needsDecision : Text → Text → Result
 
+Selection : List UUID → App.Snapshot → Set
+Selection selected s = Σ (List UUID) λ good → Σ (List App.Belief) λ bad →
+  Audit.Scan s (App.pool (App.Snp.store s) nothing) good bad ×
+  selected ≡ App.ids bad × Ranking.unique selected ≡ selected
+
 SameSelection : List UUID → Store.World → Set
-SameSelection selected before = Ranking.unique selected ≡ selected ×
-  (∀ id → Ranking.member id selected ≡ Ranking.member id (missing before))
+SameSelection selected before = Σ App.Snapshot λ s →
+  App.Snp.store s ≡ before × Selection selected s
+
+Restoration : List UUID → App.Snapshot → App.Snapshot → Set
+Restoration selected s t = Selection selected s × App.Snp.encoder s ≡ App.Snp.encoder t ×
+  (Σ (List UUID) (λ good → Audit.Scan t (App.pool (App.Snp.store t) nothing) good []))
+
+closed : ∀ {selected s t} → Restoration selected s t → App.Covered t nothing
+closed (_ , _ , _ , audit) = Audit.clean audit
+
+Verified : List UUID → Store.World → Store.World → Set
+Verified selected before after = Σ App.Snapshot λ s → Σ App.Snapshot λ t →
+  App.Snp.store s ≡ before × App.Snp.store t ≡ after × Restoration selected s t
 
 SourcesMatch : ∀ {ids} → PreparedVectors ids → Store.World → Set
 SourcesMatch none before = ⊤
@@ -89,10 +113,12 @@ SourcesMatch (prepared id ids source first rest remaining) before =
     (Store.beliefs before) × SourcesMatch remaining before
 
 selectedOnce : ∀ ids before → SameSelection ids before → Ranking.unique ids ≡ ids
-selectedOnce ids before (unique , members) = unique
+selectedOnce ids before (_ , _ , _ , _ , _ , _ , unique) = unique
 
 publish : ∀ {ids} → PreparedVectors ids → Store.World → Store.World
-publish material before = record before { beliefVectors = rows material ++ Store.World.beliefVectors before }
+publish {ids} material before = record before
+  { beliefVectors = rows material ++
+      filterᵇ (λ row → not (Ranking.member (proj₁ row) ids)) (Store.World.beliefVectors before) }
 
 beliefValuesUnchanged : ∀ ids (material : PreparedVectors ids) before →
   Store.nodes (publish material before) ≡ Store.nodes before
@@ -116,7 +142,7 @@ module Operation (ids : List UUID) (material : PreparedVectors ids) where
   Atomic : Store.World → ⊤ → Reply → Store.World → Set
   Atomic before tt (inj₁ _) after = after ≡ before
   Atomic before tt (inj₂ DB.aborted) after = after ≡ before
-  Atomic before tt (inj₂ DB.committed) after = (SameSelection ids before × SourcesMatch material before) ×
+  Atomic before tt (inj₂ DB.committed) after = (Verified ids before after × SourcesMatch material before) ×
     DB.Atomic before (publish material before) DB.committed after
 
   module R = Recovery Store.World ⊤ Result (λ _ → ⊤) (λ _ → Reply) Atomic

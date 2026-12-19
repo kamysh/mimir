@@ -577,8 +577,7 @@ impl crate::MimirService {
         review: &Review,
         expected_review_revision: i64,
     ) -> Result<ExperienceState> {
-        self.store
-            .review_experience(review, expected_review_revision)
+        self.review_supported_experience(review, expected_review_revision)
             .await
     }
     /// Prepare new belief material before committing the complete review.
@@ -612,7 +611,18 @@ impl crate::MimirService {
                 ..
             } = candidate
             {
-                if existing.contains(key) {
+                if let Some(id) = existing.get(key) {
+                    if !self.store.current_receipt(*id, content).await? {
+                        let provider = self.embeddings.as_ref().ok_or_else(|| {
+                            anyhow::anyhow!("Cannot repair a registered belief without an encoder")
+                        })?;
+                        let mut reply = provider.embed(std::slice::from_ref(content)).await?;
+                        ensure!(
+                            reply.len() == 1 && crate::usable_cosine_vector(&reply[0]),
+                            "Invalid replacement embedding"
+                        );
+                        materials.insert(key.clone(), (None, reply.remove(0)));
+                    }
                     continue;
                 }
                 // An already committed review cannot contain a new belief.
@@ -631,7 +641,7 @@ impl crate::MimirService {
                 let mut vectors = embedder.embed(std::slice::from_ref(content)).await
                     .map_err(|error| error.context("Review embedding preparation failed. No review changes were saved; explain the cause to the user, correct it and restart the request."))?;
                 ensure!(vectors.len() == 1, "The embedding provider returned the wrong number of vectors. No review changes were saved; correct the provider before resubmitting.");
-                materials.insert(key.clone(), (passage_id, vectors.remove(0)));
+                materials.insert(key.clone(), (Some(passage_id), vectors.remove(0)));
             }
         }
         self.store

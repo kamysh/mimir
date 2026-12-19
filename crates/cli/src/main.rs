@@ -481,6 +481,18 @@ async fn cmd_stats() -> Result<()> {
 
     println!("beliefs:  {:>6}", s.beliefs);
     println!("patterns: {:>6}", s.patterns);
+    match svc.embedding_coverage().await? {
+        None => println!("semantic index: unavailable (no encoder configured)"),
+        Some((_, 0)) => println!("semantic index: no eligible beliefs"),
+        Some((indexed, total)) => {
+            let state = if indexed == total {
+                "complete"
+            } else {
+                "impaired"
+            };
+            println!("semantic index: {state} ({indexed}/{total} eligible beliefs)");
+        }
+    }
     println!("edges");
     println!("  supports:    {:>6}", s.supports);
     println!("  defeats:     {:>6}", s.defeats);
@@ -664,6 +676,9 @@ fn note_semantic_search(status: &mimir_core::SemanticSearchStatus) {
     use mimir_core::SemanticSearchStatus as Status;
     match status {
         Status::Performed => {}
+        Status::Degraded => {
+            eprintln!("semantic search degraded. Some eligible beliefs lack current embeddings.")
+        }
         Status::NotNeeded { reason } => eprintln!("semantic search: {reason}"),
         Status::NotAvailable {
             reason,
@@ -957,9 +972,15 @@ async fn cmd_reembed() -> Result<()> {
              and re-run."
         );
     }
-    let svc = MimirService::connect(&cfg).await?;
-
-    let embedded = svc.reembed_missing().await?;
+    let embedded = if cfg
+        .embeddings
+        .as_ref()
+        .is_some_and(|e| e.backend == mimir_core::config::EmbeddingBackend::Local)
+    {
+        MimirService::restore_local_vectors(&cfg).await?
+    } else {
+        MimirService::connect(&cfg).await?.reembed_missing().await?
+    };
     println!("Embedded {embedded} beliefs.");
     Ok(())
 }
@@ -1138,6 +1159,9 @@ async fn cmd_hook_stop(project: Option<&str>) -> Result<()> {
 
 fn hook_status(status: &mimir_core::SemanticSearchStatus) -> String {
     match status {
+        mimir_core::SemanticSearchStatus::Degraded => {
+            "Semantic search degraded. Some eligible beliefs lack current embeddings.\n".into()
+        }
         mimir_core::SemanticSearchStatus::NotAvailable {
             reason,
             next_action,

@@ -1,4 +1,75 @@
-# What may Mimir do?
+# What must Mimir achieve?
+
+Start with [the eight application requirements](Mimir/Purpose.lagda.md).
+They govern the whole service history. Every operation below
+must contribute to a history satisfying `ApplicationCorrectness`. Release
+evidence must also meet `Evaluation`. A successful operation alone cannot
+certify either. The unit of conformance is an
+[service execution](Mimir/ServiceExecution.lagda.md). Each public call
+must follow its guarded request protocol and every transition must satisfy
+the commit, scheduling, delivery and reservation rules. A client cannot
+elect to check only the request protocol.
+
+## How the lower-level rules establish the requirements
+
+The old request inventory could accept a completed vector query with
+no eligible owner actually scored. It could also select exactly the same
+repair batch after every stored vector became unusable. See the
+[comparison and rejection proofs](Mimir/PurposeEvidence.lagda.md).
+The following derivations use a common service history.
+
+1. [Commit checks](Mimir/CommitAudit.lagda.md) traverse old claims,
+   procedures, sources, origins, grounds, edges and ledger versions.
+   Every surviving row needs a successor. Only an independently authorized
+   release excuses a missing one. Migrations have no such authority.
+2. [Receipt scanning](Mimir/IndexAudit.lagda.md) partitions every eligible
+   belief. An old identity does not exempt it. Consecutive backlog checks
+   prevent losing a previously good row under an unchanged encoder.
+3. [Acquisition](Mimir/CommitAudit.lagda.md) checks durable acknowledgements
+   and the actual publication of each requested candidate. Every source,
+   including historical backlog, participates in the
+   [service queue](Mimir/ServiceQueue.lagda.md).
+4. [Delivery](Mimir/SearchDelivery.lagda.md) checks a permutation of the
+   good rows before the cutoff. [Independent grading](Mimir/Workload.lagda.md)
+   counts credits against the ranked prefix for each frozen query.
+5. [Repair](Mimir/Reembedding.lagda.md) rechecks the backlog, text and
+   encoder before publishing replacements atomically. The queue theorem
+   rules out indefinite deferral under recurring authorized opportunities.
+6. [Retrieval](Mimir/RetrievalProtocol.lagda.md) now reports degraded or
+   unavailable service when only some or none of the pool was scored.
+   No match after ranking and no eligible knowledge remain distinct.
+7. [Request accounting](Mimir/ServiceMeter.lagda.md) charges retries,
+   provider delays, reads and decoding against one set of reservations.
+8. [Memory accounting](Mimir/ServiceMeter.lagda.md) combines concurrent
+   allocations at each change and derives peak and settled bounds.
+
+## What does the proof depend on?
+
+Read [everyExecution](Mimir/PublicGuarantees.lagda.md) for the universal statement and
+`ServiceExecution.evaluated` for the separate workload obligation.
+Follow [committed search rows](Mimir/SearchProjection.lagda.md) through
+[local inference](Mimir/SharedEncoder.lagda.md) and the
+[populated release trial](Mimir/SearchBudget.lagda.md).
+[Stable service](Mimir/StableService.lagda.md) constructs the local checks
+for arbitrary sequences of reads of a ready store. The proof of
+`paraphraseServed` extracts a completed nonlexical query from any passing
+evaluation.
+
+A release still needs an independently chosen profile, feasible budgets,
+frozen relevance labels, attested encoder receipts and complete measurements.
+[The execution proof](Mimir/Execution.lagda.md) follows fresh and reviewed
+beliefs from publication through changes in confidence to later scoring.
+[Queue turns](Mimir/DispatchOrder.lagda.md) determine the wait for repairs.
+[The workload checker](Mimir/Workload.lagda.md) runs the ranking algorithm
+on the frozen inputs before admitting a profile. A failing case rules out
+a passing replay. Every matching read must reproduce the prediction.
+The proof cannot assert that
+a particular model understands a paraphrase or that a provider responds
+within a particular number of milliseconds. Showing that all concrete
+operations supply the required evidence is the implementation correspondence
+obligation. A type-check alone cannot establish that claim.
+
+## What may Mimir do?
 
 Start with the purpose of a request and the state it may change. The application
 chooses whether to return information, seek correction, prepare a decision,
@@ -46,6 +117,14 @@ inventory questions.
 --   Mimir.Beta      — Phase 3: beliefs as Beta(α,β) (mean monotonicity, idempotence)
 --   Mimir.Session   — session-scoped project side channel for hook injection (#9)
 module Mimir where
+
+import Mimir.EncoderWindows
+import Mimir.Purpose
+open Mimir.Purpose public using (ApplicationCorrectness; Evaluation)
+import Mimir.PurposeEvidence
+import Mimir.StableService
+import Mimir.ReleaseEvidence
+import Mimir.SearchMaintenance
 
 import Mimir.ApplicationBehavior
 import Mimir.ReviewDecision
@@ -425,4 +504,11 @@ import Mimir.OperationalLifecycle
 
 import Mimir.Coverage
 import Mimir.OptionalLimit
+import Mimir.SearchProjection
+import Mimir.SharedEncoder
+import Mimir.SearchBudget
+import Mimir.ServiceExecution
+open Mimir.ServiceExecution public using (ServiceExecution)
+import Mimir.PublicGuarantees
+open Mimir.PublicGuarantees public using (everyExecution)
 ```

@@ -73,14 +73,16 @@ member : UUID → List UUID → Bool
 member id [] = false
 member id (x ∷ xs) = does (id ≟UUID x) ∨ member id xs
 
+-- Expose the accumulator so callers can prove preservation of distinct
+-- identifiers across the whole recursion, including a nonempty prefix.
+uniqueFrom : List UUID → List UUID → List UUID
+uniqueFrom seen [] = []
+uniqueFrom seen (x ∷ xs) with member x seen
+... | true = uniqueFrom seen xs
+... | false = x ∷ uniqueFrom (x ∷ seen) xs
+
 unique : List UUID → List UUID
-unique = go []
-  where
-  go : List UUID → List UUID → List UUID
-  go seen [] = []
-  go seen (x ∷ xs) with member x seen
-  ... | true = go seen xs
-  ... | false = x ∷ go (x ∷ seen) xs
+unique = uniqueFrom []
 
 sameMemory : Candidates.Memory → Candidates.Memory → Bool
 sameMemory a b = does (Candidates.memoryEqual a b)

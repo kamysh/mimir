@@ -357,8 +357,9 @@ mod tests {
             .await?
             .id;
         let read = service.with_retrieval("snapshot", Some(&project), async |client, rows| {
-            assert!(rows
-                .beliefs
+            let owners: Vec<_> = rows.beliefs.iter().map(|b| b.id).collect();
+            assert!(AgeStore::hydrate(client, &owners)
+                .await?
                 .iter()
                 .any(|b| b.content == "snapshot during provider"));
             let late = writer
@@ -500,7 +501,126 @@ mod tests {
             ids.iter().all(|id| !stored.contains(id)),
             "revoked batch published vectors"
         );
+        // The watcher owns independent repairs. Revoking the first job
+        // must not veto the second, or rewrite a later valid receipt.
+        let jobs = vec![(ids[0], "one".into()), (ids[1], "two".into())];
+        let replies = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let mut stale = jobs.clone();
+        stale[1].1 = "outdated".into();
+        assert_eq!(store.publish_repairs(&stale, &replies).await?, 0);
+        assert_eq!(store.publish_repairs(&jobs, &replies).await?, 1);
+        assert_eq!(store.publish_repairs(&jobs, &replies).await?, 0);
+        assert!(store.current_receipt(ids[1], "two").await?);
+        assert!(!store.list_embedded_belief_ids().await?.contains(&ids[0]));
         store.delete_belief(ids[1]).await?;
+        Ok(())
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn only_current_vectors_participate_in_search_and_coverage() -> Result<()> {
+        let config = isolation::fixture().database_config();
+        let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
+        let row = store
+            .insert_belief(&Belief::new_in_project(
+                "receipt source".into(),
+                0.8,
+                0.7,
+                format!("receipt-{}", Uuid::new_v4()),
+            )?)
+            .await?;
+        for mutation in [
+            "encoder_revision=NULL",
+            "encoder_revision='old'",
+            "input_digest='stale'",
+            "output_digest=NULL",
+            "embedding='[0,1]'",
+            "embedding='[0,0]', output_digest=encode(sha256(vector_send('[0,0]'::vector)),'hex')",
+        ] {
+            store.publish_current_vector(&row, &[1.0, 0.0]).await?;
+            assert!(store.current_receipt(row.id, &row.content).await?);
+            assert!(!store.current_receipt(row.id, "changed text").await?);
+            assert!(!store.missing_vectors().await?.contains_key(&row.id));
+            {
+                let client = store.client.lock().await;
+                let rank = || {
+                    store.rank_eligible_belief_vectors_on(
+                        &client,
+                        &[1.0, 0.0],
+                        std::slice::from_ref(&row),
+                    )
+                };
+                let owners = [row.id];
+                let compact = || store.rank_projection(&client, &[1.0, 0.0], &owners);
+                assert!(AgeStore::projection_current(&client).await?);
+                assert_eq!(compact().await?, vec![row.id]);
+                assert_eq!(rank().await?, vec![row.id]);
+                client
+                    .execute(
+                        &format!(
+                            "UPDATE public.belief_embeddings SET {mutation} WHERE belief_id=$1"
+                        ),
+                        &[&row.id],
+                    )
+                    .await?;
+                assert!(rank().await?.is_empty());
+                assert!(compact().await?.is_empty());
+            }
+            assert!(store.missing_vectors().await?.contains_key(&row.id));
+        }
+        store.delete_belief(row.id).await?;
+        Ok(())
+    }
+
+    #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+    #[tokio::test]
+    async fn projection_observes_graph_replacement_and_rollback() -> Result<()> {
+        let config = isolation::fixture().database_config();
+        let store = AgeStore::new(crate::db::connect(&config).await?, config.dbname)?;
+        let scope = Uuid::new_v4().to_string();
+        let row = store
+            .insert_belief(&Belief::new_in_project(
+                r#"projection 漢字 \ ""#.into(),
+                0.6,
+                0.8,
+                scope.clone(),
+            )?)
+            .await?;
+        store.publish_current_vector(&row, &[1., 0.]).await?;
+        store.update_belief_beta(row.id, 3., 1.).await?;
+        {
+            let mut client = store.client.lock().await;
+            let tx = client.transaction().await?;
+            assert!(AgeStore::projection_current(tx.client()).await?);
+            let loaded = AgeStore::hydrate(tx.client(), &[row.id]).await?;
+            assert_eq!(loaded[0].content, row.content);
+            assert_eq!(loaded[0].probability.value(), 0.75);
+            // Simulate a session that predates the projection.
+            tx.query(
+                &format!(
+                    "SELECT * FROM ag_catalog.cypher('{}',$$ MATCH (n:Belief {{id:'{}'}})
+                SET n.content='changed' RETURN n.id $$) AS (id text)",
+                    store.graph_name, row.id
+                ),
+                &[],
+            )
+            .await?;
+            assert!(!AgeStore::projection_current(tx.client()).await?);
+            AgeStore::sync_search(tx.client()).await?;
+            assert!(AgeStore::projection_current(tx.client()).await?);
+            assert!(store
+                .rank_projection(tx.client(), &[1., 0.], &[row.id])
+                .await?
+                .is_empty());
+            tx.rollback().await?;
+            assert!(AgeStore::projection_current(&client).await?);
+            assert_eq!(
+                store.rank_projection(&client, &[1., 0.], &[row.id]).await?,
+                vec![row.id]
+            );
+        }
+        store.delete_belief(row.id).await?;
+        assert!(AgeStore::projection_current(&*store.client.lock().await).await?);
         Ok(())
     }
 

@@ -214,7 +214,18 @@ async fn belief_search_applies_the_count_after_ranking_all_eligible_vectors() ->
     let zero = service
         .seed_legacy_belief_in_project("zero vector", 0.5, 0.5, &term, MemoryType::Fact)
         .await?;
-    store.insert_belief_embedding(zero.id, &[0.0, 0.0]).await?;
+    ensure!(store
+        .insert_belief_embedding(zero.id, &[0.0, 0.0])
+        .await
+        .is_err());
+    // Reproduce a corrupt legacy row without weakening the publication API.
+    mimir_core::db::connect(&config.database)
+        .await?
+        .execute(
+            "INSERT INTO belief_embeddings(belief_id,embedding) VALUES($1,'[0,0]')",
+            &[&zero.id],
+        )
+        .await?;
     let service =
         service.with_embedding_provider(Box::new(StaticEmbedding(Some(vec![vec![1.0, 0.0]]))));
 
@@ -224,7 +235,9 @@ async fn belief_search_applies_the_count_after_ranking_all_eligible_vectors() ->
         &json!({"context": term, "project": term}),
     )
     .await?;
-    ensure!(all["semantic_search"]["status"] == "performed");
+    // This pool contains an eligible zero vector. Returning a plausible
+    // top hit must never hide the missing score, even with a cutoff of one.
+    ensure!(all["semantic_search"] == json!({"status":"degraded"}));
     ensure!(all["beliefs"].as_array().map(Vec::len) == Some(21));
     ensure!(all["beliefs"][0]["id"] == json!(target.id));
     for scope in [Some(term.as_str()), None] {
@@ -236,6 +249,19 @@ async fn belief_search_applies_the_count_after_ranking_all_eligible_vectors() ->
         ensure!(bounded["beliefs"] == json!([all["beliefs"][0]]));
         ensure!(bounded["semantic_search"] == all["semantic_search"]);
     }
+    // Replacing the zero vector with one from another dimension must
+    // also degrade safely instead of aborting the PostgreSQL transaction.
+    store
+        .insert_belief_embedding(zero.id, &[1.0, 0.0, 0.0])
+        .await?;
+    let args = json!({"context":term, "project":term});
+    let incompatible = handle_tool_call(&service, "query_relevant", &args).await?;
+    ensure!(incompatible == all);
+    store.insert_belief_embedding(zero.id, &[0.0, 1.0]).await?;
+    let complete = handle_tool_call(&service, "query_relevant", &args).await?;
+    ensure!(complete["semantic_search"]["status"] == "performed");
+    ensure!(complete["beliefs"].as_array().map(Vec::len) == Some(22));
+    ensure!(complete["beliefs"][0]["id"] == json!(target.id));
     Ok(())
 }
 
@@ -248,6 +274,18 @@ async fn belief_search_explains_unavailable_semantics_and_keeps_lexical_matches(
     let belief = service
         .seed_legacy_belief_in_project(&term, 0.6, 0.5, &term, MemoryType::Fact)
         .await?;
+    let online = MimirService::connect(&config)
+        .await?
+        .with_embedding_provider(Box::new(StaticEmbedding(Some(vec![vec![1.0, 0.0]]))));
+    let missing = handle_tool_call(
+        &online,
+        "query_relevant",
+        &json!({"context":term, "project":term}),
+    )
+    .await?;
+    ensure!(missing["semantic_search"]["status"] == "unavailable");
+    ensure!(missing["semantic_search"]["cause"] == "missing_index");
+    ensure!(missing["beliefs"][0]["id"] == json!(belief.id));
     for response in [
         Some(vec![]),
         Some(vec![vec![1.0], vec![1.0]]),

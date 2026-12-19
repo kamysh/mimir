@@ -4,6 +4,7 @@ version = "4.0.0"
 edition = "2021"
 
 [dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 kryzhen = { git = "https://github.com/kamysh/kryzhen", tag = "v2.0.3" }
 include_dir = "0.7.4"
 tokio-postgres = { version = "0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
@@ -21,7 +22,8 @@ tokio = { version = "1.53.3", features = ["full"] }
 tracing = "0.1.44"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 indicatif = "0.17.11"
-tract-onnx = "0.21.19"
+tract-onnx = "=0.22.5"
+tract-linalg = { version = "=0.22.5", features = ["multithread-mm"] }
 tokenizers = { version = "0.21.4", default-features = false, features = ["fancy-regex"] }
 
 [dev-dependencies]

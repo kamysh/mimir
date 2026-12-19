@@ -12,7 +12,9 @@ Distinguish misspelling a tool from passing malformed arguments to a known tool.
 first case should point the caller back to discovery. The second should explain the
 offending fields. `Diagnostic` preserves the distinction before execution. `Success`
 then ties a projected value to the named, decoded operation through `successWitness`
-and `successHasSource`.
+and `successHasSource`. The service round also binds the original request
+identity and arguments. Reusing a successful answer from another round
+would leave the request state or the committed transition unmatched.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -36,6 +38,7 @@ import Mimir.ToolCatalog as T
 import Mimir.McpEnvelope as Envelope
 import Mimir.PublicRequest as Request
 import Mimir.ApplicationProtocol as Application
+import Mimir.ServiceExecution as ServiceRun
 import Mimir.ApplicationStore as Store
 import Mimir.GraphMutationProtocol as Mutation
 import Mimir.GraphReadProtocol as GraphRead
@@ -151,7 +154,7 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
       Handled identityValue name raw before [] (inj₁ (invalidArguments fault)) before
 
     executed : ∀ tool request events result after → lookup name ≡ just tool → D.readTool tool raw ≡ inj₂ request →
-      A.GuardedRuns (A.startRequest identityValue name raw request) before events after result →
+      ServiceRun.Bound environment request (A.startRequest identityValue name raw request) before events after result →
       Handled identityValue name raw before events (finish result) after
 
 
@@ -164,7 +167,7 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
       result : A.Result
       named : lookup name ≡ just tool
       decoded : D.readTool tool raw ≡ inj₂ request
-      execution : A.GuardedRuns (A.startRequest identityValue name raw request) before events after result
+      execution : ServiceRun.Bound environment request (A.startRequest identityValue name raw request) before events after result
       projected : finish result ≡ inj₂ value
 
   data Success (identityValue : Envelope.Identity) (name : Envelope.Text) (raw : V.Value)
@@ -181,4 +184,10 @@ module Run (environment : Application.Environment) (format : Encoding.Formatting
     Success identityValue name raw before events value after
   successHasSource identityValue name raw before events value after proof =
     successWitness identityValue name raw before events (inj₂ value) value after proof refl
+
+  serviceCall : ∀ {id name raw old events value new} →
+    Success id name raw old events value new →
+    Σ Request.Request λ request → Σ A.Result λ result →
+      ServiceRun.Bound environment request (A.startRequest id name raw request) old events new result
+  serviceCall (executed _ _ _ op) = Operation.request op , Operation.result op , Operation.execution op
 ```

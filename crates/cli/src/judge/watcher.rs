@@ -16,6 +16,47 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 // of additional recovery detection delay. Never expires a running operation.
 const DATABASE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
+struct VectorRepair(tokio::task::JoinHandle<()>);
+
+impl VectorRepair {
+    fn start(path: Option<PathBuf>) -> Self {
+        Self(tokio::spawn(async move {
+            let mut impaired = false;
+            loop {
+                let result = match config::load(path.as_deref()) {
+                    Ok(settings) => {
+                        mimir_core::MimirService::maintain_local_vectors(&settings.core).await
+                    }
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(n) => {
+                        if n > 0 {
+                            eprintln!("Restored {n} missing or stale belief vectors.");
+                        }
+                        impaired = false;
+                    }
+                    Err(error) => {
+                        if !impaired {
+                            eprintln!(
+                                "Semantic index impaired. Automatic recovery will retry. {error:#}"
+                            );
+                        }
+                        impaired = true;
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        }))
+    }
+}
+
+impl Drop for VectorRepair {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[derive(Default)]
 struct DatabaseEpisode {
     reported: bool,
@@ -231,6 +272,9 @@ pub(super) async fn run(config: Option<PathBuf>, state_dir: Option<PathBuf>) -> 
         }
     };
     let mut mailbox = super::mailbox::Mailbox::start(owner);
+    // Recovery has its own clock. A quiet review inbox must not suspend
+    // it and a burst of review events must not launch duplicate workers.
+    let _repair = VectorRepair::start(config.clone());
     let mut _mail = super::notification::start_worker(config.clone(), state_dir.clone(), false);
     let mut retry = match signal(SignalKind::hangup()) {
         Ok(signal) => signal,
