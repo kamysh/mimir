@@ -408,6 +408,7 @@ impl AgeStore {
                 let stmt = format!("candidate_b_{}", id.simple());
                 let sql = format!("PREPARE {stmt}(agtype) AS SELECT * FROM ag_catalog.cypher('{g}', $$ CREATE (n:Belief {{id:$id,content:$content,project:$project,created_at:$created_at,last_activated_at:$last_activated_at,memory_type:$memory_type,probability:0.5,confidence:0.0,alpha:1.0,beta:1.0,alpha0:1.0,beta0:1.0}}) RETURN n.id $$,$1) AS (id ag_catalog.agtype)");
                 age_execute(tx.client(), &stmt, &sql, &args).await?;
+                Self::sync_search(tx.client()).await?;
             }
             Candidate::Pattern {
                 situation,
@@ -428,7 +429,17 @@ impl AgeStore {
         Ok(())
     }
     pub(crate) async fn superseded_in(tx: &Transaction<'_>) -> Result<HashSet<Uuid>> {
-        Ok(overlay(&Self::active_reviews(tx).await?).1)
+        // Project only active supersessions in the caller's snapshot. Quoted
+        // evidence and feedback can dwarf the identities by orders of magnitude.
+        let rows = tx
+            .query(
+                "SELECT DISTINCT r.belief_id FROM public.mimir_retirements r
+            JOIN public.mimir_experiences e ON e.id=r.experience_id
+            AND e.review_revision=r.revision AND e.revision=r.source_revision",
+                &[],
+            )
+            .await?;
+        rows.iter().map(|r| Ok(r.try_get(0)?)).collect()
     }
 
     pub async fn learning_overlay(&self) -> Result<(HashMap<Uuid, (f64, f64)>, HashSet<Uuid>)> {
@@ -577,38 +588,20 @@ impl AgeStore {
         tx.commit().await?;
         Ok(result)
     }
-    pub async fn review_experience(
-        &self,
-        review: &Review,
-        expected: i64,
-    ) -> Result<ExperienceState> {
-        self.review_experience_inner(review, expected, None).await
-    }
-
     pub(crate) async fn existing_belief_candidates(
         &self,
         experience_id: Uuid,
-    ) -> Result<HashSet<String>> {
+    ) -> Result<HashMap<String, Uuid>> {
         let client = self.client.lock().await;
-        Ok(client.query("SELECT candidate_key FROM mimir_review_candidates WHERE experience_id=$1 AND kind='belief' AND NOT retired", &[&experience_id]).await?
-            .into_iter().map(|row| row.get(0)).collect())
+        Ok(client.query("SELECT candidate_key,node_id FROM mimir_review_candidates WHERE experience_id=$1 AND kind='belief' AND NOT retired", &[&experience_id]).await?
+            .into_iter().map(|row| (row.get(0),row.get(1))).collect())
     }
 
     pub(crate) async fn review_supported_experience(
         &self,
         review: &Review,
         expected: i64,
-        materials: &HashMap<String, (Uuid, Vec<f32>)>,
-    ) -> Result<ExperienceState> {
-        self.review_experience_inner(review, expected, Some(materials))
-            .await
-    }
-
-    async fn review_experience_inner(
-        &self,
-        review: &Review,
-        expected: i64,
-        materials: Option<&HashMap<String, (Uuid, Vec<f32>)>>,
+        materials: &HashMap<String, (Option<Uuid>, Vec<f32>)>,
     ) -> Result<ExperienceState> {
         review
             .validate()
@@ -677,26 +670,43 @@ impl AgeStore {
                 &review.candidates,
             )
             .await?;
-        if let Some(materials) = materials {
+        {
             for candidate in &review.candidates {
                 if let Candidate::Belief {
                     key,
+                    content,
                     supporting_passage_id,
                     ..
                 } = candidate
                 {
                     if existing.contains(key) {
+                        let id = candidate_ids[key];
+                        let row = self
+                            .get_belief_on(tx.client(), id)
+                            .await?
+                            .ok_or_else(|| anyhow::anyhow!("Missing registered belief"))?;
+                        ensure!(&row.content == content, "Registered belief text changed");
+                        if !self.has_receipt(tx.client(), id, content).await? {
+                            let (_, vector) = materials.get(key).ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "Belief lost its embedding during review. Retry the review."
+                                )
+                            })?;
+                            self.write_vector(tx.client(), id, content, vector).await?;
+                        }
                         continue;
                     }
                     let (passage, embedding) = materials.get(key).ok_or_else(|| anyhow::anyhow!(
                         "New belief '{key}' has no prepared embedding and supporting passage. No review changes were saved; select an indexed supporting passage and resubmit."))?;
-                    ensure!(Some(*passage) == *supporting_passage_id, "The prepared source does not match the selected passage; no review changes were saved.");
+                    ensure!(passage == supporting_passage_id, "The prepared source does not match the selected passage; no review changes were saved.");
                     self.publish_belief_material_on(
                         tx.client(),
                         candidate_ids[key],
                         Some(&current.experience.project),
+                        content,
                         embedding,
-                        *passage,
+                        passage
+                            .ok_or_else(|| anyhow::anyhow!("New candidate requires a passage"))?,
                     )
                     .await?;
                 }
@@ -880,11 +890,8 @@ impl AgeStore {
         }
         let updates =
             crate::inference::InferenceEngine::new().recompute(&downstream, &edges, &external)?;
-        for (id, (a, b)) in updates {
-            tx.query(&self.update_belief_beta_sql(id, a, b)?, &[])
-                .await?;
-        }
-        Ok(())
+        let changes: Vec<_> = updates.into_iter().map(|(id, (a, b))| (id, a, b)).collect();
+        self.update_beliefs_beta_on(tx.client(), &changes).await
     }
 }
 fn validate_targets(

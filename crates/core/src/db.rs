@@ -86,21 +86,7 @@ async fn apply_migrations(client: &mut Client, migrations: &[kryzhen::Migration]
     Ok(())
 }
 
-/// Open a single tokio-postgres connection.
-///
-/// tokio-postgres handles SslMode::Prefer natively: it sends an SSLRequest and
-/// falls back to plaintext if the server declines TLS. This requires passing
-/// the TLS connector directly to `cfg.connect()` — deadpool commits the
-/// connector type before the SSLRequest exchange, breaking Prefer fallback.
-async fn open(
-    cfg: &DatabaseConfig,
-) -> Result<(
-    Client,
-    tokio_postgres::Connection<
-        tokio_postgres::Socket,
-        postgres_native_tls::TlsStream<tokio_postgres::Socket>,
-    >,
-)> {
+fn connection_config(cfg: &DatabaseConfig) -> tokio_postgres::Config {
     let mut pg_cfg = tokio_postgres::Config::new();
     pg_cfg.host(&cfg.host);
     pg_cfg.port(cfg.port);
@@ -126,17 +112,51 @@ async fn open(
         }
     });
 
+    pg_cfg
+}
+
+/// Open a single tokio-postgres connection.
+///
+/// tokio-postgres handles SslMode::Prefer natively: it sends an SSLRequest and
+/// falls back to plaintext if the server declines TLS. This requires passing
+/// the TLS connector directly to `cfg.connect()` — deadpool commits the
+/// connector type before the SSLRequest exchange, breaking Prefer fallback.
+async fn open(
+    cfg: &DatabaseConfig,
+) -> Result<(
+    Client,
+    tokio_postgres::Connection<
+        tokio_postgres::Socket,
+        postgres_native_tls::TlsStream<tokio_postgres::Socket>,
+    >,
+)> {
     let tls = crate::tls::connector(
         &cfg.ssl_mode,
         cfg.ssl_root_cert.as_deref(),
         cfg.ssl_client_cert.as_deref(),
         cfg.ssl_client_key.as_deref(),
     )?;
-    Ok(pg_cfg.connect(tls).await?)
+    Ok(connection_config(cfg).connect(tls).await?)
 }
 
 pub async fn connect(cfg: &DatabaseConfig) -> Result<Client> {
-    let (client, conn) = open(cfg).await?;
+    use futures_util::future::Either;
+    // Only an explicitly plaintext connection without certificate options
+    // can omit building a TLS context. All other combinations go through
+    // connector(), including invalid combinations that it must reject.
+    let (client, conn) = if cfg.ssl_mode == SslMode::Disable
+        && cfg.ssl_root_cert.is_none()
+        && cfg.ssl_client_cert.is_none()
+        && cfg.ssl_client_key.is_none()
+    {
+        let (client, conn) = connection_config(cfg)
+            .connect(tokio_postgres::NoTls)
+            .await?;
+        (client, Either::Left(conn))
+    } else {
+        let (client, conn) = open(cfg).await?;
+        (client, Either::Right(conn))
+    };
     let task = tokio::spawn(async move {
         if let Err(e) = conn.await {
             tracing::error!("postgres connection error: {e}");

@@ -1,3 +1,13 @@
+# What happens to existing vectors?
+
+Keep the old values intact. An owner alone cannot attest to the source
+text, encoder revision or output. Store the encoder name and digests of
+the exact UTF-8 input and PostgreSQL vector bytes with each publication.
+A missing receipt or any mismatch enters repair. Guessing a version for
+an old vector could silently mix models. Recomputing once costs time but
+does not falsely certify an old row. Never send stored text to a hosted
+service automatically.
+
 # Which migration identities and changes belong together?
 
 Identify the ordered changes shipped together. A server with an older history
@@ -33,7 +43,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 data Migration : Set where
   initial searchPath beliefEmbeddings evidenceEdges betaBeliefs learningLedger
     reviewCandidates assessments itemOwners postgresItemAllocation reviewWorkEvents
-    postgresExperienceIDs failedReviewTranscripts reviewRepairCases : Migration
+    postgresExperienceIDs failedReviewTranscripts reviewRepairCases embeddingReceipts searchProjection : Migration
 
 name : Migration → String
 name initial = "initial"
@@ -49,6 +59,8 @@ name postgresItemAllocation = "postgres-item-allocation"
 name reviewWorkEvents = "review-work-events"
 name postgresExperienceIDs = "postgres-experience-ids"
 name failedReviewTranscripts = "failed-review-transcripts"
+name searchProjection = "search-projection"
+name embeddingReceipts = "embedding-receipts"
 name reviewRepairCases = "review-repair-cases"
 
 requires : Migration → List Migration
@@ -65,12 +77,14 @@ requires postgresItemAllocation = itemOwners ∷ []
 requires reviewWorkEvents = postgresItemAllocation ∷ []
 requires postgresExperienceIDs = reviewWorkEvents ∷ []
 requires failedReviewTranscripts = postgresExperienceIDs ∷ []
+requires searchProjection = embeddingReceipts ∷ learningLedger ∷ []
+requires embeddingReceipts = beliefEmbeddings ∷ []
 requires reviewRepairCases = reviewWorkEvents ∷ []
 
 manifest : List Migration
 manifest = initial ∷ searchPath ∷ beliefEmbeddings ∷ evidenceEdges ∷
   betaBeliefs ∷ learningLedger ∷ reviewCandidates ∷ assessments ∷ itemOwners ∷
-  postgresItemAllocation ∷ reviewWorkEvents ∷ postgresExperienceIDs ∷ failedReviewTranscripts ∷ reviewRepairCases ∷ []
+  postgresItemAllocation ∷ reviewWorkEvents ∷ postgresExperienceIDs ∷ failedReviewTranscripts ∷ reviewRepairCases ∷ embeddingReceipts ∷ searchProjection ∷ []
 
 -- The executable lifecycle is MigrationDriver. The former untyped state
 -- table was removed because it conflated queued rollback with acknowledgement

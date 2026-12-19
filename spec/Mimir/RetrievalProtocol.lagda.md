@@ -8,7 +8,11 @@ positive. The search only reads stored beliefs and their links.
 
 ## Report what was searched
 
-The report distinguishes `performed`, `not_needed` because there were no
+Only a score for every eligible owner allows `performed`. A nonempty proper
+subset gives `degraded`. No scored owner in a nonempty pool gives
+`unavailable` with cause `missing_index`. Compare identities before ranking,
+since returning five results says nothing about how many were scored.
+The other outcomes are `not_needed` because there were no
 eligible beliefs, and `unavailable` with a cause, explanation, and suggested
 next action. An unavailable semantic search can still return useful lexical
 and graph results. For example, a configured provider that returns a zero
@@ -53,7 +57,7 @@ import Mimir.RetrievalRanking as R
 -- equivalent to a completed search with no matches, and must survive every
 -- later lexical/graph/evidence step into the public response.
 data UnavailableCause : Set where
-  notConfigured unsupportedContent providerFailure invalidProviderReply : UnavailableCause
+  notConfigured unsupportedContent providerFailure invalidProviderReply missingIndex : UnavailableCause
 
 record Unavailable : Set where
   constructor unavailable
@@ -62,8 +66,49 @@ record Unavailable : Set where
     reason nextAction : Text
 
 data SemanticStatus : Set where
-  performed noEligibleBeliefs : SemanticStatus
+  performed partialIndex noEligibleBeliefs : SemanticStatus
   notAvailable : Unavailable → SemanticStatus
+
+open import Mimir.UUIDGroups using (_≟UUID_)
+open import Data.List.Membership.Propositional using (_∈_)
+open import Data.List.Membership.DecPropositional _≟UUID_ using (_∈?_)
+open import Data.List.Relation.Unary.Any using (here; there)
+open import Relation.Nullary using (Dec; yes; no; ¬_)
+open import Data.Empty using (⊥-elim)
+
+noScores : Unavailable
+noScores = unavailable missingIndex
+  (toList "No eligible belief has a current usable vector.")
+  (toList "Check embedding service and repair progress.")
+
+AllScored : List Graph.BeliefValues → List UUID → Set
+AllScored bs scored = ∀ b → b ∈ bs → Graph.BeliefValues.identity b ∈ scored
+
+checkScores : ∀ bs scored → Dec (AllScored bs scored)
+checkScores [] scored = yes (λ b ())
+checkScores (b ∷ bs) scored with Graph.BeliefValues.identity b ∈? scored
+... | no absent = no (λ all → absent (all b (here refl)))
+... | yes found with checkScores bs scored
+...   | no gap = no (λ all → gap (λ c m → all c (there m)))
+...   | yes rest = yes λ { _ (here refl) → found ; c (there m) → rest c m }
+
+coverage : List Graph.BeliefValues → List UUID → SemanticStatus
+coverage bs [] = notAvailable noScores
+coverage bs is@(_ ∷ _) with checkScores bs is
+... | yes _ = performed
+... | no _ = partialIndex
+
+performedCovers : ∀ bs is → coverage bs is ≡ performed → AllScored bs is
+performedCovers bs [] ()
+performedCovers bs is@(_ ∷ _) eq with checkScores bs is
+... | yes proof = proof
+... | no _ = ⊥-elim (impossible eq)
+  where
+  impossible : ¬ (partialIndex ≡ performed)
+  impossible ()
+
+scopedScores : List Graph.BeliefValues → List UUID → List UUID
+scopedScores bs = filterᵇ (λ i → R.member i (map Graph.BeliefValues.identity bs))
 
 record Report (A : Set) : Set where
   constructor report
@@ -397,7 +442,7 @@ nodes.
   advance (vectorQuery r retired all token v) (inj₁ error) = failed error
   advance (vectorQuery r retired all token v) (inj₂ vector) =
     seeded r retired all token
-      (filterᵇ (λ id → R.member id (map Graph.BeliefValues.identity all)) vector) performed
+      (scopedScores all vector) (coverage all (scopedScores all vector))
   advance (closure c id seeds) (inj₁ error) = failed error
   advance (closure c id seeds) (inj₂ links) =
     finish (record c { matched = Batch.expand c (id ∷ seeds) links })

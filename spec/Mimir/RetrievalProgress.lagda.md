@@ -139,7 +139,7 @@ module Walk (unicode : R.Unicode) (P : ℕ → State → Set)
   vector n r rs bs ts v = read vectorRead λ
     { (inj₁ msg) m _ → error m msg
     ; (inj₂ vs) m _ → rank m r rs bs ts
-      (filterᵇ (λ i → R.member i (map G.BeliefValues.identity bs)) vs) performed }
+      (scopedScores bs vs) (coverage bs (scopedScores bs vs)) }
 
   resumePlan : ∀ n r rs bs ts x → ∀ m → n ≡ m → P m (resume r rs bs ts x)
   resumePlan n r rs bs ts (inj₁ why) m _ = rank m r rs bs ts [] (notAvailable why)

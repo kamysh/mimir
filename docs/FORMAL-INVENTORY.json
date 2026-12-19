@@ -4685,6 +4685,32 @@
       "specification_status": "behavior-defined"
     },
     {
+      "path": "crates/core/migrations/016_search_projection.sql",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "database_effects",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/MigrationSchema.lagda.md",
+        "spec/Mimir/MigrationScriptBinding.lagda.md",
+        "spec/Mimir/SearchProjection.lagda.md"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
+      "path": "crates/core/migrations/015_embedding_receipts.sql",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "database_effects",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/MigrationSchema.lagda.md",
+        "spec/Mimir/MigrationScriptBinding.lagda.md",
+        "spec/Mimir/EncoderWindows.lagda.md"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
       "path": "crates/core/migrations/014_review_repair_cases.sql",
       "definitions": [],
       "status": "unmapped",
@@ -5453,6 +5479,32 @@
         "spec/Mimir/DocumentLoading.lagda.md"
       ],
       "specification_status": "behavior-defined-and-aggregate-checked"
+    },
+    {
+      "path": "crates/core/src/embed/loader.rs",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "application_protocol",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/SharedEncoder.lagda.md",
+        "spec/Mimir/EncoderWindows.lagda.md"
+      ],
+      "specification_status": "behavior-defined-and-aggregate-checked",
+      "implementation_receipt": "docs/RUST-CONFORMANCE.md"
+    },
+    {
+      "path": "crates/core/src/embed/shared.rs",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "application_protocol",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/SharedEncoder.lagda.md",
+        "spec/Mimir/SearchBudget.lagda.md"
+      ],
+      "specification_status": "behavior-defined-and-aggregate-checked",
+      "implementation_receipt": "docs/RUST-CONFORMANCE.md"
     },
     {
       "path": "crates/core/src/embed.rs",

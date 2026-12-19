@@ -1,6 +1,6 @@
 mod conformance;
 mod learning;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use chrono::DateTime;
 use pgvector::Vector;
 use std::collections::{HashMap, HashSet};
@@ -450,6 +450,8 @@ const CHUNK_RETURN_COLUMNS: &str = r#"AS (
 // ---------------------------------------------------------------------------
 
 pub struct AgeStore {
+    encoder: String,
+    dimension: Option<i32>,
     client: Arc<Mutex<Client>>,
     /// AGE graph name — equals the PostgreSQL database name from config.
     graph_name: String,
@@ -490,6 +492,8 @@ impl AgeStore {
             graph_name
         );
         Ok(Self {
+            encoder: "external".to_owned(),
+            dimension: None,
             client: Arc::new(Mutex::new(client)),
             graph_name,
         })
@@ -583,7 +587,7 @@ impl AgeStore {
         );
 
         age_execute(client, &stmt, &prepare, &agtype_json).await?;
-        Ok(())
+        Self::sync_search(client).await
     }
 
     /// Publish one prepared belief with its vector and source reference. The
@@ -604,6 +608,7 @@ impl AgeStore {
             tx.client(),
             belief.id,
             belief.project.as_deref(),
+            &belief.content,
             embedding,
             passage_id,
         )
@@ -617,6 +622,7 @@ impl AgeStore {
         client: &Client,
         belief_id: Uuid,
         project: Option<&str>,
+        encoded_text: &str,
         embedding: &[f32],
         passage_id: Uuid,
     ) -> Result<()> {
@@ -628,7 +634,7 @@ impl AgeStore {
                 message,
             )
         };
-        ensure!(!embedding.is_empty() && embedding.iter().all(|component| component.is_finite()),
+        ensure!(crate::usable_cosine_vector(embedding),
             "The embedding is empty or contains invalid numbers. No belief was saved; correct the embedding provider before retrying.");
         let passage = self.get_chunk_by_id_on(client, passage_id).await?
             .ok_or_else(|| refused(Code::MissingReference, "The selected supporting passage is no longer indexed. Use query_document to find a supporting passage and resubmit its existing id. No belief was saved."))?;
@@ -650,12 +656,15 @@ impl AgeStore {
         if !indexed {
             return Err(refused(Code::MissingEvidence, "The selected passage has no indexed embedding. Reload its document before resubmitting; no belief was saved.").into());
         }
-        let vector = Vector::from(embedding.to_vec());
-        client
-            .execute(
-                "INSERT INTO public.belief_embeddings(belief_id,embedding) VALUES($1,$2)",
-                &[&belief_id, &vector],
-            )
+        let current = self
+            .get_belief_on(client, belief_id)
+            .await?
+            .context("Belief disappeared during publication")?;
+        ensure!(
+            current.content == encoded_text,
+            "Belief changed during publication."
+        );
+        self.write_vector(client, belief_id, encoded_text, embedding)
             .await?;
         // A cited source is recorded without inventing numerical evidence.
         // Zero mass leaves both the supplied probability and later recomputation unchanged.
@@ -710,6 +719,7 @@ $$) AS (ok ag_catalog.agtype)"#
             &[&id],
         )
         .await?;
+        Self::sync_search(tx.client()).await?;
         self.recompute_learning(tx, None, affected).await?;
         Ok(true)
     }
@@ -839,6 +849,7 @@ $$) AS (ok ag_catalog.agtype)"#
              $$, $1) AS (ok agtype)"
         );
         age_execute(client, &stmt_del, &prepare_del, &agtype_json).await?;
+        Self::sync_search(client).await?;
 
         // Also purge Pattern nodes tagged with the same project.
         let stmt_pat = format!("age_delproj_pat_{}", Uuid::new_v4().simple());
@@ -973,12 +984,160 @@ $$) AS (id ag_catalog.agtype)"#
                 bail!("belief {} not found", id);
             }
         }
+        Self::sync_search(client).await
+    }
+
+    async fn sync_search(client: &Client) -> Result<()> {
+        client
+            .query_one("SELECT public.mimir_sync_search()", &[])
+            .await?;
         Ok(())
+    }
+
+    // A pre-upgrade session may still write via AGE. Never use a projection
+    // with a missing, deleted or replaced graph tuple in this snapshot.
+    pub(crate) async fn projection_current(client: &Client) -> Result<bool> {
+        Ok(client
+            .query_one(
+                "SELECT NOT EXISTS (SELECT FROM public.mimir_vertices v
+            FULL JOIN public.mimir_search s USING(vertex)
+            WHERE s.location IS DISTINCT FROM v.location OR s.version IS DISTINCT FROM v.version)",
+                &[],
+            )
+            .await?
+            .get(0))
+    }
+
+    // Stream one snapshot in graph order. Compute the same pgvector distance
+    // while reading each admitted row, then release the text immediately.
+    pub(crate) async fn search_entries(
+        &self,
+        client: &Client,
+        project: Option<&str>,
+        retired: &HashSet<Uuid>,
+        terms: &[&str],
+        query: Option<&[f32]>,
+    ) -> Result<Vec<crate::SearchEntry>> {
+        use futures_util::TryStreamExt;
+        let ids: Vec<_> = retired.iter().copied().collect();
+        let dims = query.map(|v| v.len() as i32);
+        let vector = query.map(|v| Vector::from(v.to_vec()));
+        let params: [&(dyn tokio_postgres::types::ToSql + Sync); 5] =
+            [&project, &ids, &self.encoder, &dims, &vector];
+        let stream = client
+            .query_raw(
+                "SELECT s.belief_id,content,memory_type,alpha,beta,
+            CASE WHEN alpha IS NULL OR beta IS NULL THEN properties->>'probability' END,
+            CASE WHEN alpha IS NULL OR beta IS NULL THEN properties->>'confidence' END,
+            b.distance
+            FROM public.mimir_search s LEFT JOIN LATERAL (
+                SELECT embedding <=> $5 AS distance FROM public.belief_embeddings
+                WHERE belief_id=s.belief_id AND encoder_revision=$3 AND verified_dims=$4
+                  AND input_digest=s.digest OFFSET 0
+            ) b ON true
+            WHERE ($1::text IS NULL OR project IS NULL OR project=$1)
+            AND memory_type IS DISTINCT FROM 'working' AND NOT s.belief_id=ANY($2)
+            ORDER BY location",
+                params,
+            )
+            .await?;
+        tokio::pin!(stream);
+        let mut entries = Vec::new();
+        while let Some(r) = stream.try_next().await? {
+            let (a, b) = (
+                r.try_get::<_, Option<f64>>(3)?,
+                r.try_get::<_, Option<f64>>(4)?,
+            );
+            let (alpha, beta) = match (a, b) {
+                (Some(x), Some(y)) => (x, y),
+                _ => {
+                    let (x, y) = crate::graph::prior_from(
+                        r.try_get::<_, &str>(5)?.parse()?,
+                        r.try_get::<_, &str>(6)?.parse()?,
+                    );
+                    (a.unwrap_or(x), b.unwrap_or(y))
+                }
+            };
+            entries.push(crate::SearchEntry {
+                id: r.try_get(0)?,
+                hits: crate::SearchEntry::hits(r.try_get(1)?, terms),
+                distance: r.try_get(7)?,
+                memory_type: r
+                    .try_get::<_, Option<&str>>(2)?
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or_default(),
+                probability: Probability::new(crate::graph::beta_mean(alpha, beta))?,
+            });
+        }
+        Ok(entries)
+    }
+
+    pub(crate) async fn hydrate(client: &Client, ids: &[Uuid]) -> Result<Vec<Belief>> {
+        let rows=client.query("SELECT belief_id::text AS id,content,
+            properties->>'probability' AS probability,properties->>'confidence' AS confidence,
+            properties->>'alpha' AS alpha,properties->>'beta' AS beta,
+            properties->>'alpha0' AS alpha0,properties->>'beta0' AS beta0,
+            properties->>'created_at' AS created_at,properties->>'last_activated_at' AS last_activated_at,
+            memory_type,project FROM unnest($1::uuid[]) WITH ORDINALITY t(owner,pos)
+            JOIN public.mimir_search ON belief_id=owner ORDER BY pos",&[&ids]).await?;
+        ensure!(rows.len() == ids.len(), "inconsistent search projection");
+        rows.iter().map(belief_from_row).collect()
+    }
+
+    #[cfg(test)]
+    async fn rank_projection(
+        &self,
+        client: &Client,
+        query: &[f32],
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>> {
+        let mut rows = self
+            .search_entries(client, None, &HashSet::new(), &[], Some(query))
+            .await?;
+        rows.retain(|row| ids.contains(&row.id));
+        Ok(crate::SearchEntry::ranked(&rows))
     }
 
     pub async fn list_beliefs(&self) -> Result<Vec<Belief>> {
         let client = self.client.lock().await;
         self.list_beliefs_on(&client).await
+    }
+
+    /// Only the existence of an eligible row crosses the provider boundary.
+    pub(crate) async fn has_eligible_on(
+        &self,
+        client: &Client,
+        project: Option<&str>,
+        superseded: &HashSet<Uuid>,
+    ) -> Result<bool> {
+        // One current row is sufficient to authorize provider work.
+        // Only a negative answer needs a check for unprojected vertices.
+        let excluded: Vec<_> = superseded.iter().copied().collect();
+        let found: bool = client
+            .query_one(
+                "SELECT EXISTS(SELECT FROM public.mimir_search s
+            CROSS JOIN LATERAL (SELECT version,location FROM public.mimir_vertices
+               WHERE vertex=s.vertex OFFSET 0) v
+            WHERE ($1::text IS NULL OR s.project IS NULL OR s.project=$1)
+            AND s.memory_type IS DISTINCT FROM 'working' AND NOT s.belief_id=ANY($2)
+            AND s.version=v.version AND s.location=v.location)",
+                &[&project, &excluded],
+            )
+            .await?
+            .get(0);
+        if found || Self::projection_current(client).await? {
+            return Ok(found);
+        }
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM ag_catalog.cypher('{}', $$
+          MATCH (n:Belief) RETURN n.id, n.project, n.memory_type
+          $$) AS (id text, project text, memory_type text)
+          WHERE ($1::text IS NULL OR project IS NULL OR project=$1)
+            AND memory_type IS DISTINCT FROM 'working'
+            AND NOT (id::uuid=ANY($2)))",
+            self.graph_name
+        );
+        Ok(client.query_one(&sql, &[&project, &excluded]).await?.get(0))
     }
 
     pub(crate) async fn list_beliefs_on(&self, client: &Client) -> Result<Vec<Belief>> {
@@ -2033,29 +2192,117 @@ $$) AS (ok ag_catalog.agtype)"#
     // Belief embeddings (vector half of hybrid query_relevant)
     // -----------------------------------------------------------------------
 
-    async fn missing_vectors_on(
-        &self,
-        client: &Client,
-    ) -> Result<std::collections::BTreeMap<Uuid, String>> {
-        let existing: HashSet<Uuid> = client
-            .query("SELECT belief_id FROM public.belief_embeddings", &[])
-            .await?
-            .into_iter()
-            .map(|r| r.get(0))
-            .collect();
-        let mut missing = std::collections::BTreeMap::new();
-        for belief in self.list_beliefs_on(client).await? {
-            if !existing.contains(&belief.id) {
-                ensure!(
-                    missing.insert(belief.id, belief.content).is_none(),
-                    "Duplicate belief identity."
-                );
+    pub(crate) fn configure_encoder(&mut self, cfg: &crate::config::EmbeddingsConfig) {
+        use crate::config::EmbeddingBackend;
+        self.encoder = match cfg.backend {
+            EmbeddingBackend::Local => {
+                self.dimension = Some(crate::embed::LOCAL_DIM as i32);
+                "BAAI/bge-base-en-v1.5/windows-mean-v1".to_owned()
             }
-        }
-        Ok(missing)
+            EmbeddingBackend::Voyage => format!("voyage/{}", cfg.model),
+            EmbeddingBackend::OpenAi => format!("openai/{}", cfg.model),
+        };
     }
 
-    pub(crate) async fn missing_vectors(&self) -> Result<std::collections::BTreeMap<Uuid, String>> {
+    // Both ranking and repair use this predicate. NULL receipts belong to
+    // the pre-receipt schema and must never be inferred from current settings.
+    const CURRENT: &'static str = "b.encoder_revision=$3 AND vector_norm(b.embedding)>0
+        AND ($4::int IS NULL OR vector_dims(b.embedding)=$4)
+        AND b.input_digest=encode(sha256(convert_to(c.content,'UTF8')),'hex')
+        AND b.output_digest=encode(sha256(vector_send(b.embedding)),'hex')";
+
+    pub(crate) async fn current_receipt(&self, id: Uuid, text: &str) -> Result<bool> {
+        let client = self.client.lock().await;
+        self.has_receipt(&client, id, text).await
+    }
+
+    async fn has_receipt(&self, client: &Client, id: Uuid, text: &str) -> Result<bool> {
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM public.belief_embeddings b,
+            (SELECT $2::text content) c WHERE b.belief_id=$1 AND {})",
+            Self::CURRENT
+        );
+        Ok(client
+            .query_one(&sql, &[&id, &text, &self.encoder, &self.dimension])
+            .await?
+            .get(0))
+    }
+
+    pub(crate) fn accepts_vector(&self, vector: &[f32]) -> bool {
+        crate::usable_cosine_vector(vector)
+            && self
+                .dimension
+                .is_none_or(|size| size as usize == vector.len())
+    }
+
+    async fn write_vector(
+        &self,
+        client: &Client,
+        id: Uuid,
+        text: &str,
+        vector: &[f32],
+    ) -> Result<()> {
+        ensure!(
+            self.accepts_vector(vector),
+            "Invalid vector for configured encoder."
+        );
+        client.execute("INSERT INTO public.belief_embeddings
+            (belief_id,embedding,encoder_revision,input_digest,output_digest)
+            VALUES ($1,$2,$3,encode(sha256(convert_to($4,'UTF8')),'hex'),encode(sha256(vector_send($2)),'hex'))
+            ON CONFLICT (belief_id) DO UPDATE SET embedding=EXCLUDED.embedding,
+                encoder_revision=EXCLUDED.encoder_revision,input_digest=EXCLUDED.input_digest,
+                output_digest=EXCLUDED.output_digest",
+            &[&id, &Vector::from(vector.to_vec()), &self.encoder, &text]).await?;
+        Ok(())
+    }
+
+    // Only outstanding inputs cross the database boundary. Order by the
+    // durable vertex sequence, independently of the planner's scan order.
+    async fn outstanding_on(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        selected: Option<&[Uuid]>,
+    ) -> Result<(usize, Vec<(Uuid, String)>)> {
+        let excluded: Vec<_> = Self::superseded_in(tx).await?.into_iter().collect();
+        let sql = format!(
+            "SELECT c.id, CASE WHEN {} THEN NULL ELSE c.content END
+             FROM (SELECT identity::uuid AS id, content, seq::bigint AS seq
+               FROM ag_catalog.cypher('{}', $$
+               MATCH (n:Belief) RETURN n.id,n.content,n.memory_type,id(n)
+               $$) AS (identity text,content text,kind text,seq text)
+               WHERE kind IS DISTINCT FROM 'working' AND NOT (identity::uuid=ANY($1))
+                 AND ($2::uuid[] IS NULL OR identity::uuid=ANY($2))) c
+             LEFT JOIN public.belief_embeddings b ON b.belief_id=c.id ORDER BY c.seq",
+            Self::CURRENT,
+            self.graph_name
+        );
+        let rows = tx
+            .query(
+                &sql,
+                &[&excluded, &selected, &self.encoder, &self.dimension],
+            )
+            .await?;
+        let mut seen = HashSet::new();
+        let mut pending = Vec::new();
+        for row in rows {
+            let id: Uuid = row.try_get(0)?;
+            ensure!(seen.insert(id), "Duplicate belief identity.");
+            if let Some(text) = row.try_get::<_, Option<String>>(1)? {
+                pending.push((id, text));
+            }
+        }
+        Ok((seen.len(), pending))
+    }
+
+    async fn inventory_on(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+    ) -> Result<(usize, std::collections::BTreeMap<Uuid, String>)> {
+        let (total, pending) = self.outstanding_on(tx, None).await?;
+        Ok((total, pending.into_iter().collect()))
+    }
+
+    pub(crate) async fn repair_queue(&self) -> Result<Vec<(Uuid, String)>> {
         let mut client = self.client.lock().await;
         let tx = client
             .build_transaction()
@@ -2063,7 +2310,56 @@ $$) AS (ok ag_catalog.agtype)"#
             .read_only(true)
             .start()
             .await?;
-        let missing = self.missing_vectors_on(tx.client()).await?;
+        let (_, jobs) = self.outstanding_on(&tx, None).await?;
+        tx.commit().await?;
+        Ok(jobs)
+    }
+
+    pub(crate) async fn publish_repairs(
+        &self,
+        jobs: &[(Uuid, String)],
+        vectors: &[Vec<f32>],
+    ) -> Result<usize> {
+        ensure!(jobs.len() == vectors.len(), "Wrong repair response length.");
+        let mut client = self.client.lock().await;
+        let tx = locked_learning_transaction(&mut client).await?;
+        let ids: Vec<_> = jobs.iter().map(|j| j.0).collect();
+        let mut pending: std::collections::HashMap<_, _> = self
+            .outstanding_on(&tx, Some(&ids))
+            .await?
+            .1
+            .into_iter()
+            .collect();
+        let mut count = 0;
+        for ((id, text), vector) in jobs.iter().zip(vectors) {
+            if pending.remove(id).as_ref() == Some(text) {
+                self.write_vector(tx.client(), *id, text, vector).await?;
+                ensure!(
+                    self.has_receipt(tx.client(), *id, text).await?,
+                    "Repair verification failed."
+                );
+                count += 1;
+            }
+        }
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    pub(crate) async fn missing_vectors(&self) -> Result<std::collections::BTreeMap<Uuid, String>> {
+        Ok(self.inventory().await?.1)
+    }
+
+    pub(crate) async fn inventory(
+        &self,
+    ) -> Result<(usize, std::collections::BTreeMap<Uuid, String>)> {
+        let mut client = self.client.lock().await;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let missing = self.inventory_on(&tx).await?;
         tx.commit().await?;
         Ok(missing)
     }
@@ -2074,8 +2370,12 @@ $$) AS (ok ag_catalog.agtype)"#
     ) -> Result<usize> {
         let mut client = self.client.lock().await;
         let tx = locked_learning_transaction(&mut client).await?;
-        let mut missing = self.missing_vectors_on(tx.client()).await?;
-        for (id, text, _) in prepared {
+        let mut missing = self.inventory_on(&tx).await?.1;
+        for (id, text, vector) in prepared {
+            ensure!(
+                crate::usable_cosine_vector(vector) && vector.len() == prepared[0].2.len(),
+                "Invalid or inconsistent backfill vectors."
+            );
             ensure!(
                 missing.remove(id).as_ref() == Some(text),
                 "Backfill selection changed. Retry from the beginning."
@@ -2085,13 +2385,13 @@ $$) AS (ok ag_catalog.agtype)"#
             missing.is_empty(),
             "Backfill selection grew. Retry from the beginning."
         );
-        for (id, _, vector) in prepared {
-            let changed=tx.execute("INSERT INTO public.belief_embeddings (belief_id, embedding) VALUES ($1,$2) ON CONFLICT DO NOTHING",&[id,&Vector::from(vector.clone())]).await?;
-            ensure!(
-                changed == 1,
-                "Vector already filled. Rolling back the backfill."
-            );
+        for (id, text, vector) in prepared {
+            self.write_vector(tx.client(), *id, text, vector).await?;
         }
+        ensure!(
+            self.inventory_on(&tx).await?.1.is_empty(),
+            "Receipt verification failed. Rolling back the backfill."
+        );
         tx.commit().await.map_err(|error| {
             if error.as_db_error().is_some() {
                 anyhow::Error::new(error).context("PostgreSQL rejected the backfill commit.")
@@ -2102,19 +2402,37 @@ $$) AS (ok ag_catalog.agtype)"#
         Ok(prepared.len())
     }
 
+    pub(crate) async fn publish_current_vector(
+        &self,
+        source: &Belief,
+        vector: &[f32],
+    ) -> Result<()> {
+        ensure!(
+            crate::usable_cosine_vector(vector),
+            "Invalid belief vector."
+        );
+        let mut client = self.client.lock().await;
+        let tx = locked_learning_transaction(&mut client).await?;
+        let Some(current) = self.get_belief_on(tx.client(), source.id).await? else {
+            return Ok(());
+        };
+        ensure!(
+            current.content == source.content,
+            "Belief changed before embedding publication."
+        );
+        self.write_vector(tx.client(), source.id, &source.content, vector)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Insert or replace the embedding for a belief.
     pub async fn insert_belief_embedding(&self, belief_id: Uuid, embedding: &[f32]) -> Result<()> {
-        let vec = Vector::from(embedding.to_vec());
-        let client = self.client.lock().await;
-        client
-            .execute(
-                "INSERT INTO public.belief_embeddings (belief_id, embedding) \
-                 VALUES ($1, $2) \
-                 ON CONFLICT (belief_id) DO UPDATE SET embedding = EXCLUDED.embedding",
-                &[&belief_id, &vec],
-            )
-            .await?;
-        Ok(())
+        let source = self
+            .get_belief(belief_id)
+            .await?
+            .context("Unknown belief")?;
+        self.publish_current_vector(&source, embedding).await
     }
 
     /// Delete embedding rows for the given belief IDs. No-op if `ids` is empty.
@@ -2162,18 +2480,24 @@ $$) AS (ok ag_catalog.agtype)"#
         &self,
         client: &Client,
         query_vec: &[f32],
-        eligible_ids: &[Uuid],
+        beliefs: &[Belief],
     ) -> Result<Vec<Uuid>> {
+        let ids: Vec<_> = beliefs.iter().map(|b| b.id).collect();
+        let texts: Vec<_> = beliefs.iter().map(|b| b.content.as_str()).collect();
         let vec = Vector::from(query_vec.to_vec());
+        let sql = format!(
+            "SELECT b.belief_id FROM unnest($1::uuid[], $2::text[]) c(id,content)
+             JOIN public.belief_embeddings b ON b.belief_id=c.id WHERE {}
+             ORDER BY b.embedding <=> $5, b.belief_id",
+            Self::CURRENT
+        );
         let rows = client
             .query(
-                "SELECT belief_id FROM public.belief_embeddings \
-                 WHERE belief_id = ANY($2) AND vector_norm(embedding) > 0.0 \
-                 ORDER BY embedding <=> $1",
-                &[&vec, &eligible_ids],
+                &sql,
+                &[&ids, &texts, &self.encoder, &(query_vec.len() as i32), &vec],
             )
             .await?;
-        Ok(rows.iter().map(|row| row.get("belief_id")).collect())
+        Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
     /// Cosine nearest-neighbour search over chunk_embeddings, returning (chunk_id, similarity).

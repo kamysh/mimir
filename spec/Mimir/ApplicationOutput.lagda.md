@@ -76,12 +76,14 @@ module Project (environment : Application.Environment) (format : Encoding.Format
     failure : A.Result → Projection
 
   unavailableCause : Retrieval.UnavailableCause → Text
+  unavailableCause Retrieval.missingIndex = toList "missing_index"
   unavailableCause Retrieval.notConfigured = toList "not_configured"
   unavailableCause Retrieval.unsupportedContent = toList "unsupported_content"
   unavailableCause Retrieval.providerFailure = toList "provider_failure"
   unavailableCause Retrieval.invalidProviderReply = toList "invalid_provider_reply"
 
   semanticSearch : Retrieval.SemanticStatus → V.Value
+  semanticSearch Retrieval.partialIndex = object (("status" , V.string (toList "degraded")) ∷ [])
   semanticSearch Retrieval.performed = object (("status" , V.string (toList "performed")) ∷ [])
   semanticSearch Retrieval.noEligibleBeliefs = object
     (("status" , V.string (toList "not_needed")) ∷

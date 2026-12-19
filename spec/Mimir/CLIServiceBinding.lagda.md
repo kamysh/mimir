@@ -5,7 +5,10 @@ read. Embedding a second query in a hook risks returning records excluded by the
 main path.
 
 A hook and an interactive search request the same scoped beliefs.
-Use the same service decision.
+A receipt identifies the service round, including the request, its
+observed events, its answer and the states on both sides. The projection
+lemmas recover that round for every executed command and hook. A local
+query cannot report a successful but unscored answer independently.
 
 Separate queries would make the visible set depend on the entry
 point.
@@ -25,7 +28,7 @@ open import Data.Bool using (Bool)
 open import Data.List using (List; []; _∷_)
 open import Data.Maybe using (just)
 open import Data.Nat using (ℕ)
-open import Data.Product using (_,_)
+open import Data.Product using (_,_; Σ)
 open import Data.Sum using (inj₁; inj₂)
 open import Data.Unit using (tt)
 open import Relation.Binary.PropositionalEquality using (_≡_)
@@ -33,6 +36,7 @@ open import Mimir.Text using (Text)
 import Mimir.CLI as CLI
 import Mimir.HookProtocol as Hook
 import Mimir.ApplicationProtocol as Application
+import Mimir.ServiceExecution as ServiceRun
 import Mimir.ApplicationStore as Store
 import Mimir.PublicEncoding as Encoding
 import Mimir.ConfigurationSchema as Config
@@ -53,7 +57,7 @@ module Bound (conversion : Library.Contract) (environment : Application.Environm
     module H = Hook.Run environment
       using (Effect; module P; Reply; connect; currentDirectory; execute; gitTopLevel; parseJSON;
              readSessionFile; sessionEnvironment; stderr; stdinUTF8; stdout; writeSessionFile)
-    module A = Application.Run environment using (GuardedRuns; start)
+    module A = Application.Run environment using (start)
 
   -- Error display is an ordinary anyhow/terminal boundary. It does not turn
   -- a configuration or startup failure into a successful connection receipt.
@@ -65,7 +69,7 @@ module Bound (conversion : Library.Contract) (environment : Application.Environm
 
   data Receipt (migrations : M.Inputs) : (effect : C.Effect) → C.Reply effect → Store.World → Store.World → Set where
     connected : ∀ reply world → Connected migrations reply → Receipt migrations C.connect reply world world
-    executed : ∀ request before after events reply → A.GuardedRuns (A.start request) before events after reply →
+    executed : ∀ request before after events reply → ServiceRun.Bound environment request (A.start request) before events after reply →
       Receipt migrations (C.execute request) reply before after
     printed : ∀ line reply world → Receipt migrations (C.print line) reply world world
 
@@ -96,7 +100,7 @@ module Bound (conversion : Library.Contract) (environment : Application.Environm
 
   data HookReceipt (migrations : M.Inputs) : (effect : H.Effect) → H.Reply effect → Store.World → Store.World → Set where
     connected : ∀ reply world → Connected migrations reply → HookReceipt migrations H.connect reply world world
-    executed : ∀ request before after events reply → A.GuardedRuns (A.start request) before events after reply →
+    executed : ∀ request before after events reply → ServiceRun.Bound environment request (A.start request) before events after reply →
       HookReceipt migrations (H.execute request) reply before after
     stdin : ∀ reply world → HookReceipt migrations H.stdinUTF8 reply world world
     json : ∀ input world → HookReceipt migrations (H.parseJSON input) (hookInput input) world world
@@ -113,4 +117,14 @@ module Bound (conversion : Library.Contract) (environment : Application.Environm
     replied : ∀ effect next reply before middle events after value → HookReceipt migrations effect reply before middle →
       HookRuns migrations (next reply) middle events after value →
       HookRuns migrations (H.P.ask effect next) before ((effect , reply) ∷ events) after value
+
+  commandCall : ∀ {ms req reply old new} → Receipt ms (C.execute req) reply old new →
+    Σ (List (Application.Run.Event environment)) λ events →
+      ServiceRun.Bound environment req (A.start req) old events new reply
+  commandCall (executed _ _ _ events _ run) = events , run
+
+  hookCall : ∀ {ms req reply old new} → HookReceipt ms (H.execute req) reply old new →
+    Σ (List (Application.Run.Event environment)) λ events →
+      ServiceRun.Bound environment req (A.start req) old events new reply
+  hookCall (executed _ _ _ events _ run) = events , run
 ```

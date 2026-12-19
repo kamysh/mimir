@@ -18,6 +18,34 @@ use uuid::Uuid;
 // racing with the other test's temporary global belief.
 static PAGE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+struct FixtureEncoder;
+
+impl mimir_core::embed::EmbeddingProvider for FixtureEncoder {
+    fn embed<'a>(&'a self, texts: &'a [String]) -> mimir_core::embed::EmbedFuture<'a> {
+        Box::pin(async move { Ok(texts.iter().map(|t| vec![1.0, t.len() as f32]).collect()) })
+    }
+}
+
+// Reviews exercise actual atomic publication, including an indexed source.
+// The fixture owns both the source and its project cleanup.
+async fn indexed_passage(project: &str, statement: &str) -> Uuid {
+    let cfg = isolation::fixture().database_config();
+    let store = AgeStore::new(db::connect(&cfg).await.unwrap(), cfg.dbname).unwrap();
+    let chunk = mimir_core::documents::DocumentChunk::new(
+        format!("{project}.md"),
+        vec![],
+        statement.to_owned(),
+        None,
+        Some(project.to_owned()),
+    );
+    let row = store.insert_document_chunk(&chunk).await.unwrap();
+    store
+        .insert_chunk_embedding(row.id, &[1.0, statement.len() as f32])
+        .await
+        .unwrap();
+    row.id
+}
+
 async fn service() -> MimirService {
     MimirService::connect(&Config {
         database: isolation::fixture().database_config(),
@@ -199,7 +227,9 @@ fn review(e: &Experience) -> Review {
 #[tokio::test]
 async fn typed_assessments_replace_retract_and_preserve_legacy_probability() {
     use mimir_core::assessment::{Assessment, Axis, ItemKind, LearningItem, Prediction};
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("assessment-{}", Uuid::new_v4());
     let mut e = experience(&project);
     e.learning_items.push(LearningItem {
@@ -250,7 +280,9 @@ async fn typed_assessments_replace_retract_and_preserve_legacy_probability() {
         key: "lesson".into(),
         content: "30 minutes suffices under fixed scope".into(),
         memory_type: MemoryType::Experiential,
-        supporting_passage_id: None,
+        supporting_passage_id: Some(
+            indexed_passage(&project, "30 minutes suffices under fixed scope").await,
+        ),
     });
     r.assessments.push(Assessment {
         target: BeliefTarget::Candidate {
@@ -419,7 +451,9 @@ async fn typed_assessments_replace_retract_and_preserve_legacy_probability() {
 /// applies; it is not a claim about an LLM's later behavior.
 #[tokio::test]
 async fn offline_learning_scenario_matrix() {
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("learning-scenarios-{}", Uuid::new_v4());
     let foreign = format!("learning-scenarios-{}", Uuid::new_v4());
     let foreign_belief = svc
@@ -447,13 +481,14 @@ async fn offline_learning_scenario_matrix() {
             learning_items: vec![],
             source_records: vec![],
         };
+    let layout_source = indexed_passage(&project, lesson).await;
     let assess = |e: &Experience, verdict: Option<Verdict>| {
         let mut r = review(e);
         r.candidates.push(Candidate::Belief {
             key: "layout-lesson".into(),
             content: lesson.into(),
             memory_type: MemoryType::Experiential,
-            supporting_passage_id: None,
+            supporting_passage_id: Some(layout_source),
         });
         if let Some(verdict) = verdict {
             r.candidate_feedback.push(CandidateFeedback {
@@ -819,8 +854,61 @@ async fn learning_cycle_retry_revision_causal_projection_and_retraction() {
 }
 
 #[tokio::test]
+async fn candidate_publication_and_correction_require_a_current_embedding() {
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
+    let project = format!("learning-{}", Uuid::new_v4());
+    let e = svc
+        .create_experience(&experience(&project).with_identity(()))
+        .await
+        .unwrap()
+        .experience;
+    let mut r = review(&e);
+    let text = "restart stale keyboard process";
+    r.candidates.push(Candidate::Belief {
+        key: "lesson".into(),
+        content: text.into(),
+        memory_type: MemoryType::Experiential,
+        supporting_passage_id: Some(indexed_passage(&project, text).await),
+    });
+    let offline = service().await;
+    assert!(offline.review_experience(&r, 0).await.is_err());
+    assert!(svc
+        .list_beliefs(Some(&project))
+        .await
+        .unwrap()
+        .iter()
+        .all(|b| b.project.as_ref() != Some(&project)));
+    let initial = svc.review_experience(&r, 0).await.unwrap();
+    let id = initial.candidate_ids["lesson"];
+    let cfg = isolation::fixture().database_config();
+    let db = db::connect(&cfg).await.unwrap();
+    let valid = async || {
+        db.query_one("SELECT EXISTS(SELECT 1 FROM belief_embeddings WHERE belief_id=$1 AND encoder_revision IS NOT NULL AND input_digest=encode(sha256(convert_to($2,'UTF8')),'hex') AND output_digest=encode(sha256(vector_send(embedding)),'hex'))", &[&id,&text]).await.unwrap().get::<_,bool>(0)
+    };
+    assert!(valid().await);
+    db.execute(
+        "UPDATE belief_embeddings SET input_digest=NULL WHERE belief_id=$1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    r.rationale.push_str(" Rechecked after restart.");
+    assert!(offline.review_experience(&r, 1).await.is_err());
+    assert!(!valid().await);
+    let corrected = svc.review_experience(&r, 1).await.unwrap();
+    assert_eq!(corrected.review_revision, 2);
+    assert_eq!(corrected.candidate_ids["lesson"], id);
+    assert!(valid().await);
+    svc.delete_project(&project).await.unwrap();
+}
+
+#[tokio::test]
 async fn atomic_candidates_retry_retraction_and_observed_pattern_use() {
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("learning-{}", Uuid::new_v4());
     let e = experience(&project);
     let e = svc
@@ -829,12 +917,13 @@ async fn atomic_candidates_retry_retraction_and_observed_pattern_use() {
         .unwrap()
         .experience;
     let mut r = review(&e);
+    let restart_source = indexed_passage(&project, "restart stale keyboard process").await;
     r.candidates = vec![
         Candidate::Belief {
             key: "lesson".into(),
             content: "restart stale keyboard process".into(),
             memory_type: MemoryType::Experiential,
-            supporting_passage_id: None,
+            supporting_passage_id: Some(restart_source),
         },
         Candidate::Pattern {
             key: "procedure".into(),
@@ -881,7 +970,7 @@ async fn atomic_candidates_retry_retraction_and_observed_pattern_use() {
         key: "lesson".into(),
         content: "different claim".into(),
         memory_type: MemoryType::Experiential,
-        supporting_passage_id: None,
+        supporting_passage_id: Some(restart_source),
     };
     assert!(svc.review_experience(&altered, 1).await.is_err());
     assert_eq!(
@@ -935,7 +1024,9 @@ async fn atomic_candidates_retry_retraction_and_observed_pattern_use() {
 
 #[tokio::test]
 async fn source_correction_deactivates_candidate_support_without_deleting_identity() {
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("learning-{}", Uuid::new_v4());
     let e = experience(&project);
     let mut e = svc
@@ -948,7 +1039,7 @@ async fn source_correction_deactivates_candidate_support_without_deleting_identi
         key: "hypothesis".into(),
         content: "candidate may help".into(),
         memory_type: MemoryType::Fact,
-        supporting_passage_id: None,
+        supporting_passage_id: Some(indexed_passage(&project, "candidate may help").await),
     });
     r.candidate_feedback.push(CandidateFeedback {
         target: BeliefTarget::Candidate {
@@ -986,7 +1077,9 @@ async fn source_correction_deactivates_candidate_support_without_deleting_identi
 
 #[tokio::test]
 async fn rejected_candidate_review_rolls_back_node_and_acknowledgement() {
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("learning-{}", Uuid::new_v4());
     let e = experience(&project);
     let e = svc
@@ -999,7 +1092,7 @@ async fn rejected_candidate_review_rolls_back_node_and_acknowledgement() {
         key: "rolled-back".into(),
         content: "unique rollback candidate".into(),
         memory_type: MemoryType::Fact,
-        supporting_passage_id: None,
+        supporting_passage_id: Some(indexed_passage(&project, "unique rollback candidate").await),
     });
     r.feedback.push(Feedback {
         belief_id: Uuid::new_v4(),
@@ -1052,7 +1145,9 @@ async fn rejected_candidate_review_rolls_back_node_and_acknowledgement() {
 
 #[tokio::test]
 async fn deleting_candidate_recomputes_linked_belief_and_keeps_tombstone() {
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("learning-{}", Uuid::new_v4());
     let target = svc
         .seed_legacy_belief_in_project("downstream claim", 0.5, 0.0, &project, MemoryType::Fact)
@@ -1069,7 +1164,7 @@ async fn deleting_candidate_recomputes_linked_belief_and_keeps_tombstone() {
         key: "source".into(),
         content: "candidate source".into(),
         memory_type: MemoryType::Fact,
-        supporting_passage_id: None,
+        supporting_passage_id: Some(indexed_passage(&project, "candidate source").await),
     });
     r.candidate_feedback.push(CandidateFeedback {
         target: BeliefTarget::Candidate {
@@ -1734,12 +1829,13 @@ async fn postgres_item_fixture(svc: &MimirService, project: &str) -> (Experience
         .await
         .unwrap()
         .experience;
+    let passage = indexed_passage(project, "An estimate needs outcome evidence").await;
     let r = serde_json::from_value(serde_json::json!({
         "experience_id":e.id,"experience_revision":1,"reviewer":"postgres-item-fixture",
         "rationale":"Retain an estimate without inventing observed correctness",
         "extracted_items":[{"key":"estimate-1","kind":"estimate","source_ref":"event/1",
             "actor":"agent","statement":"I estimate 30 minutes.","conditions":"Unobserved"}],
-        "candidates":[{"kind":"belief","key":"lesson","content":"An estimate needs outcome evidence"}],
+        "candidates":[{"kind":"belief","key":"lesson","content":"An estimate needs outcome evidence","supporting_passage_id":passage}],
         "assessments":[{"target":{"candidate_key":"lesson"},"scope":"task","rubric":"observed-outcome",
             "correctness":{"value":null,"weight":0},"usefulness":{"value":null,"weight":0},
             "evidence_indices":[0],"item_keys":["estimate-1"],"rationale":"Outcome absent"}],
@@ -1750,8 +1846,12 @@ async fn postgres_item_fixture(svc: &MimirService, project: &str) -> (Experience
 
 #[tokio::test]
 async fn postgres_item_ids_isolate_keys_and_keep_concurrent_retries_stable() {
-    let svc = service().await;
-    let other = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
+    let other = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let project = format!("postgres-items-{}", Uuid::new_v4());
     let (e, r) = postgres_item_fixture(&svc, &project).await;
     let (a, b) = tokio::join!(svc.review_experience(&r, 0), other.review_experience(&r, 0));
@@ -1801,7 +1901,9 @@ async fn postgres_item_ids_isolate_keys_and_keep_concurrent_retries_stable() {
 
 #[tokio::test]
 async fn postgres_item_ids_roll_back_allocations_and_reject_invented_uuids() {
-    let svc = service().await;
+    let svc = service()
+        .await
+        .with_embedding_provider(Box::new(FixtureEncoder));
     let client = item_database_client().await;
     let project = format!("postgres-items-{}", Uuid::new_v4());
     let (e, mut r) = postgres_item_fixture(&svc, &project).await;

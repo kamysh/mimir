@@ -8,12 +8,20 @@ of zero, reject the request before loading the model. An absent size means
 all texts in one batch. A malformed object must never fall through to the
 normal database startup path.
 
-The parent sends the input while draining both output streams. Reading one
-stream to completion first could deadlock when the other pipe fills. One
-child per request costs startup time but isolates model failure. Even if
-the request is cancelled halfway through a download, the parent stops and
-reaps its own child and attempts to remove only the two partial downloads
-bearing that key. A completed child has no live process left to stop.
+The private command remains available to a caller that writes one JSON
+object. It forwards a job to the same [shared slot](SharedEncoder.lagda.md)
+as the CLI, watcher and MCP server. The internal service invocation
+`--mimir-local-embedding-service` acquires the exclusive owner lock before
+opening the two user-private queues. A losing starter exits without
+loading weights. A caller writes one request and closes its write half.
+The service sends one response. After 15 seconds without a job the
+owner exits, releasing the model, sockets and lock.
+
+Suppose two sessions submit a query and one disconnects. Killing the
+owner would also fail the other session. Close only the cancelled
+connection. The service owns its partial downloads. A lost connection
+permits a single retry while a definitive provider error ends the request.
+A retry never publishes anything from the interrupted attempt.
 
 For two input texts accept exactly two vectors of 768 finite components.
 A successful exit with one vector still fails the request. The child has no
@@ -21,11 +29,10 @@ database operation. Returning vectors leaves publication to the calling
 workflow. JSON decoding, finite component classification and operating
 system outcomes are input observations.
 
-A running client can outlive several installations. The identity that matters for a
-local embedding call is the worker paired with its parent session. Choosing whatever
-executable currently occupies the installation path would make the same query depend
-on the instant at which an unrelated upgrade finished. The initial routing rules
-also exclude work that should never load a model.
+A client launching a missing service must execute its own binary image.
+A compatible owner may already exist. In that case the protocol version,
+model revision and exact output contract decide reuse. An executable
+path alone cannot identify either the protocol or the loaded weights.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -40,16 +47,17 @@ open import Data.Nat using (ℕ; zero; suc; _≡ᵇ_)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text)
 
-data Invocation : Set where publicCommand privateWorker : Invocation
+data Invocation : Set where publicCommand privateWorker privateService : Invocation
 data Input : Set where
   malformed : Input
   request : List Text → Maybe ℕ → Maybe Text → Text → Input
 data Route : Set where
-  ordinary refused : Route
+  ordinary refused acquireOwner : Route
   load : List Text → Maybe ℕ → Maybe Text → Text → Route
 
 route : Invocation → Input → Route
 route publicCommand _ = ordinary
+route privateService _ = acquireOwner
 route privateWorker malformed = refused
 route privateWorker (request texts (just zero) cache key) = refused
 route privateWorker (request texts batch cache []) = refused
@@ -64,7 +72,7 @@ zeroNeverLoads texts cache key = refl
 data Outcome : Set where
   cancelled pipeError nonzeroExit invalidJSON : Outcome
   exited : List (List Bool) → Outcome
-data Action : Set where sendAndDrain stop wait removeTokenizerPart removeModelPart accept reject : Action
+data Action : Set where sendAndDrain disconnect retry accept reject : Action
 
 validRow : List Bool → Bool
 validRow row = (length row ≡ᵇ 768) ∧ all (λ b → b) row
@@ -75,17 +83,23 @@ decision n (exited rows) with (length rows ≡ᵇ n) ∧ all validRow rows
 ... | false = reject
 decision _ _ = reject
 
-settle : ℕ → Outcome → List Action
-settle n outcome = wait ∷ removeTokenizerPart ∷ removeModelPart ∷ decision n outcome ∷ []
-
 owned : ℕ → Outcome → List Action
-owned n cancelled = sendAndDrain ∷ stop ∷ settle n cancelled
-owned n pipeError = sendAndDrain ∷ stop ∷ settle n pipeError
-owned n outcome = sendAndDrain ∷ settle n outcome
+owned n cancelled = disconnect ∷ reject ∷ []
+owned n pipeError = disconnect ∷ retry ∷ []
+owned n outcome = decision n outcome ∷ []
 
-cancelReaps : ∀ n → owned n cancelled ≡
-  sendAndDrain ∷ stop ∷ wait ∷ removeTokenizerPart ∷ removeModelPart ∷ reject ∷ []
-cancelReaps n = refl
+attempt : ℕ → Outcome → Outcome → List Action
+attempt n pipeError next =
+  sendAndDrain ∷ disconnect ∷ retry ∷ sendAndDrain ∷ decision n next ∷ []
+attempt n first _ = sendAndDrain ∷ owned n first
+
+cancelIsLocal : ∀ n next → attempt n cancelled next ≡
+  sendAndDrain ∷ disconnect ∷ reject ∷ []
+cancelIsLocal n next = refl
+
+boundedRecovery : ∀ n next → attempt n pipeError next ≡
+  sendAndDrain ∷ disconnect ∷ retry ∷ sendAndDrain ∷ decision n next ∷ []
+boundedRecovery n next = refl
 ```
 
 ## Which version computes an embedding after an upgrade?
@@ -93,17 +107,17 @@ cancelReaps n = refl
 On Linux a client can keep the same MCP connection for days. Suppose its
 server started with version A. An installer replaces the executable with B
 while the connection stays open. The next local search in that session
-must still use A's private worker. A new connection started from the
-installed executable must use B throughout. This applies even when two
-distinct files carry the same version number. Image identity here means
-the executable the kernel loaded, independent of its name or version text.
+must still launch A if there is no compatible owner. A new session
+launches B when it needs to start the service. If the service is already
+running, both use the same slot. The laws below compare launches when
+a replacement is necessary. The slot rules govern reuse.
 
 Looking up the old filename can fail after replacement. Reopening the
 installation path could instead run B with A's private request format.
 Requiring every client to reconnect would interrupt work. Use the Linux
 process link /proc/self/exe directly at launch. Resolving the link into
 a string first can yield a deleted filename. Launching the link uses the
-running image and preserves the cancellation and reaping rules above.
+running image. The starter reaps that process when it exits.
 This requires an accessible process filesystem. If launching fails,
 surface the provider failure and keep the semantic search unavailable.
 Never retry with an unverified installed image or claim a lexical match

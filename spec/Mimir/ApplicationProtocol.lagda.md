@@ -92,6 +92,8 @@ import Mimir.DatabaseTransaction as DB
 import Mimir.Recovery as Recovery
 import Mimir.ReviewBeliefPreparation as ReviewMaterial
 import Mimir.Reembedding as Reembedding
+import Mimir.Purpose as App
+import Mimir.IndexAudit as Audit
 
 import Mimir.GraphPaths as Paths
 import Mimir.PublicEncoding as Encoding
@@ -142,6 +144,10 @@ databaseTextBefore (x ∷ xs) (y ∷ ys) with Char.toℕ x Nat.≡ᵇ Char.toℕ
 record Environment : Set where
   field
     database dimension : ℕ
+    -- Attested inference history is external evidence, fixed before a read.
+    encoder : App.Model
+    width : App.Model.dimension encoder ≡ dimension
+    receipts : Store.World → List App.Receipt
     embeddingsEnabled : Bool
     retirementGraceHours : Maybe Float
     -- RetrievalRanking fixes the score arithmetic for every environment.
@@ -157,6 +163,10 @@ record Environment : Set where
 
 module Run (environment : Environment) where
   open Environment environment
+
+  snapshot : Store.World → App.Snapshot
+  snapshot w = record { store = w ; encoder = encoder ; receipts = receipts w }
+
   module Delete = Deletion.Operation database calculation
   module Sweep = Delete.Batch
   module RelationRecovery (command : Mutation.Statement) = Mutation.StatementRecovery command
@@ -479,12 +489,12 @@ identifiers. The JSON encoder here is a trusted representation boundary.
   retrievalObserved w (Retrieval.refreshRows r x ids) (inj₂ rows) =
     rows ↭ Records.listBeliefs (Retrieval.Request.project r) nothing (Store.beliefs w)
   retrievalObserved w (Retrieval.vectorQuery r retired pool token q) (inj₂ ids) =
-    Σ (List RankedVector) (λ ordered →
-      (ordered ↭ filterᵇ eligible (Store.World.beliefVectors w)) ×
-      inOrder q ordered ≡ true × ids ≡ map proj₁ ordered × Ranking.unique ids ≡ ids)
-    where
-    eligible : RankedVector → Bool
-    eligible (id , v) = Ranking.member id (map Graph.BeliefValues.identity pool) B.∧ DocumentQuery.usableVector v
+    App.Compatible encoder q ×
+    Σ (List UUID) (λ good → Σ (List Graph.BeliefValues) (λ bad →
+      Audit.Scan (snapshot w) pool good bad × (good ↭ ids) ×
+      Σ (List RankedVector) (λ ordered →
+        (∀ pair → pair ∈ ordered → pair ∈ Store.World.beliefVectors w) ×
+        inOrder q ordered ≡ true × ids ≡ map proj₁ ordered × Ranking.unique ids ≡ ids)))
   retrievalObserved w (Retrieval.closure c id seeds) (inj₂ rows) =
     (∀ pair → pair ∈ rows → pair ∈ linkPairs w) × (∀ pair → pair ∈ linkPairs w → pair ∈ rows)
   retrievalObserved w (Retrieval.neighbors c project id seeds frontier next) (inj₂ rows) =
@@ -1744,9 +1754,10 @@ rollback after work has started.
       RequestStep (sweepEffect (Sweep.S.begin database)) state reply before before
     reembeddingNeedsInput : ∀ {state reason guidance before} →
       RequestStep reembedPreparationEffect state (Reembedding.needsInput reason guidance) before before
-    reembeddingPrepared : ∀ {state ids material before} → Reembedding.SameSelection ids before → Reembedding.SourcesMatch material before →
+    reembeddingPrepared : ∀ {state ids material before} → Reembedding.Selection ids (snapshot before) → Reembedding.SourcesMatch material before →
       RequestStep reembedPreparationEffect state (Reembedding.ready ids material) before before
     reembeddingCommit : ∀ {state ids material reply before after} →
+      (reply ≡ inj₂ DB.committed → Reembedding.Restoration ids (snapshot before) (snapshot after)) →
       Reembed.Atomic ids material before tt reply after →
       RequestStep (reembedCommitEffect ids material) state reply before after
     beliefWorkRevoked : ∀ {state id before} → RequestStep (revokeBeliefWork id) state tt before before

@@ -1,8 +1,9 @@
+mod loader;
+mod shared;
 use anyhow::{Context, Result};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Mutex;
 use tokenizers::Tokenizer;
 use tract_onnx::prelude::*;
 
@@ -17,6 +18,9 @@ pub type EmbedFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>>> + 
 
 pub trait EmbeddingProvider: Send + Sync {
     fn embed<'a>(&'a self, texts: &'a [String]) -> EmbedFuture<'a>;
+    fn query<'a>(&'a self, texts: &'a [String]) -> EmbedFuture<'a> {
+        self.embed(texts)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -115,8 +119,9 @@ pub const LOCAL_DIM: usize = 768;
 type TractPlan = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
 
 struct EmbedState {
+    revision: shared::Revision,
     tokenizer: Tokenizer,
-    model: Mutex<TractPlan>,
+    model: TractPlan,
 }
 
 pub struct LocalBackend {
@@ -234,15 +239,17 @@ fn download_blocking(url: &str, dest: &std::path::Path) -> Result<()> {
     };
     bar.set_message(name.clone());
 
-    // Unique per-process suffix: two mimir-mcp processes cold-starting the same
-    // model concurrently must not share one .part path, or their interleaved
-    // writes race and the loser's fd ends up writing into an unlinked inode
-    // after the winner's rename.
-    let key = std::env::var("MIMIR_EMBEDDING_DOWNLOAD_KEY")
-        .unwrap_or_else(|_| std::process::id().to_string());
-    let tmp = dest.with_extension(format!("part-{key}"));
+    // Only this attempt owns the partial file, including on read failure.
+    struct Partial(PathBuf);
+    impl Drop for Partial {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let partial = Partial(dest.with_extension(format!("part-{}", uuid::Uuid::new_v4().simple())));
+    let tmp = &partial.0;
     let mut file =
-        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        std::fs::File::create(tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = resp
@@ -257,7 +264,7 @@ fn download_blocking(url: &str, dest: &std::path::Path) -> Result<()> {
     }
     bar.finish_with_message(format!("{name} ready"));
 
-    std::fs::rename(&tmp, dest).with_context(|| format!("renaming to {}", dest.display()))?;
+    std::fs::rename(tmp, dest).with_context(|| format!("renaming to {}", dest.display()))?;
     Ok(())
 }
 
@@ -281,23 +288,38 @@ fn load_embed_state(cache_dir: Option<&std::path::Path>) -> Result<EmbedState> {
     )
     .context("downloading onnx/model.onnx")?;
 
-    let mut tokenizer = Tokenizer::from_file(&tokenizer_path)
-        .map_err(|e| anyhow::anyhow!("loading tokenizer: {e}"))?;
+    let revision = shared::revision(&root)?;
+    let (mut tokenizer, model) = std::thread::scope(|scope| -> Result<_> {
+        let tokenizer = scope.spawn(|| {
+            Tokenizer::from_file(&tokenizer_path)
+                .map_err(|e| anyhow::anyhow!("loading tokenizer: {e}"))
+        });
+        let model = loader::load(&model_path)
+            .context("loading ONNX model")?
+            .into_optimized()
+            .context("optimizing ONNX model")?
+            .into_runnable()
+            .context("making model runnable")?;
+        Ok((
+            tokenizer
+                .join()
+                .map_err(|_| anyhow::anyhow!("tokenizer loader stopped"))??,
+            model,
+        ))
+    })?;
+    anyhow::ensure!(
+        revision == shared::revision(&root)?,
+        "encoder changed while loading"
+    );
     tokenizer
         .with_truncation(None)
         .map_err(|error| anyhow::anyhow!("disabling tokenizer truncation: {error}"))?;
-
-    let model = tract_onnx::onnx()
-        .model_for_path(&model_path)
-        .context("loading ONNX model")?
-        .into_optimized()
-        .context("optimizing ONNX model")?
-        .into_runnable()
-        .context("making model runnable")?;
+    tokenizer.with_padding(None);
 
     Ok(EmbedState {
+        revision,
         tokenizer,
-        model: Mutex::new(model),
+        model,
     })
 }
 
@@ -313,6 +335,10 @@ struct LocalRequest {
 /// configuration, connect to PostgreSQL or publish business records.
 pub async fn local_worker_entrypoint() -> Result<bool> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(shared::ARG)) {
+        shared::serve().await?;
+        return Ok(true);
+    }
     if std::env::args_os().nth(1).as_deref()
         != Some(std::ffi::OsStr::new("--mimir-local-embedding-worker"))
     {
@@ -333,9 +359,7 @@ pub async fn local_worker_entrypoint() -> Result<bool> {
                 .all(|byte| byte.is_ascii_hexdigit()),
         "download_key must be a nonempty hexadecimal identifier"
     );
-    std::env::set_var("MIMIR_EMBEDDING_DOWNLOAD_KEY", &request.download_key);
-    let state = load_embed_state(request.cache_dir.as_deref())?;
-    let result = embed_with_state(&state, &request.texts, request.batch_size)?;
+    let result = shared::run(request, false).await?;
     tokio::io::stdout()
         .write_all(&serde_json::to_vec(&result)?)
         .await?;
@@ -359,189 +383,190 @@ impl Drop for LocalWorker {
     }
 }
 
-async fn run_local_worker(
-    texts: &[String],
-    batch_size: Option<usize>,
-    cache_dir: Option<&std::path::Path>,
-) -> Result<Vec<Vec<f32>>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let download_key = uuid::Uuid::new_v4().simple().to_string();
-    let request = LocalRequest {
-        texts: texts.to_vec(),
-        batch_size,
-        cache_dir: cache_dir.map(std::path::Path::to_path_buf),
-        download_key: download_key.clone(),
-    };
-    let model_dir = local_model_root(cache_dir)?.join(HF_MODEL_ID.replace('/', "--"));
-    // A running MCP session can outlive its installation. Execute the kernel's
-    // link directly: resolving it first can yield a "(deleted)" pathname, and
-    // the new file at the old location may speak a different worker protocol.
-    #[cfg(target_os = "linux")]
-    let executable = "/proc/self/exe";
-    #[cfg(not(target_os = "linux"))]
-    let executable = std::env::current_exe()?;
-    let child = std::process::Command::new(executable)
-        .arg("--mimir-local-embedding-worker")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("starting owned local embedding worker")?;
-    let mut worker = LocalWorker {
-        child,
-        temporary: vec![
-            model_dir
-                .join("tokenizer.json")
-                .with_extension(format!("part-{download_key}")),
-            model_dir
-                .join("onnx/model.onnx")
-                .with_extension(format!("part-{download_key}")),
-        ],
-    };
-    let mut input = tokio::fs::File::from_std(std::fs::File::from(std::os::fd::OwnedFd::from(
-        worker
-            .child
-            .stdin
-            .take()
-            .context("embedding worker stdin missing")?,
-    )));
-    let mut output = tokio::fs::File::from_std(std::fs::File::from(std::os::fd::OwnedFd::from(
-        worker
-            .child
-            .stdout
-            .take()
-            .context("embedding worker stdout missing")?,
-    )));
-    let mut errors = tokio::fs::File::from_std(std::fs::File::from(std::os::fd::OwnedFd::from(
-        worker
-            .child
-            .stderr
-            .take()
-            .context("embedding worker stderr missing")?,
-    )));
-    let encoded = serde_json::to_vec(&request)?;
-    let mut response = Vec::new();
-    let mut stderr = Vec::new();
-    tokio::try_join!(
-        async move {
-            input.write_all(&encoded).await?;
-            input.flush().await?;
-            drop(input);
-            Ok::<_, std::io::Error>(())
-        },
-        output.read_to_end(&mut response),
-        errors.read_to_end(&mut stderr)
-    )?;
-    let status = worker.child.wait()?;
-    anyhow::ensure!(
-        status.success(),
-        "Local embedding worker failed: {status}: {}",
-        String::from_utf8_lossy(&stderr)
-    );
-    let vectors: Vec<Vec<f32>> =
-        serde_json::from_slice(&response).context("invalid local embedding worker result")?;
-    anyhow::ensure!(
-        vectors.len() == texts.len()
-            && vectors.iter().all(|vector| vector.len() == LOCAL_DIM
-                && vector.iter().all(|component| component.is_finite())),
-        "Local embedding worker returned an invalid vector count, dimension or component"
-    );
-    Ok(vectors)
+impl LocalBackend {
+    fn submit<'a>(&'a self, texts: &'a [String], interactive: bool) -> EmbedFuture<'a> {
+        Box::pin(async move {
+            if texts.is_empty() {
+                return Ok(Vec::new());
+            }
+            let root = local_model_root(self.cache_dir.as_deref())?;
+            let cache_dir = Some(std::path::absolute(root)?);
+            shared::run(
+                LocalRequest {
+                    texts: texts.to_vec(),
+                    batch_size: self.batch_size,
+                    cache_dir,
+                    download_key: uuid::Uuid::new_v4().simple().to_string(),
+                },
+                interactive,
+            )
+            .await
+        })
+    }
 }
 
 impl EmbeddingProvider for LocalBackend {
     fn embed<'a>(&'a self, texts: &'a [String]) -> EmbedFuture<'a> {
-        let texts = texts.to_vec();
-        let batch_size = self.batch_size;
-        Box::pin(async move {
-            if texts.is_empty() {
-                return Ok(vec![]);
-            }
-            run_local_worker(&texts, batch_size, self.cache_dir.as_deref()).await
-        })
+        self.submit(texts, false)
     }
+    fn query<'a>(&'a self, texts: &'a [String]) -> EmbedFuture<'a> {
+        self.submit(texts, true)
+    }
+}
+
+// Bound the time between checkpoints without implementing a different
+// Softmax. Only split the independent leading dimensions. Each tile starts
+// on the original 64-byte alignment phase, even for odd-width rows.
+fn row_tile(op: &tract_onnx::tract_core::ops::nn::Softmax, input: &TValue) -> Option<usize> {
+    const COMPONENTS: usize = 65536;
+    let width = *input.shape().last()?;
+    if input.datum_type() != DatumType::F32
+        || input.rank() < 2
+        || op.axes.as_slice() != [input.rank() - 1]
+        || width == 0
+        || input.len() <= COMPONENTS
+    {
+        return None;
+    }
+    let rows = (COMPONENTS / width) / 16 * 16;
+    (rows > 0).then_some(rows * width)
+}
+
+// Keep SimplePlan::run's evaluator and exact operation order. Each call
+// owns separate wires, operator states and scratch space. Only the weights
+// are shared with a query that runs while maintenance is suspended.
+fn run_plan(
+    plan: &TractPlan,
+    inputs: TVec<TValue>,
+    mut checkpoint: impl FnMut(),
+) -> Result<TVec<TValue>> {
+    SimpleState::new(plan)?.run_plan_with_eval(inputs, |session, op, node, inputs| {
+        checkpoint();
+        if let (None, Some(softmax), [input]) = (
+            op.as_ref(),
+            node.op_as::<tract_onnx::tract_core::ops::nn::Softmax>(),
+            inputs.as_slice(),
+        ) {
+            if let Some(tile) = row_tile(softmax, input) {
+                let mut output = inputs.into_iter().next().unwrap().into_tensor();
+                let width = *output.shape().last().unwrap();
+                let mut shape = vec![1; output.rank()];
+                let outer = shape.len() - 2;
+                shape[outer + 1] = width;
+                for (i, group) in output.as_slice_mut::<f32>()?.chunks_mut(tile).enumerate() {
+                    if i != 0 {
+                        checkpoint();
+                    }
+                    shape[outer] = group.len() / width;
+                    let batch = Tensor::from_shape(&shape, group)?;
+                    let rows =
+                        node.op()
+                            .eval_with_session(node.id, session, tvec![batch.into()])?;
+                    group.copy_from_slice(rows[0].as_slice::<f32>()?);
+                }
+                return Ok(tvec![output.into()]);
+            }
+        }
+        tract_onnx::tract_core::plan::eval(session, op, node, inputs)
+    })
 }
 
 fn embed_with_state(
     state: &EmbedState,
     texts: &[String],
     batch_size: Option<usize>,
+    checkpoint: &mut dyn FnMut(&EmbedState),
 ) -> Result<Vec<Vec<f32>>> {
-    let chunk_size = batch_size.unwrap_or(texts.len()).max(1);
-    let mut all_embeddings = Vec::with_capacity(texts.len());
-
-    for chunk in texts.chunks(chunk_size) {
-        let mut encodings = state
-            .tokenizer
-            .encode_batch(chunk.to_vec(), true)
-            .map_err(|e| anyhow::anyhow!("tokenizer encode_batch: {e}"))?;
-
-        // This is the model's approved physical capacity, not a Mimir quota.
-        // Validate the complete input, never silently discard tokens.
-        let seq_len = encodings
-            .iter()
-            .map(|e| e.get_ids().len())
-            .max()
-            .unwrap_or(0);
-        anyhow::ensure!(seq_len <= MAX_SEQ_LEN,
-            "Local BGE input has {seq_len} tokens; this model supports {MAX_SEQ_LEN} positions. No input was truncated. Ask the user to select a capable backend or approve changing the content.");
-        let batch = chunk.len();
-
-        let mut input_ids = vec![0i64; batch * seq_len];
-        let mut attention_mask = vec![0i64; batch * seq_len];
-        let mut token_type_ids = vec![0i64; batch * seq_len];
-
-        for (b, enc) in encodings.iter_mut().enumerate() {
-            let ids = enc.get_ids();
-            let masks = enc.get_attention_mask();
-            let types = enc.get_type_ids();
-            let len = ids.len().min(seq_len);
-            for s in 0..len {
-                input_ids[b * seq_len + s] = ids[s] as i64;
-                attention_mask[b * seq_len + s] = masks[s] as i64;
-                token_type_ids[b * seq_len + s] = types[s] as i64;
-            }
-        }
-
-        let ids_t: Tensor =
-            tract_ndarray::Array2::from_shape_vec((batch, seq_len), input_ids)?.into();
-        let mask_t: Tensor =
-            tract_ndarray::Array2::from_shape_vec((batch, seq_len), attention_mask.clone())?.into();
-        let types_t: Tensor =
-            tract_ndarray::Array2::from_shape_vec((batch, seq_len), token_type_ids)?.into();
-
-        let outputs = state
-            .model
-            .lock()
-            .map_err(|_| anyhow::anyhow!("model mutex poisoned"))?
-            .run(tvec![ids_t.into(), mask_t.into(), types_t.into()])
-            .context("running ONNX model")?;
-
-        // last_hidden_state: [batch, seq, 768]
-        let hidden = outputs[0]
-            .to_array_view::<f32>()
-            .context("extracting model output")?;
-
-        for b in 0..batch {
-            let mut emb = vec![0f32; LOCAL_DIM];
-            let mut count = 0f32;
-            for s in 0..seq_len {
-                if attention_mask[b * seq_len + s] > 0 {
-                    for d in 0..LOCAL_DIM {
-                        emb[d] += hidden[[b, s, d]];
-                    }
-                    count += 1.0;
-                }
-            }
-            if count > 0.0 {
-                for v in &mut emb {
-                    *v /= count;
-                }
-            }
-            all_embeddings.push(emb);
+    // Single inputs carry exactly the two BGE boundary markers. Keep the
+    // full tokenization, including the last partial window of each owner.
+    let encoded = state
+        .tokenizer
+        .encode_batch(texts.to_vec(), true)
+        .map_err(|e| anyhow::anyhow!("tokenizer encode_batch: {e}"))?;
+    let mut windows = Vec::new();
+    for (owner, enc) in encoded.iter().enumerate() {
+        for ids in windows_for(enc.get_ids())? {
+            windows.push((owner, ids));
         }
     }
-    Ok(all_embeddings)
+    let mut result = vec![vec![0f32; LOCAL_DIM]; texts.len()];
+    let mut counts = vec![0usize; texts.len()];
+    let chunk_size = batch_size.unwrap_or(texts.len()).max(1);
+    for chunk in windows.chunks(chunk_size) {
+        let seq_len = chunk
+            .iter()
+            .map(|(_, ids)| ids.len())
+            .max()
+            .unwrap_or_default();
+        // Keep the logical batch's original padding width. Bound the
+        // suspended activations to one full window's worth of positions.
+        for chunk in chunk.chunks(MAX_SEQ_LEN / seq_len) {
+            let batch = chunk.len();
+            let mut input_ids = vec![0i64; batch * seq_len];
+            let mut attention_mask = vec![0i64; batch * seq_len];
+            let token_type_ids = vec![0i64; batch * seq_len];
+            for (b, (_, ids)) in chunk.iter().enumerate() {
+                for (s, id) in ids.iter().enumerate() {
+                    input_ids[b * seq_len + s] = i64::from(*id);
+                    attention_mask[b * seq_len + s] = 1;
+                }
+            }
+
+            let ids_t: Tensor =
+                tract_ndarray::Array2::from_shape_vec((batch, seq_len), input_ids)?.into();
+            let mask_t: Tensor =
+                tract_ndarray::Array2::from_shape_vec((batch, seq_len), attention_mask)?.into();
+            let types_t: Tensor =
+                tract_ndarray::Array2::from_shape_vec((batch, seq_len), token_type_ids)?.into();
+
+            let outputs = run_plan(
+                &state.model,
+                tvec![ids_t.into(), mask_t.into(), types_t.into()],
+                || checkpoint(state),
+            )
+            .context("running ONNX model")?;
+
+            // last_hidden_state: [batch, seq, 768]
+            let hidden = outputs[0]
+                .to_array_view::<f32>()
+                .context("extracting model output")?;
+
+            for (b, (owner, ids)) in chunk.iter().enumerate() {
+                for s in 0..ids.len() {
+                    for (d, sum) in result[*owner].iter_mut().enumerate() {
+                        *sum += hidden[[b, s, d]];
+                    }
+                }
+                counts[*owner] += ids.len();
+            }
+        }
+    }
+    for (embedding, count) in result.iter_mut().zip(counts) {
+        anyhow::ensure!(count > 0, "Missing local embedding output");
+        for value in embedding {
+            *value /= count as f32;
+        }
+    }
+    Ok(result)
+}
+
+fn windows_for(ids: &[u32]) -> Result<Vec<Vec<u32>>> {
+    let [first, body @ .., last] = ids else {
+        anyhow::bail!("BGE tokenizer omitted the sequence markers")
+    };
+    if ids.len() <= MAX_SEQ_LEN {
+        return Ok(vec![ids.to_vec()]);
+    }
+    Ok(body
+        .chunks(MAX_SEQ_LEN - 2)
+        .map(|part| {
+            let mut window = Vec::with_capacity(part.len() + 2);
+            window.push(*first);
+            window.extend_from_slice(part);
+            window.push(*last);
+            window
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -678,4 +703,74 @@ mod response_tests {
             assert!(parse_embeddings(&json!({"data":data}), 2).is_err());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn every_content_token_occurs_once_in_order() {
+    for count in [0, 1, 509, 510, 511, 1020, 1160, 4096] {
+        let ids: Vec<_> = (0..count + 2).collect();
+        let windows = windows_for(&ids).unwrap();
+        assert!(windows
+            .iter()
+            .all(|w| w.len() <= MAX_SEQ_LEN && w.first() == ids.first() && w.last() == ids.last()));
+        let restored: Vec<_> = windows
+            .iter()
+            .flat_map(|w| w[1..w.len() - 1].iter().copied())
+            .collect();
+        assert_eq!(restored, ids[1..ids.len() - 1]);
+    }
+}
+
+#[test]
+fn query_between_operations_preserves_the_suspended_execution() -> Result<()> {
+    use tract_onnx::tract_core::ops::identity::Identity;
+    let mut graph = TypedModel::default();
+    let source = graph.add_source("input", f32::fact([1]))?;
+    let hidden = graph.wire_node("intermediate", Identity, &[source])?;
+    let out = graph.wire_node("output", Identity, &hidden)?;
+    graph.set_output_outlets(&out)?;
+    let plan = graph.into_runnable()?;
+    let mut turns = 0;
+    let run = run_plan(&plan, tvec![tensor1(&[17f32]).into()], || {
+        turns += 1;
+        // Service a distinct query at every turn, including the boundary
+        // between the two operations in a single model invocation.
+        let result = plan.run(tvec![tensor1(&[turns as f32]).into()]).unwrap();
+        assert_eq!(result[0].as_slice::<f32>().unwrap(), &[turns as f32]);
+    })?;
+    assert!(turns >= 2);
+    assert_eq!(run[0].as_slice::<f32>()?, &[17f32]);
+    Ok(())
+}
+
+#[test]
+fn tiled_softmax_matches_uninterrupted_rows_and_keeps_the_tail() -> Result<()> {
+    use tract_onnx::tract_core::ops::nn::Softmax;
+    for width in [511, 512] {
+        let mut graph = TypedModel::default();
+        let source = graph.add_source("input", f32::fact([1, 2, 133, width]))?;
+        let out = graph.wire_node(
+            "normalize",
+            Softmax {
+                axes: tvec![3],
+                ..Softmax::default()
+            },
+            &[source],
+        )?;
+        graph.set_output_outlets(&out)?;
+        let plan = graph.into_runnable()?;
+        let input = Tensor::from_shape(
+            &[1, 2, 133, width],
+            &(0..266 * width)
+                .map(|n| (n % 179) as f32 / 31.0)
+                .collect::<Vec<_>>(),
+        )?;
+        let expected = plan.run(tvec![input.clone().into()])?;
+        let mut turns = 0;
+        let actual = run_plan(&plan, tvec![input.into()], || turns += 1)?;
+        assert!(turns >= 3);
+        assert_eq!(actual[0].as_bytes(), expected[0].as_bytes());
+    }
+    Ok(())
 }

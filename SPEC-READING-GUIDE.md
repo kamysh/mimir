@@ -5,7 +5,39 @@ the decisions and allowed effects. A command, screen, worker or remote call
 must realize a permitted decision. An observed implementation behavior cannot
 authorize itself.
 
-Read [the application contract](spec/Mimir/ApplicationBehavior.lagda.md) first.
+## From purpose to execution
+
+Begin with [the eight requirements](spec/Mimir/Purpose.lagda.md) and
+[what the existing rules establish](spec/Mimir/PurposeEvidence.lagda.md).
+Follow a belief through [an execution](spec/Mimir/Execution.lagda.md),
+[the permitted service histories](spec/Mimir/ServiceExecution.lagda.md)
+and [the guarantees visible to callers](spec/Mimir/PublicGuarantees.lagda.md).
+
+- **Search cost and quality.** Start with [the compact search rows](spec/Mimir/SearchProjection.lagda.md)
+  to see why edits preserve ranking and when validation can be reused.
+  Follow [the shared encoder](spec/Mimir/SharedEncoder.lagda.md) from a
+  cold request to idle expiry. Check [the release trial](spec/Mimir/SearchBudget.lagda.md)
+  for the required coverage, latency and simultaneous memory measurements.
+- **Preservation and acquisition.** Follow [durable writes](spec/Mimir/Journal.lagda.md),
+  [the commit audit](spec/Mimir/CommitAudit.lagda.md) and
+  [observations of the live store](spec/Mimir/LiveStore.lagda.md).
+- **Coverage and recovery.** Check [how long inputs are divided](spec/Mimir/EncoderWindows.lagda.md),
+  [which vectors need repair](spec/Mimir/IndexAudit.lagda.md),
+  [when repairs run](spec/Mimir/SearchMaintenance.lagda.md),
+  [dispatch order](spec/Mimir/DispatchOrder.lagda.md) and
+  [progress across restarts](spec/Mimir/ServiceQueue.lagda.md).
+- **Search.** Trace [how an answer is assembled](spec/Mimir/ReadProgram.lagda.md),
+  [which identities ranking preserves](spec/Mimir/RankingIntegrity.lagda.md)
+  and [when the answer is complete](spec/Mimir/SearchDelivery.lagda.md).
+- **Evaluation.** Select [the workload](spec/Mimir/Workload.lagda.md) before
+  measuring [request costs](spec/Mimir/ServiceMeter.lagda.md) against
+  [the allowance](spec/Mimir/Allowance.lagda.md). Compare
+  [sustained service](spec/Mimir/StableService.lagda.md) with
+  [the evidence required for release](spec/Mimir/ReleaseEvidence.lagda.md).
+
+## Application behavior
+
+Continue with [the application contract](spec/Mimir/ApplicationBehavior.lagda.md).
 [Judging a finding](spec/Mimir/ReviewDecision.lagda.md) and
 [operator recovery](spec/Mimir/OperatorRecovery.lagda.md) define the responsibilities
 of Mimir, the evaluator and the person. The implementation checks below are

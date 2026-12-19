@@ -1,5 +1,21 @@
 # Which changes does the application require?
 
+The [search projection](SearchProjection.lagda.md) depends on the ledger
+and the vector receipts. Populate it in the migration transaction.
+Keep each review version’s own retired identities. The current review
+and source pointers determine which contributions count. For example,
+when two reviews retire the same belief, correcting one leaves the
+other contribution in force.
+
+Compute the verified dimension from the vector bytes and the output
+digest together. A replacement with the old digest loses eligibility.
+On a read compare the stored encoder and input digest with the current
+model and claim. Cypher can bypass ordinary row triggers. Update the
+projection in the transaction that writes the graph. If an older session
+writes a graph tuple without updating its projection, read the original
+graph and check receipts synchronously in the same snapshot. Filtering
+stale rows alone would silently drop the replacement.
+
 Describe the records that an upgrade must make available. A successful query
 against one table does not establish that all required relations exist.
 
@@ -34,7 +50,7 @@ open import Mimir.Text using (Text)
 import Mimir.ItemOwnerBackfill as Historical
 import Mimir.ItemOwners as Owners
 open import Mimir.Migrations public
-  using (Migration; initial; searchPath; evidenceEdges; betaBeliefs; requires)
+  using (Migration; initial; searchPath; evidenceEdges; betaBeliefs; embeddingReceipts; searchProjection; requires)
   renaming (name to migrationName; beliefEmbeddings to embeddingTable; learningLedger to learning;
     reviewCandidates to candidates; assessments to assessment; itemOwners to owners;
     postgresItemAllocation to allocation; reviewWorkEvents to workEvents;
@@ -167,6 +183,9 @@ data DDL : Set where
   addCheckConstraint : String → String → Expr → DDL
   notifyExperienceChanges : String → DDL
   notifyRepairCaseChanges : String → DDL
+  deriveVerifiedDimensions : String → DDL
+  trackReviewRetirements : String → DDL
+  projectBeliefVersions : String → DDL
 
 kappa alpha beta : Expr
 kappa = add (number "2.0" ∷ multiply (columnValue "confidence" ∷ number "198.0" ∷ []) ∷ [])
@@ -210,6 +229,15 @@ body reviewTranscripts =
   createIndex (index "mimir_failed_review_transcripts_source" "mimir_failed_review_transcripts"
     ("experience_id" ∷ "source_revision" ∷ []) nothing) ∷ []
 
+body embeddingReceipts =
+  addNullableColumn "public.belief_embeddings" (optional "encoder_revision" text) ∷
+  addNullableColumn "public.belief_embeddings" (optional "input_digest" text) ∷
+  addNullableColumn "public.belief_embeddings" (optional "output_digest" text) ∷
+  []
+body searchProjection =
+  trackReviewRetirements "public.mimir_retirements" ∷
+  deriveVerifiedDimensions "public.belief_embeddings" ∷
+  projectBeliefVersions "public.mimir_search" ∷ []
 body repairCases =
   create (table "mimir_review_repair_cases"
     (required "experience_id" uuid ∷ required "source_revision" bigint ∷ required "remedy" jsonb ∷ [])
