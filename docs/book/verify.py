@@ -81,11 +81,15 @@ def verify():
             row = f"{i:02} {title} {parts[title]} {parts['Rules · '+title]}"
             check(row in pages[2], f"Contents mismatch for {title}")
         modules = [(b.get_title(), n) for b, n in zip(bookmarks, dests) if b.level == 2]
-        check(len(modules) == len(build.src) == 273, "Missing module bookmark")
+        check(
+            len(modules) == len(build.src),
+            f"Expected {len(build.src)} module bookmarks, found {len(modules)}",
+        )
         entries = "\n".join(t for n, t in pages.items() if n >= parts["Module index"])
         rows = re.findall(r"(\w+)\s*\.{2,}\s*(\d+)", entries)
         check(len(rows) == len(modules), "Module index size")
         index = dict(rows)
+        check(index.keys() == build.src.keys(), "Module index differs from source files")
         for key, (title, n) in zip(build.order, modules):
             check(
                 compact(title) == compact(build.title[key]), f"Bookmark title for {key}"
@@ -95,10 +99,23 @@ def verify():
             )
         print(f"{len(bookmarks)} bookmarks, {len(index)} indexed modules")
         text = compact("\n".join(pages.values()))
-        code = [
-            m[1] for key in build.order for m in build.proof.finditer(build.src[key])
-        ]
-        check(len(code) == text.count("AGDA/") == 594, "Listing count")
+        code = []
+        # Read source fences independently of the renderer so a missed block fails.
+        for key in build.order:
+            lines = iter(build.src[key].splitlines())
+            for line in lines:
+                if line.strip() != "```agda":
+                    continue
+                block = []
+                for line in lines:
+                    if line.strip() == "```":
+                        break
+                    block.append(line)
+                else:
+                    raise ValueError(f"Unclosed Agda listing in {key}")
+                code.append("\n".join(block))
+        found = text.count("AGDA/")
+        check(found == len(code) > 0, f"Expected {len(code)} listings, found {found}")
         cursor = 0
         for i, source in enumerate(code, 1):
             expected = f"AGDA/{i:03}" + compact(source)

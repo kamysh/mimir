@@ -22,9 +22,13 @@ def string(value):
 
 
 # GROUPS
-src = {
-    p.name.split(".")[0]: read(p) for p in sorted((root / "spec").rglob("*.lagda.md"))
-}
+src = {}
+for path in sorted((root / "spec").rglob("*.lagda.md")):
+    key = path.name.removesuffix(".lagda.md")
+    if key in src:
+        raise ValueError(f"Duplicate module index key {key} at {path}")
+    src[key] = read(path)
+
 guide = (
     read(root / "SPEC-READING-GUIDE.md")
     .split("## Decision index\n")[1]
@@ -47,16 +51,41 @@ groups["12"] = (
     groups["12"][0],
     [k for k in groups["12"][1] if k not in groups["H"][1]],
 )
+# These topics sit outside the numbered decision index in the reading guide.
+groups["purpose"] = (
+    "From purpose to execution",
+    ["Purpose", "PurposeEvidence", "Execution", "ServiceExecution", "PublicGuarantees"],
+)
+groups["writes"] = (
+    "Preserving an observation",
+    ["Journal", "CommitAudit", "LiveStore"],
+)
+groups["recovery"] = (
+    "Recovering embedding coverage",
+    ["EncoderWindows", "IndexAudit", "SearchMaintenance", "DispatchOrder", "ServiceQueue"],
+)
+groups["search"] = (
+    "Delivering search results",
+    ["ReadProgram", "RankingIntegrity", "SearchDelivery", "SearchProjection", "SharedEncoder"],
+)
+groups["effects"] = ("Tool effects and permissions", ["McpAnnotations"])
+groups["evaluation"] = (
+    "Measuring service and search quality",
+    ["Workload", "ServiceMeter", "Allowance", "StableService", "SearchBudget", "ReleaseEvidence"],
+)
 chap = []
 for s in re.split("^# ", read("chapters.md"), flags=re.M)[1:]:
     head, body = s.split("\n", 1)
     name, g = head.split(" | ")
     chap.append((name, g.split(), body))
 order = [k for _, gs, _ in chap for g in gs for k in groups[g][1]]
-assert Counter(order) == Counter(src.keys()), (
-    set(src) - set(order),
-    [k for k, v in Counter(order).items() if v > 1],
-)
+counts = Counter(order)
+if not src or counts != Counter(src.keys()):
+    raise ValueError(
+        f"Book module coverage mismatch. Unassigned {sorted(src.keys() - counts.keys())}, "
+        f"missing sources {sorted(counts.keys() - src.keys())}, "
+        f"repeated {sorted(k for k, v in counts.items() if v > 1)}"
+    )
 title = {k: re.search(r"^# (.*)$", s, re.M)[1] for k, s in src.items()}
 proof = re.compile(r"(?ms)^```agda[ \t]*\n(.*?)^```[ \t]*$")
 

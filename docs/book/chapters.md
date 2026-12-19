@@ -1,4 +1,4 @@
-# What counts as learning? | A 2 4
+# What counts as learning? | A 2 4 purpose writes
 On Monday morning, two tests fail when they run together. Ada gives each test a private directory and runs the pair again. Both pass. By lunchtime a colleague wants to add a rule to the team handbook. “Always give tests private directories.”
 
 How far does Monday’s result get them? They know what Ada changed and what happened next. They have a procedure worth trying. They still have an open question about the cause. A slower run, a different order, or a change in the files might explain the difference. Turning the observation straight into a rule would hide all three possibilities.
@@ -18,7 +18,7 @@ A search vector represents particular text. Imagine sending two passages out for
 
 > Ada reads two suggestions and tries only one. At this point neither has earned a success. Later, only the one she tried belongs in her account of what helped.
 
-# A source and a reason | 11 9 10 8
+# A source and a reason | 11 9 10 8 recovery search
 The team handbook says that the runner uses a common working directory. Ada finds the passage and links it to a claim about the runner. This makes the claim easier to check. Should the link also make the claim more credible?
 
 A citation can serve either purpose. The [evidence rules](#GroundingPublication) give a precise way to record provenance alone. A weight of zero keeps the passage attached and leaves the belief values unchanged. A positive weight contributes evidence. When adding evidence through the command line or a tool, omitting the weight selects one. A caller who only wants a citation must make that choice explicit.
@@ -93,7 +93,7 @@ Years later the team deletes the project. [Project deletion](#ProjectDeletion) r
 
 > Read a count by naming its unit. Three runs, two confirmations of the same save and one helpful suggestion are three different ways of counting work.
 
-# Across the tool boundary | 34 35 36
+# Across the tool boundary | 34 35 36 effects
 Return to Monday’s lost reply. A client may have several requests in flight. The Model Context Protocol (MCP) uses a request identifier so the client can associate a response with the right request. The integer `7` and the string `"7"` are distinct. A tool call needs an identifier. A notification has no reply to match.
 
 Suppose Ada’s client sends the same operation again under a new request identifier. That identifier tells the client which exchange finished. The incident identity and revision still tell Mimir which observation the operation concerns. Confusing them would let a reconnect manufacture a second incident.
@@ -111,7 +111,7 @@ An existing database has its own history. The [migration ledger](#MigrationLedge
 
 > Before trusting Wednesday’s results, establish continuity of the database, the stored history and the text behind each search vector. A successful process launch settles only one part of that inquiry.
 
-# Reading the guarantees | 37 38 39 40 41 C
+# Reading the guarantees | 37 38 39 40 41 C evaluation
 The smallest distinctions in this book often decide the outcome. Is the answer blank? Can the next revision be represented? Does this path select the intended file? What happens to a confidence value at the boundary of the accepted range? The final modules give these questions precise meanings.
 
 Try reading a proof from the outside in. Start with the claim above the code. Open the Agda block and find a declaration with a colon. Read the type to its right as a statement of the inputs and the promised result. An arrow carries assumptions to a conclusion. A universal quantifier, `∀`, ranges over the values admitted by that type. Look for the cases beneath the declaration to see how the result is constructed.
