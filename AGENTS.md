@@ -18,6 +18,21 @@ procedure. Both use purpose-focused guidance and advisory lifecycle reminders.
   `$EDITOR` and will block your shell indefinitely. Use the
   non-interactive `mimir init KEY=VALUE ...` form instead (Step 4).
 
+## Upgrading from 3.3.4 to 4.0.0
+
+Before running database checks in State detection, stop the existing watcher,
+pause clients and other writers, and back up the database and configuration.
+Follow the [upgrade checklist](docs/releases/4.0.0.md#upgrading-from-334).
+The first 4.0.0 database connection applies migrations 015 and 016.
+Existing belief vectors lack validation records and need rebuilding.
+
+Reconnect clients after replacing both binaries. The watcher repairs local
+vectors automatically. For local embeddings without a watcher, run
+`mimir reembed`. For hosted embeddings, obtain permission to send stored
+belief text to the provider and incur any charges before running that command.
+Skip this step when embeddings are disabled. Use the [unscoped MCP check](docs/releases/4.0.0.md#restore-and-verify-semantic-search)
+to verify coverage independently of judge status.
+
 ## Upgrading from 1.x to 2.0
 
 MCP `insert_belief` now rejects calls without an independent
@@ -302,7 +317,7 @@ For OpenAI, select `backend=openai` and the agreed model. Do not pass `backend=`
 with an empty value, or run another creation command against an existing config.
 
 **Verify:** the first `mimir stats` triggers schema migrations,
-including AGE graph creation. The first run takes a second longer.
+including AGE graph creation on a new database.
 
 ```sh
 mimir stats >/dev/null && echo OK

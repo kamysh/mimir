@@ -287,9 +287,21 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 
 ### Updating an existing installation
 
-See the [4.0.0 release notes](docs/releases/4.0.0.md) for changes since 3.3.4.
-Replace any scheduled `mimir judge run` invocation with a single persistent
-`mimir judge watch` process. Use `mimir judge status --json` in scripts.
+**Upgrading from 3.3.4 to 4.0.0** adds two migrations and requires rebuilding
+legacy belief vectors for semantic search. Stop the watcher, pause clients
+and other writers, and back up the database and configuration before the
+first 4.0.0 connection. Replace both binaries, check the configuration and
+run `mimir stats` to apply pending migrations. Replace scheduled
+`mimir judge run` invocations with one persistent `mimir judge watch` per
+machine if you use the judge. Use `mimir judge status --json` in scripts.
+
+Reconnect MCP clients. The watcher restores local vectors automatically.
+Without a watcher, run `mimir reembed` for local embeddings. Hosted backfills
+require an explicit `mimir reembed` and send belief text to the provider,
+which may incur charges. Follow the [recovery and coverage check](docs/releases/4.0.0.md#restore-and-verify-semantic-search)
+to verify semantic search across projects.
+
+#### Earlier upgrades
 
 **Upgrading to 2.2.0 requires configuration format 1 and an explicit log directory.**
 After replacing binaries, run `mimir config check`. Missing required settings
@@ -362,7 +374,7 @@ backend = "local"
 
 Save and close the editor.
 
-**Verify** — the first `mimir stats` triggers the schema migrations, including creating the AGE graph. Expect a one-second pause on this first run:
+**Verify** — run `mimir stats` to apply any pending migrations, including AGE graph creation on a new database.
 
 ```bash
 mimir stats >/dev/null && echo OK
