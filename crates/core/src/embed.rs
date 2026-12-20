@@ -112,7 +112,7 @@ impl EmbeddingProvider for OpenAiBackend {
 // Local (tract ONNX + HuggingFace tokenizers)
 // ---------------------------------------------------------------------------
 
-const HF_MODEL_ID: &str = "BAAI/bge-base-en-v1.5";
+pub const HF_MODEL_ID: &str = "BAAI/bge-base-en-v1.5";
 const MAX_SEQ_LEN: usize = 512;
 pub const LOCAL_DIM: usize = 768;
 

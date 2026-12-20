@@ -231,6 +231,7 @@ affect the evaluator’s decision. Both belong to the contract.
 - [Which fields make up a valid configuration?](spec/Mimir/ConfigurationSchema.lagda.md)
 - [How does a settings replacement survive interruption?](spec/Mimir/ConfigurationIO.lagda.md)
 - [When should an editor or a settings replacement run?](spec/Mimir/ConfigurationProtocol.lagda.md)
+- [What does this configuration actually do?](spec/Mimir/ConfigurationReport.lagda.md)
 - [Can the installed settings be used safely?](spec/Mimir/OperationalConfiguration.lagda.md)
 - [Which settings must be checked together?](spec/Mimir/JudgeConfigurationComposition.lagda.md)
 
@@ -591,6 +592,7 @@ has been modeled or that the implementation follows it.
 | Production artifact | Relevant decisions |
 | --- | --- |
 | [cli/src/configuration.rs](crates/cli/src/configuration.rs) | [OperationalConfiguration](spec/Mimir/OperationalConfiguration.lagda.md), [CLI](spec/Mimir/CLI.lagda.md) |
+| [cli/src/configuration/report.rs](crates/cli/src/configuration/report.rs) | [ConfigurationReport](spec/Mimir/ConfigurationReport.lagda.md) |
 | [cli/src/judge/api.rs](crates/cli/src/judge/api.rs) | [JudgeBackendComposition](spec/Mimir/JudgeBackendComposition.lagda.md) |
 | [cli/src/judge/attempt_control.rs](crates/cli/src/judge/attempt_control.rs) | [JudgeCoordinator](spec/Mimir/JudgeCoordinator.lagda.md) |
 | [cli/src/judge/browser.rs](crates/cli/src/judge/browser.rs) | [OperatorRecovery](spec/Mimir/OperatorRecovery.lagda.md), [JudgeCommandCoordination](spec/Mimir/JudgeCommandCoordination.lagda.md) |

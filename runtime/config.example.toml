@@ -9,6 +9,11 @@ directory = "/ABSOLUTE/HOME/.local/state/mimir/logs"
 # Select a model available to your account; no provider/model fallback occurs.
 
 [judge]
+# workers = 4 # Concurrent reviews (format range 1 to 65535). Use 1 for sequential reviews.
+# Warning: Each active review can use two PostgreSQL connections. Leave capacity
+# for the watcher, other clients and spikes in demand. The safe worker count
+# depends on your database settings and peak usage. Offline validation cannot
+# verify available capacity.
 # batch_size = 5 # optional positive selection; omit to select all pending work
 # project = "my-project" # omit to process pending experiences across projects
 mcp_command = "mimir-mcp"

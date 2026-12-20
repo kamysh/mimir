@@ -200,11 +200,21 @@ impl Config {
     pub fn load_with_operations(
         path: &std::path::Path,
     ) -> anyhow::Result<(Self, crate::operations::Operations)> {
+        Self::decode_document(Self::read_document(path)?)
+    }
+
+    /// Preserve key presence for offline inspection. Never print the raw document.
+    pub fn read_document(path: &std::path::Path) -> anyhow::Result<toml::Value> {
         let content = std::fs::read_to_string(path)
             .map_err(|_| anyhow::anyhow!("unable to read Mimir config at {}", path.display()))?;
-        let value: toml::Value = toml::from_str(&content).map_err(|_| {
+        toml::from_str(&content).map_err(|_| {
             anyhow::anyhow!("invalid Mimir config TOML (source omitted to protect credentials)")
-        })?;
+        })
+    }
+
+    pub fn decode_document(
+        value: toml::Value,
+    ) -> anyhow::Result<(Self, crate::operations::Operations)> {
         let operations = crate::operations::Operations::decode(&value)?;
         let config: Self = value
             .try_into()
@@ -220,7 +230,10 @@ impl Config {
         if path.exists() {
             anyhow::bail!("config already exists at {}", path.display());
         }
-        let content = crate::operations::Operations::defaults()?.header()? + CONFIG_TEMPLATE;
+        let content = crate::operations::Operations::defaults()?.header()?
+            + CONFIG_TEMPLATE
+            + JUDGE_TEMPLATE
+            + EMAIL_AND_RETENTION_TEMPLATE;
         write_private_config(&path, &content)?;
         Ok(path)
     }
@@ -359,7 +372,8 @@ impl Config {
             retirement: None,
         };
         let content = crate::operations::Operations::defaults()?.header()?
-            + &toml::to_string_pretty(&config)?;
+            + &toml::to_string_pretty(&config)?
+            + JUDGE_TEMPLATE;
 
         write_private_config(&path, &content)?;
         Ok(path)
@@ -430,16 +444,26 @@ user   = "mimir"       # PostgreSQL role used by mimir at runtime
 # backend = "voyage"
 # model   = "voyage-3-lite"
 # api_key = "pa-..."
-#
-# Optional learning runtime (see runtime/config.example.toml for email and APIs):
+"#;
+
+const JUDGE_TEMPLATE: &str = r#"
+# Optional learning runtime. Configure both [judge] and [llm] to use it.
+# See mimir judge --help and runtime/config.example.toml.
 # [judge]
-# batch_size = 5
+# workers = 4 # Concurrent reviews (format range 1 to 65535). Use 1 for sequential reviews.
+# Warning: Each active review can use two PostgreSQL connections. Leave capacity
+# for the watcher, other clients and spikes in demand. The safe worker count
+# depends on your database settings and peak usage. Offline validation cannot
+# verify available capacity.
+# batch_size = 5  # Optional selection limit. Omit to select all pending reviews.
 # mcp_command = "mimir-mcp"
 #
 # [llm]
 # backend = "claude-code" # codex | command | api
 # model = "YOUR_MODEL"
-#
+"#;
+
+const EMAIL_AND_RETENTION_TEMPLATE: &str = r#"
 # [email]
 # enabled = false
 #

@@ -1516,6 +1516,7 @@
       "step": 4,
       "existing_modules": [],
       "completion_modules": [
+        "spec/Mimir/ConfigurationReport.lagda.md",
         "spec/Mimir/OperationalConfiguration.lagda.md",
         "spec/Mimir/ConfigurationSchema.lagda.md",
         "spec/Mimir/ConfigurationProtocol.lagda.md",

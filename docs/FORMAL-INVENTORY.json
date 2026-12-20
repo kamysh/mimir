@@ -14320,6 +14320,34 @@
       "proof_boundary_category": "application_protocol"
     },
     {
+      "path": "crates/cli/src/configuration/report.rs",
+      "definitions": [],
+      "classification": "production-behavior",
+      "proof_boundary_category": "application_protocol",
+      "behavioral_specification": [
+        "spec/Mimir/ConfigurationReport.lagda.md"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
+      "path": "crates/cli/tests/config_report.rs",
+      "classification": "verification",
+      "behavioral_specification": [],
+      "purpose": "Check field coverage, defaults and credential redaction."
+    },
+    {
+      "path": "crates/cli/tests/config_upgrade.rs",
+      "classification": "verification",
+      "behavioral_specification": [],
+      "purpose": "Check comment preservation, reported changes, repeat upgrades and help."
+    },
+    {
+      "path": "crates/cli/tests/judge_workers.rs",
+      "classification": "verification",
+      "behavioral_specification": [],
+      "purpose": "Check generated configuration, help and offline capacity warnings."
+    },
+    {
       "path": "crates/cli/src/configuration.rs",
       "definitions": [
         {

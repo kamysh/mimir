@@ -9,6 +9,10 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
+use toml_edit::{
+    visit::{self, Visit},
+    Decor, Item, RawString, TableLike,
+};
 
 pub const CONFIG_VERSION: u32 = 1;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,70 +78,162 @@ pub fn upgrade_checked(
     directory: Option<&Path>,
     validate: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
+    upgrade_with_report(path, directory, validate).map(|_| ())
+}
+
+/// Only names from the fixed migration plan can enter a successful report.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    Added(&'static str),
+    Updated(&'static str),
+    Removed(&'static str),
+}
+
+pub const RETIRED_KEYS: &[(&str, &str, &str)] = &[
+    ("llm", "timeout_seconds", "llm.timeout_seconds"),
+    ("llm", "max_calls", "llm.max_calls"),
+    ("llm", "max_output_tokens", "llm.max_output_tokens"),
+    ("llm", "max_budget_usd", "llm.max_budget_usd"),
+    ("logging", "max_file_bytes", "logging.max_file_bytes"),
+    ("logging", "retained_files", "logging.retained_files"),
+];
+
+// Only inspect TOML decorations. A '#' inside a string can be part of a secret.
+#[derive(Default)]
+struct Detached(String);
+
+impl Detached {
+    fn collect(&mut self, raw: Option<&RawString>) {
+        if let Some(text) = raw.and_then(RawString::as_str) {
+            for line in text
+                .lines()
+                .filter(|line| line.trim_start().starts_with('#'))
+            {
+                self.0.push_str(line);
+                self.0.push('\n');
+            }
+        }
+    }
+
+    fn decor(&mut self, d: &Decor) {
+        self.collect(d.prefix());
+        self.collect(d.suffix());
+    }
+
+    fn key(&mut self, table: &dyn TableLike, name: &str) {
+        if let Some(key) = table.key(name) {
+            self.decor(key.leaf_decor());
+            self.decor(key.dotted_decor());
+        }
+    }
+}
+
+impl<'doc> Visit<'doc> for Detached {
+    fn visit_table(&mut self, table: &'doc toml_edit::Table) {
+        self.decor(table.decor());
+        visit::visit_table(self, table);
+    }
+    fn visit_table_like(&mut self, table: &'doc dyn TableLike) {
+        for (key, item) in table.iter() {
+            self.key(table, key);
+            self.visit_item(item);
+        }
+    }
+    fn visit_value(&mut self, value: &'doc toml_edit::Value) {
+        self.collect(value.decor().prefix());
+        visit::visit_value(self, value);
+        self.collect(value.decor().suffix());
+    }
+    fn visit_array(&mut self, array: &'doc toml_edit::Array) {
+        visit::visit_array(self, array);
+        self.collect(Some(array.trailing()));
+    }
+}
+
+pub fn upgrade_with_report(
+    path: &Path,
+    directory: Option<&Path>,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Vec<Change>> {
     let original = fs::read_to_string(path).context("unable to read configuration")?;
     let mut document: toml_edit::DocumentMut = original
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid Mimir config TOML; no changes made"))?;
+    let mut changes = Vec::new();
+    let mut detached = Detached::default();
     if let Some(version) = document.get("config_version") {
         ensure!(
             version.as_integer() == Some(i64::from(CONFIG_VERSION)),
             "unsupported config_version; no changes made (automatic downgrades are forbidden)"
         );
+    } else {
+        document["config_version"] = toml_edit::value(i64::from(CONFIG_VERSION));
+        changes.push(Change::Added("config_version"));
     }
-    document["config_version"] = toml_edit::value(i64::from(CONFIG_VERSION));
-    if let Some(llm) = document
-        .get_mut("llm")
-        .and_then(toml_edit::Item::as_table_like_mut)
-    {
-        for retired in [
-            "timeout_seconds",
-            "max_calls",
-            "max_output_tokens",
-            "max_budget_usd",
-        ] {
-            llm.remove(retired);
-        }
-    }
+
     if let Some(logging) = document.get("logging") {
         ensure!(
-            logging.is_table() || logging.is_inline_table(),
+            logging.is_table_like(),
             "logging must be a TOML table; no changes made"
         );
     }
     if let Some(directory) = directory {
-        document["logging"]["directory"] =
-            toml_edit::value(directory.to_str().context("log directory must be UTF-8")?);
-    }
-    if let Some(logging) = document
-        .get_mut("logging")
-        .and_then(toml_edit::Item::as_table_like_mut)
-    {
-        logging.remove("max_file_bytes");
-        logging.remove("retained_files");
-    }
-    if let Some(embeddings) = document
-        .get_mut("embeddings")
-        .and_then(toml_edit::Item::as_table_like_mut)
-    {
-        if embeddings
-            .get("batch_size")
-            .and_then(toml_edit::Item::as_integer)
-            == Some(0)
-        {
-            embeddings.remove("batch_size");
+        let requested = directory.to_str().context("log directory must be UTF-8")?;
+        if !document.contains_key("logging") {
+            document["logging"] = Item::Table(toml_edit::Table::new());
+        }
+        let logging = document["logging"]
+            .as_table_like_mut()
+            .context("invalid logging table")?;
+        if let Some(current) = logging.get_mut("directory") {
+            if current.as_str() != Some(requested) {
+                let mut replacement = toml_edit::Value::from(requested);
+                if let Some(value) = current.as_value() {
+                    *replacement.decor_mut() = value.decor().clone();
+                    visit::visit_value(&mut detached, value);
+                } else {
+                    detached.visit_item(current);
+                }
+                *current = Item::Value(replacement);
+                changes.push(Change::Updated("logging.directory"));
+            }
+        } else {
+            logging.insert("directory", toml_edit::value(requested));
+            changes.push(Change::Added("logging.directory"));
         }
     }
-    let content = document.to_string();
+    for &(section, key, name) in RETIRED_KEYS
+        .iter()
+        .chain([("embeddings", "batch_size", "embeddings.batch_size")].iter())
+    {
+        let Some(table) = document.get_mut(section).and_then(Item::as_table_like_mut) else {
+            continue;
+        };
+        if section == "embeddings" && table.get(key).and_then(Item::as_integer) != Some(0) {
+            continue;
+        }
+        detached.key(table, key);
+        if let Some(removed) = table.remove(key) {
+            detached.visit_item(&removed);
+            changes.push(Change::Removed(name));
+        }
+    }
+    if changes.is_empty() {
+        // Do not reserialize an already current file, even to normalize whitespace.
+        crate::config::Config::load_from_path(path)?;
+        validate(path)?;
+        return Ok(changes);
+    }
+    let mut content = document.to_string();
+    if !detached.0.is_empty() {
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&detached.0);
+    }
     let parsed: toml::Value =
         toml::from_str(&content).map_err(|_| anyhow::anyhow!("invalid upgraded config TOML"))?;
-    Operations::decode(&parsed)?;
-    let config: crate::config::Config = parsed
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("invalid application configuration; no changes made"))?;
-    config.validate()?;
-    if content == original {
-        return validate(path);
-    }
+    crate::config::Config::decode_document(parsed)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -167,7 +263,8 @@ pub fn upgrade_checked(
     if result.is_err() && owned {
         let _ = fs::remove_file(&temporary);
     }
-    result.context("configuration upgrade failed; inspect `mimir config check` before retrying")
+    result.context("configuration upgrade failed; inspect `mimir config check` before retrying")?;
+    Ok(changes)
 }
 
 fn append_entry<W: Write>(

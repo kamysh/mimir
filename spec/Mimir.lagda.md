@@ -500,6 +500,7 @@ import Mimir.CLIServiceBinding
 
 
 import Mimir.OperationalConfiguration
+import Mimir.ConfigurationReport
 import Mimir.OperationalLogProtocol
 import Mimir.OperationalLifecycle
 

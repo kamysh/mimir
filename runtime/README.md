@@ -23,12 +23,31 @@ The service runs `mimir judge watch` from the installed CLI. It manages model
 subprocesses and starts work when the database reports a pending experience.
 Configuring skills and startup reminders does not configure the judge.
 
+Set `workers = 1` under `[judge]` for sequential reviews. The default is four
+concurrent reviews per coordinator. Workers start as work becomes available.
+Choose a count your model and machine can handle. Each active review can
+start a separate backend process. `batch_size` controls selection separately,
+so a single worker can process multiple reviews in sequence.
+
+Run `mimir config check` to see the worker limit, including the default when
+omitted. Both this command and `mimir judge check-config` warn on standard
+error when judge settings pass validation. The warning leaves the success
+exit code and the judge command’s JSON unchanged. For example, four active
+reviews can use eight connections across the judge and its MCP processes,
+with additional connections needed for the watcher and other clients.
+Restart the watcher after changing the setting.
+
 For an agreed Claude Code setup, merge these sections into the existing private
 Mimir config. Preserve its database, embedding, notification and other settings.
 Choose a model actually available to the authenticated Claude account:
 
 ```toml
 [judge]
+# workers = 4 # Concurrent reviews (format range 1 to 65535). Use 1 for sequential reviews.
+# Warning: Each active review can use two PostgreSQL connections. Leave capacity
+# for the watcher, other clients and spikes in demand. The safe worker count
+# depends on your database settings and peak usage. Offline validation cannot
+# verify available capacity.
 # batch_size = 5 # optional positive selection; omit for all pending experiences
 mcp_command = "/ABSOLUTE/HOME/.local/bin/mimir-mcp"
 mcp_args = []

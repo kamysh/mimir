@@ -22,14 +22,14 @@ invoking an editor as separate operations.
 module Mimir.ConfigurationProtocol where
 
 open import Data.Bool using (Bool; true; false)
-open import Data.List using (List; []; _∷_)
+open import Data.List using (List; []; _∷_; _++_; map)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Nat using (ℕ)
 open import Data.Product using (_×_; _,_)
 open import Data.String using (String; toList)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.Unit using (⊤; tt)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)
 open import Mimir.Text using (Text)
 import Mimir.ConfigurationPath as Path
 import Mimir.ConfigurationIO as IO
@@ -41,6 +41,84 @@ import Mimir.StructuredValue as V
 import Mimir.OperationalConfiguration as Operations
 import Mimir.Validation as Validation
 import Mimir.Effects as Effects
+
+```
+
+## What should an upgrade change and report?
+
+Help for both the configuration group and the upgrade command describes
+the same edits. Add a missing format marker, reject an incompatible one,
+and require an absolute log directory when the file lacks one. A supplied
+directory replaces a different value. Remove only the six obsolete limits
+and a zero embedding batch size. An omitted judge worker count stays omitted.
+
+For example, `config_version = 1 # deployment format` already has the right
+value. Replacing it just to normalize its spelling would discard the comment.
+An empty edit list means validate in place and leave the file untouched,
+including its timestamp. On a real edit, retain comments on surviving keys,
+including a changed directory. Keep comments detached by removals as standalone
+comments at the end. Parsed TOML decorations separate them from strings such
+as a password containing a hash sign.
+
+A generic success message hides whether any change occurred. A full diff
+can expose secrets. Announce only the actions and key names after successful
+validation and, when needed, durable publication. A failed operation has no
+success announcement. The external TOML codec supplies comment text and
+the comparison of the requested and stored directory.
+
+```agda
+module UpgradePlan where
+  data Limit : Set where
+    timeoutSeconds maxCalls maxOutputTokens maxBudgetUsd maxFileBytes retainedFiles : Limit
+
+  data Edit : Set where
+    addFormat addDirectory changeDirectory removeZeroBatch : Edit
+    retire : Limit → Edit
+
+  data Directory : Set where
+    alreadySet supply replace : Directory
+
+  directoryEdits : Directory → List Edit
+  directoryEdits alreadySet = []
+  directoryEdits supply = addDirectory ∷ []
+  directoryEdits replace = changeDirectory ∷ []
+
+  whenPresent : Bool → Edit → List Edit
+  whenPresent true edit = edit ∷ []
+  whenPresent false _ = []
+
+  plan : Bool → Directory → (Limit → Bool) → Bool → List Edit
+  plan missingFormat directory present zeroBatch =
+    whenPresent missingFormat addFormat ++ directoryEdits directory ++
+    whenPresent (present timeoutSeconds) (retire timeoutSeconds) ++
+    whenPresent (present maxCalls) (retire maxCalls) ++
+    whenPresent (present maxOutputTokens) (retire maxOutputTokens) ++
+    whenPresent (present maxBudgetUsd) (retire maxBudgetUsd) ++
+    whenPresent (present maxFileBytes) (retire maxFileBytes) ++
+    whenPresent (present retainedFiles) (retire retainedFiles) ++
+    whenPresent zeroBatch removeZeroBatch
+
+  data Announcement : Set where
+    alreadyCurrent : Announcement
+    updated : Edit → List Edit → Announcement
+
+  success : List Edit → Announcement
+  success [] = alreadyCurrent
+  success (edit ∷ rest) = updated edit rest
+
+  noRewriteIfCurrent : ∀ edits → success edits ≡ alreadyCurrent → edits ≡ []
+  noRewriteIfCurrent [] _ = refl
+  noRewriteIfCurrent (_ ∷ _) ()
+
+  data Placement : Set where attached standalone : Placement
+
+  preserve : Placement → List Text → List (Placement × Text)
+  preserve place = map (λ comment → place , comment)
+
+  commentsSurvive : ∀ place comments →
+    map Data.Product.proj₂ (preserve place comments) ≡ comments
+  commentsSurvive place [] = refl
+  commentsSurvive place (c ∷ cs) = cong (c ∷_) (commentsSurvive place cs)
 
 data Content : Set where
   template : Operations.Admitted → Content
@@ -135,18 +213,28 @@ rely on that evidence. Neither derives the filesystem guarantee from an error co
     IO.Certified.successPublishesComplete Content content before IO.success after
       (writeReceipt writeSettings path content before events after IO.success observed) tt
 
-  -- The upgrade prepares a complete validated replacement. TOML rewriting is
-  -- external; its write must satisfy this certified publication boundary.
+  -- Only a nonempty upgrade plan needs a validated replacement.
   module Upgrade (path : Path.Path) (content : Content) where
     module Publication = IO.Replacement Content content
     recovery = Publication.recovery
 
-    data Runs : Maybe Content → List P.Event → Maybe Content → IO.Result → Set where
-      published : ∀ before result after → Publication.Receipt before result after →
-        Runs before ((replaceConfiguration path content , result) ∷ []) after result
+    open UpgradePlan using (Edit; Announcement)
 
-    failureRestoresOriginal : ∀ before events after failure →
-      Runs before events after (IO.failed failure) → after ≡ before
+    announcement : List Edit → IO.Result → Maybe Announcement
+    announcement edits IO.success = just (UpgradePlan.success edits)
+    announcement _ (IO.failed _) = nothing
+
+    data Runs : List Edit → Maybe Content → List P.Event → Maybe Content → IO.Result → Set where
+      current : Runs [] (just content) [] (just content) IO.success
+      published : ∀ {edit rest} before result after → Publication.Receipt before result after →
+        Runs (edit ∷ rest) before ((replaceConfiguration path content , result) ∷ []) after result
+
+    currentNeverWrites : ∀ {before events after result} →
+      Runs [] before events after result → events ≡ [] × after ≡ before
+    currentNeverWrites current = refl , refl
+
+    failureRestoresOriginal : ∀ {edits} before events after failure →
+      Runs edits before events after (IO.failed failure) → after ≡ before
     failureRestoresOriginal before events after failure (published _ _ _ receipt) =
       Publication.unchanged before (IO.failed failure) after receipt (λ ())
 
