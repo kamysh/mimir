@@ -29,7 +29,6 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const WORKERS: usize = 4;
 const PAGE: usize = 16;
 
 struct Running {
@@ -566,14 +565,12 @@ pub(super) async fn run(
     let mut client = connect_mcp(&settings).await?;
     let database = cases::connect(&settings.core.database).await?;
     runner::load_deferrals(&settings, &state, &mut client, Some(&database), &mut report).await?;
-    let mut coordinator = Coordinator::with_cycle(
-        NonZeroUsize::new(WORKERS).expect("positive capacity"),
-        &mut session.cycle,
-    );
+    let workers = NonZeroUsize::from(settings.judge.workers);
+    let mut coordinator = Coordinator::with_cycle(workers, &mut session.cycle);
     refresh_exclusions(&database, &mut coordinator).await?;
     client.stop().await;
 
-    let (events, mut replies) = mpsc::channel(WORKERS);
+    let (events, mut replies) = mpsc::channel(workers.get());
     let mut tasks = JoinSet::new();
     let mut running: Vec<Running> = Vec::new();
     let mut pending = VecDeque::new();
@@ -693,7 +690,7 @@ pub(super) async fn run(
     loop {
         let excluded: HashSet<_> = report.deferred_reviews.iter().map(|hold| hold.id).collect();
         for _ in 0..pending.len() {
-            if refreshing || running.len() == WORKERS {
+            if refreshing || running.len() >= workers.get() {
                 break;
             }
             let Some(job) = pending.front() else {
@@ -1124,6 +1121,44 @@ fn admission_fixture() -> (VecDeque<Entry>, VecDeque<Job>, oneshot::Receiver<Rep
     ));
     pending.push_back(manual);
     (ready, pending, rx)
+}
+
+#[cfg(test)]
+#[test]
+fn judge_workers_bound_concurrent_reviews_until_cleanup() {
+    use mimir_core::judge_coordination::DispatchError;
+    let (_, pending, _reply) = admission_fixture();
+    for (setting, count) in [
+        ("", 4),
+        ("workers=1", 1),
+        ("workers=2", 2),
+        ("workers=6", 6),
+    ] {
+        let config: super::config::JudgeConfig =
+            toml::from_str(&format!("batch_size=9\n{setting}")).unwrap();
+        let mut pool = Coordinator::new(config.workers.into());
+        let excluded = HashSet::new();
+        let mut row = pending[0].snapshot.clone();
+        let mut tickets = Vec::new();
+        for id in 1..=count {
+            row.experience.id = Uuid::from_u128(id);
+            pool.observe(&row).unwrap();
+            tickets.push(pool.dispatch(&row, &excluded).unwrap());
+        }
+        row.experience.id = Uuid::from_u128(count + 1);
+        pool.observe(&row).unwrap();
+        assert_eq!(
+            pool.dispatch(&row, &excluded).unwrap_err(),
+            DispatchError::AtCapacity
+        );
+        pool.retire(&tickets[0]).unwrap();
+        assert_eq!(
+            pool.dispatch(&row, &excluded).unwrap_err(),
+            DispatchError::AtCapacity
+        );
+        assert!(pool.cleaned(&tickets[0]));
+        pool.dispatch(&row, &excluded).unwrap();
+    }
 }
 
 #[cfg(test)]

@@ -33,6 +33,9 @@ open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
 open import Relation.Nullary using (Dec; yes; no)
 open import Mimir.Validation using (Fault)
 import Mimir.JudgeCoordinator as Coordinator
+import Mimir.JudgeConfiguration as Config
+import Data.Fin as Fin
+import Data.Nat as Nat
 import Mimir.WatchDecisions as Watch
 import Mimir.PendingSelection as Selection
 import Mimir.ReviewObservation as O
@@ -128,8 +131,21 @@ work to the live generation so an old message cannot cross a restart.
     old ≢ owner → Accepted (live owner scope) old scope work → ⊥
   oldOwnerCannotAccept different accepted = different refl
 
-  module Control (capacity : ℕ) where
+```
+
+The host takes the slot count from the judge settings. Giving the host a
+second independent limit would let it admit more reviews than requested.
+Every admitted ticket names a slot below the configured count, including
+when an old attempt is still waiting for cleanup. With one worker the
+only possible slot is zero. Control messages remain outside the pool.
+
+```agda
+  module Control (settings : Config.Judge) where
+    capacity = Config.capacity (Config.Judge.workers settings)
     module Pool = Coordinator.Pool capacity
+
+    slotWithinLimit : ∀ (slot : Pool.Slot) → Fin.toℕ slot Nat.< capacity
+    slotWithinLimit = Data.Fin.Properties.toℕ<n
     open Pool
 
     WorkerPoolDrained : State → Set

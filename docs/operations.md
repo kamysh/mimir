@@ -17,26 +17,79 @@ config_version = 1
 directory = "/absolute/path/to/mimir/logs"
 ```
 
-For an existing configuration:
+## Upgrading a configuration file
+
+Run `mimir config help` or `mimir config help upgrade` to review the changes
+without reading or editing a file. Use `mimir config upgrade` alone to keep
+an existing log directory. If `logging.directory` is missing, supply an
+absolute path. Supplying one also changes a different existing directory.
 
 ```sh
 mimir config upgrade --log-directory "$HOME/.local/state/mimir/logs"
 mimir config check
 ```
 
-Both commands accept `--config PATH`; otherwise they use `MIMIR_CONFIG`, then
+Both commands accept `--config PATH`. Otherwise they use `MIMIR_CONFIG`, then
 `$XDG_CONFIG_HOME/mimir/config.toml`, then `$HOME/.config/mimir/config.toml`.
-Upgrade preserves credentials, unrelated settings and comments, uses a private
-atomic replacement, and creates no backup. It rejects malformed configurations
+The upgrade adds a missing `config_version` and removes obsolete keys from
+`[llm]` (`timeout_seconds`, `max_calls`, `max_output_tokens`, `max_budget_usd`)
+and `[logging]` (`max_file_bytes`, `retained_files`). It removes
+`embeddings.batch_size` only when zero. Omitted defaults such as
+`judge.workers` stay omitted.
+
+The command validates the proposed file before atomic replacement and
+creates no backup. It preserves credentials and unrelated settings. Inline
+comments on updated settings stay with them. Comments from removed settings
+become standalone comments at the end of the file. The summary lists added,
+updated and removed keys without displaying their values. If the file is
+already current, the command validates it and leaves it untouched.
+It rejects malformed configurations
 and unsupported format versions without overwriting them. Do not manually
 lower a newer format version to make an older binary accept it.
 
 `config check` validates optional judge settings when present, without database
 or model calls. Graph-only installations do not need `[judge]` or `[llm]`.
+With a configured judge, the check prints the effective worker limit.
+Each active review can use two PostgreSQL connections. Allow for other
+clients and peak demand. The offline warning leaves the exit code unchanged.
 Missing or invalid required settings produce a field-specific error. A logging
 directory must be writable when starting application work; the offline check
 does not create directories. No database schema change is needed for these
 operational settings.
+
+## Reading the configuration report
+
+Run `mimir config check` or `mimir config check --config PATH`. After validation,
+the command groups settings by section and explains each one. It reads one
+snapshot of the selected file. A running watcher may still have older settings.
+
+For example, a judge with an explicit batch size and no worker override shows
+
+```text
+[judge]
+  workers = 4 [default]
+    Maximum simultaneous reviews. Use 1 for sequential processing.
+  batch_size = 5 [file]
+    How many pending reviews to select at a time.
+```
+
+- **File** means the key was supplied, even if it matches the default.
+- **Default** means the reader supplied the value. Provider defaults depend on
+  the chosen backend. A local encoder always uses its built-in model.
+- **Runtime** describes a later decision. For example, PostgreSQL password
+  lookup checks a literal password first, then a nonempty `PGPASSWORD`, then
+  the password file. The check never reads that file or tests a connection.
+- **Inactive** means the feature is disabled or another mode was selected.
+  **File ignored** means a supplied setting has no effect in this mode.
+- **Unset** means there is no selected value. For example, without
+  `retirement.grace_hours` the defeated-belief sweep stays paused.
+- **Hidden** protects passwords, keys, tokens, custom API addresses, command
+  arguments and mail identities. The report still contains operational details
+  such as server names, database roles, project names and local paths. Review
+  it before sharing.
+
+This is a human-readable report. Use `mimir judge check-config` for the
+judge's JSON validation result. Neither command changes the file.
 
 ## MCP request lifetime and cancellation
 

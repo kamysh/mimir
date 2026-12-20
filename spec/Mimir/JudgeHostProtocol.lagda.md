@@ -619,7 +619,7 @@ to follow that particular wake.
 
   checkConfig : Script ℕ
   checkConfig = ask loadConfig λ where
-    (inj₂ _) → ask (stdout valid) (λ _ → done 0)
+    (inj₂ _) → ask (reportDiagnostic Config.capacityWarning) (λ _ → ask (stdout valid) (λ _ → done 0))
     (inj₁ detail) → ask (reportDiagnostic detail) (λ _ → ask (stdout (invalidConfig detail)) (λ _ → done 2))
 
   data Receipt : (effect : Effect) → Reply effect → Set where

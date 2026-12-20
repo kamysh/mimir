@@ -24,7 +24,7 @@ open import Data.Bool using (Bool; true; false; not; _∧_; _∨_)
 open import Data.List using (List; []; _∷_; length; reverse)
 open import Data.Bool.ListAction using (all; any)
 open import Data.Maybe using (Maybe; just; nothing; is-just; is-nothing)
-open import Data.Nat using (ℕ; _≤?_)
+open import Data.Nat using (ℕ; zero; suc; _≤?_)
 open import Data.Fin using (_≟_)
 open import Data.Product using (_×_; _,_)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
@@ -65,9 +65,38 @@ data Backend : Set where claudeCode codex commandMode api : Backend
 data Provider : Set where openai anthropic openrouter deepseek zai gemini compatible : Provider
 data Effort : Set where minimal low medium high xhigh : Effort
 
+```
+
+## How many reviews may run at once?
+
+A machine running a local model may have room for one review while a remote
+provider can handle several. A fixed pool of four forces both to make the
+same tradeoff. Omission keeps four for existing installations. With
+`workers = 1` and `batch_size = 5`, five eligible reviews can run in turn.
+Limiting selection to one instead would change which work the judge sees.
+
+The coordinator allocates its slots at startup. A positive 16-bit count
+bounds that allocation independently of the host word size. Reject zero
+because a pool with no slot can never make progress. Reject larger values
+instead of silently changing the requested concurrency. The decoder stores
+the number of slots beyond the first so every constructed pool has a slot.
+
+```agda
+record Workers : Set where
+  constructor firstPlus
+  field additional : ℕ
+
+capacity : Workers → ℕ
+capacity (firstPlus n) = suc n
+
+workerCount : V.Value → Validation.Fault ⊎ Workers
+workerCount raw = unsigned 65535 raw >>= λ where
+  zero → inj₁ (Validation.fault [] Validation.invalidNumber "judge.workers must be positive")
+  (suc n) → inj₂ (firstPlus n)
+
 record Judge : Set where
   constructor judgeSettings
-  field batchSize : Maybe ℕ; project : Maybe Text; mcpCommand : Text; mcpArgs : List Text
+  field workers : Workers; batchSize : Maybe ℕ; project : Maybe Text; mcpCommand : Text; mcpArgs : List Text
 
 record Llm : Set where
   constructor llmSettings
@@ -79,6 +108,40 @@ record Runtime : Set where
   constructor runtime
   field core : Core.Config; judge : Judge; llm : Llm; email : Email.Config
 
+```
+
+## What can an offline check promise?
+
+The file format accepts counts from 1 to 65535. A valid count can still
+exhaust PostgreSQL connections. For example, four active reviews can use
+eight connections across the judge and its MCP processes. The watcher and
+other clients need headroom too. A fixed cutoff such as 97 assumes a
+particular server configuration. A live count would change with demand and
+would make validation depend on a reachable server.
+
+After successful validation, `mimir config check` reports the effective
+worker limit and warns on standard error whenever the judge is configured.
+A configuration without a judge has no worker limit to report. The judge
+check emits the same warning separately from its JSON response. A failed
+check returns the validation error before any success guidance. Neither
+check estimates availability or changes the configured count.
+
+```agda
+capacityWarning : Text
+capacityWarning = toList "Warning: Each active review can use two PostgreSQL connections. Leave capacity for the watcher, other clients and spikes in demand. The safe worker count depends on your database settings and peak usage. Offline validation cannot verify available capacity."
+
+record Guidance : Set where
+  constructor guidance
+  field effectiveWorkers : ℕ; warning : Text
+
+offlineGuidance : Maybe Judge → Maybe Guidance
+offlineGuidance nothing = nothing
+offlineGuidance (just j) = just (guidance (capacity (Judge.workers j)) capacityWarning)
+
+reportsConfiguredLimit : ∀ j → offlineGuidance (just j) ≡
+  just (guidance (capacity (Judge.workers j)) capacityWarning)
+reportsConfiguredLimit j = refl
+
 backend = enum (("claude-code" , claudeCode) ∷ ("codex" , codex) ∷ ("command" , commandMode) ∷ ("api" , api) ∷ [])
 provider = enum (("openai" , openai) ∷ ("anthropic" , anthropic) ∷ ("openrouter" , openrouter) ∷
   ("deepseek" , deepseek) ∷ ("zai" , zai) ∷ ("gemini" , gemini) ∷ ("openai-compatible" , compatible) ∷ [])
@@ -89,10 +152,11 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
   module E = EmailWire.Decode sizeMaximum
 
   judge : V.Value → Validation.Fault ⊎ Judge
-  judge = recordOf ("batch_size" ∷ "project" ∷ "mcp_command" ∷ "mcp_args" ∷ []) (λ fields →
+  judge = recordOf ("workers" ∷ "batch_size" ∷ "project" ∷ "mcp_command" ∷ "mcp_args" ∷ []) (λ fields →
+    defaulted "workers" (firstPlus 3) workerCount fields >>= λ pool →
     optional "batch_size" (unsigned sizeMaximum) fields >>= λ batch → optional "project" V.asString fields >>= λ project →
     defaulted "mcp_command" (toList "mimir-mcp") V.asString fields >>= λ cmd →
-    defaulted "mcp_args" [] (readArray V.asString) fields >>= λ args → inj₂ (judgeSettings batch project cmd args))
+    defaulted "mcp_args" [] (readArray V.asString) fields >>= λ args → inj₂ (judgeSettings pool batch project cmd args))
 
   llm : V.Value → Validation.Fault ⊎ Llm
   llm = recordOf ("backend" ∷ "model" ∷ "reasoning_effort" ∷ "provider" ∷ "api_key" ∷ "base_url" ∷ "command" ∷ "args" ∷ [])

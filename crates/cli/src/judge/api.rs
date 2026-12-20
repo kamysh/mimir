@@ -62,37 +62,45 @@ pub struct ApiBackend<'a> {
     feedback: Vec<Value>,
 }
 
+fn provider_defaults(provider: Provider) -> (Wire, &'static str, &'static str) {
+    match provider {
+        Provider::Openai => (Wire::OpenAi, "https://api.openai.com/v1", "responses"),
+        Provider::Anthropic => (Wire::Anthropic, "https://api.anthropic.com/v1", "messages"),
+        Provider::Openrouter => (
+            Wire::Chat,
+            "https://openrouter.ai/api/v1",
+            "chat/completions",
+        ),
+        Provider::Deepseek => (Wire::Chat, "https://api.deepseek.com", "chat/completions"),
+        Provider::Zai => (
+            Wire::Chat,
+            "https://api.z.ai/api/paas/v4",
+            "chat/completions",
+        ),
+        Provider::Gemini => (
+            Wire::Chat,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "chat/completions",
+        ),
+        Provider::OpenaiCompatible => (Wire::Chat, "", "chat/completions"),
+    }
+}
+
+impl Provider {
+    pub(crate) fn default_base(self) -> &'static str {
+        provider_defaults(self).1
+    }
+}
+
 impl<'a> ApiBackend<'a> {
     pub fn new(config: &'a LlmConfig) -> Result<Option<Self>> {
         if config.backend != Kind::Api {
             bail!("API backend requires llm.backend=api");
         }
-        let (wire, default_base, endpoint) = match config.provider {
-            Some(Provider::Openai) => (Wire::OpenAi, "https://api.openai.com/v1", "responses"),
-            Some(Provider::Anthropic) => {
-                (Wire::Anthropic, "https://api.anthropic.com/v1", "messages")
-            }
-            Some(Provider::Openrouter) => (
-                Wire::Chat,
-                "https://openrouter.ai/api/v1",
-                "chat/completions",
-            ),
-            Some(Provider::Deepseek) => {
-                (Wire::Chat, "https://api.deepseek.com", "chat/completions")
-            }
-            Some(Provider::Zai) => (
-                Wire::Chat,
-                "https://api.z.ai/api/paas/v4",
-                "chat/completions",
-            ),
-            Some(Provider::Gemini) => (
-                Wire::Chat,
-                "https://generativelanguage.googleapis.com/v1beta/openai",
-                "chat/completions",
-            ),
-            Some(Provider::OpenaiCompatible) => (Wire::Chat, "", "chat/completions"),
-            None => return Ok(None),
+        let Some(provider) = config.provider else {
+            return Ok(None);
         };
+        let (wire, default_base, endpoint) = provider_defaults(provider);
         ensure!(
             config.provider != Some(Provider::OpenaiCompatible) || config.base_url.is_some(),
             "llm.base_url is required for openai-compatible"

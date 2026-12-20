@@ -54,7 +54,7 @@
         # Shared attrs for both packages
         commonAttrs = {
           pname = "mimir";
-          version = "4.0.0";
+          version = "4.0.1";
           src = ./.;
           cargoLock = {
             lockFile = ./Cargo.lock;

@@ -20,10 +20,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Check compatibility or upgrade an existing configuration offline.
-    #[command(subcommand)]
+    #[command(subcommand,after_help = configuration::upgrade_help())]
     Config(configuration::Command),
     /// Configure and run the bounded learning judge.
-    #[command(subcommand)]
+    #[command(subcommand, after_help = judge::worker_help())]
     Judge(judge::JudgeCommand),
 
     /// Create a configuration file.

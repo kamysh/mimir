@@ -4,6 +4,7 @@ use anyhow::{anyhow, ensure, Result};
 use mimir_core::config::Config;
 use mimir_notifications::config::EmailConfig;
 use serde::Deserialize;
+use std::num::NonZeroU16;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -52,6 +53,8 @@ impl ReasoningEffort {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JudgeConfig {
+    #[serde(default = "default_workers")]
+    pub workers: NonZeroU16,
     pub batch_size: Option<usize>,
     pub project: Option<String>,
     #[serde(default = "default_mcp_command")]
@@ -210,6 +213,10 @@ fn endpoint(raw: &str) -> Result<()> {
     Ok(())
 }
 
+fn default_workers() -> NonZeroU16 {
+    NonZeroU16::new(4).unwrap()
+}
+
 impl JudgeConfig {
     fn validate(&self) -> Result<()> {
         ensure!(
@@ -312,6 +319,31 @@ pub fn load(explicit: Option<&Path>) -> Result<RuntimeConfig> {
     let path = resolved_path(explicit)?;
     validate_file_security(&path)?;
     let (core, operations) = Config::load_with_operations(&path)?;
+    let (judge, llm) = judge_sections(&core)?;
+    let email = email_section(&core)?;
+    Ok(RuntimeConfig {
+        path,
+        core,
+        operations,
+        judge,
+        llm,
+        email,
+    })
+}
+
+pub(crate) fn check_permissions(path: &Path) -> Result<()> {
+    validate_file_security(&resolved_path(Some(path))?)
+}
+
+pub(crate) fn judge_sections(core: &Config) -> Result<(JudgeConfig, LlmConfig)> {
+    if let Some(value) = core.judge.as_ref().and_then(|table| table.get("workers")) {
+        ensure!(
+            value
+                .as_integer()
+                .is_some_and(|n| (1..=i64::from(u16::MAX)).contains(&n)),
+            "judge.workers must be an integer from 1 to 65535"
+        );
+    }
     let judge: JudgeConfig = section(core.judge.as_ref(), "judge")?;
     if let Some(llm) = &core.llm {
         for retired in [
@@ -325,21 +357,18 @@ pub fn load(explicit: Option<&Path>) -> Result<RuntimeConfig> {
         }
     }
     let llm: LlmConfig = section(core.llm.as_ref(), "llm")?;
+    judge.validate()?;
+    llm.validate()?;
+    Ok((judge, llm))
+}
+
+pub(crate) fn email_section(core: &Config) -> Result<EmailConfig> {
     let email: EmailConfig = match core.email.as_ref() {
         Some(table) => section(Some(table), "email")?,
         None => EmailConfig::default(),
     };
-    judge.validate()?;
-    llm.validate()?;
     email.validate()?;
-    Ok(RuntimeConfig {
-        path,
-        core,
-        operations,
-        judge,
-        llm,
-        email,
-    })
+    Ok(email)
 }
 
 #[cfg(all(test, unix))]
@@ -378,6 +407,26 @@ mod tests {
     fn valid(text: &str) -> bool {
         let fixture = Fixture::new(0o700);
         load(Some(&fixture.config(text, 0o600))).is_ok()
+    }
+
+    #[test]
+    fn judge_workers_are_checked_before_startup() {
+        for value in ["0", "-1", "65536", "1.5", "'2'", "true"] {
+            let fixture = Fixture::new(0o700);
+            let text = format!(
+                "{DATABASE}{}",
+                HARNESS.replace("[judge]", &format!("[judge]\nworkers={value}"))
+            );
+            let error = load(Some(&fixture.config(&text, 0o600))).err().unwrap();
+            assert!(
+                error.to_string().contains("judge.workers"),
+                "{value}: {error}"
+            );
+        }
+        assert!(valid(&format!(
+            "{DATABASE}{}",
+            HARNESS.replace("[judge]", "[judge]\nworkers=65535")
+        )));
     }
 
     #[test]

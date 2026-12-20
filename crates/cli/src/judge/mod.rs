@@ -49,6 +49,23 @@ const INVALID_CONFIG: i32 = 2;
 const UNAVAILABLE: i32 = 5;
 const INCOMPLETE: i32 = 3;
 
+pub(super) const CAPACITY_WARNING: &str =
+    "Warning: Each active review can use two PostgreSQL connections. Leave capacity
+for the watcher, other clients and spikes in demand. The safe worker count
+depends on your database settings and peak usage. Offline validation cannot
+verify available capacity.";
+
+pub(super) fn worker_help() -> String {
+    format!(
+        "Under [judge] in config.toml, set workers to limit concurrent reviews
+(default 4, format range 1 to 65535). Use workers = 1 for sequential reviews.
+Set batch_size to limit how many reviews the judge selects at a time.
+Omit batch_size to select all pending reviews.
+
+{CAPACITY_WARNING}"
+    )
+}
+
 #[derive(Subcommand)]
 pub enum JudgeCommand {
     /// Browse failures, inspect attempts and repair reviews. Redirect output for plain text.
@@ -59,12 +76,14 @@ pub enum JudgeCommand {
         state_dir: Option<PathBuf>,
     },
     /// Validate judge, LLM and optional email settings without network or database I/O.
+    #[command(after_help = worker_help())]
     CheckConfig {
         /// Config file; defaults to MIMIR_CONFIG, then the XDG config path.
         #[arg(long)]
         config: Option<PathBuf>,
     },
     /// Watch for pending reviews. SIGHUP reloads configuration.
+    #[command(after_help = worker_help())]
     Watch {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -208,6 +227,7 @@ async fn dispatch_inner(command: JudgeCommand) -> i32 {
         }
         JudgeCommand::CheckConfig { config } => match config::load(config.as_deref()) {
             Ok(_settings) => {
+                eprintln!("{CAPACITY_WARNING}");
                 println!("{}", json!({"status":"valid","schema_version":1}));
                 0
             }

@@ -81,8 +81,22 @@ document chunks to its provider. A configured API judge sends the selected
 experience and retrieved tool results to its provider; a CLI harness uses its
 configured model account. The judge does not run automatically.
 
-Optional judge configuration and maintenance are covered in the
-[runtime guide](runtime/README.md).
+By default, the judge runs up to **4 reviews at once**. For sequential reviews,
+set `workers = 1` in the existing `[judge]` section of `~/.config/mimir/config.toml`.
+The file format accepts 1 to 65535. The optional `batch_size` limits how many
+reviews the judge selects. For example, with `batch_size = 5` and `workers = 1`,
+the judge can select five reviews and work through them one at a time.
+
+**Warning** Each active review can use two PostgreSQL connections. Leave
+capacity for the watcher, other clients and spikes in demand. The safe worker
+count depends on your database settings and peak usage. Offline validation
+cannot verify available capacity.
+
+Run `mimir config check` to see the worker limit and an explanation of every
+setting, including defaults and inactive features. The check runs offline.
+See [how to read the report](docs/operations.md#reading-the-configuration-report).
+Restart the watcher after editing.
+See `mimir judge --help` or the [runtime guide](runtime/README.md) for setup.
 
 ## Installation
 
@@ -312,9 +326,9 @@ mimir config upgrade --log-directory "$HOME/.local/state/mimir/logs"
 mimir config check
 ```
 
-Version 2.2.1 also removes the old `[llm]` review limits: `timeout_seconds`,
-`max_calls`, `max_output_tokens`, and `max_budget_usd`. Run `mimir config upgrade`
-to remove these retired keys; other settings and comments are preserved.
+Use `mimir config help upgrade` to review the [upgrade rules](docs/operations.md#upgrading-a-configuration-file).
+Omit `--log-directory` to keep the existing directory. The upgrade lists
+changed keys and preserves comments. An already current file is left untouched.
 
 Version 2.2.3 fixes judge reviews that extract new learning items. The judge
 now lets PostgreSQL assign their IDs before checking their source references.
