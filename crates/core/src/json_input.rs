@@ -136,9 +136,8 @@ pub fn require_named_records(root: &str, value: &Value) -> Result<(), crate::val
         };
         for (name, field) in fields {
             match name.as_str() {
-                "learning_items" | "source_records" | "predictions" | "feedback" | "links"
-                | "candidates" | "candidate_feedback" | "candidate_links" | "assessments"
-                | "extracted_items" | "source_coverage" => {
+                "learning_items" | "predictions" | "feedback" | "links" | "candidates"
+                | "candidate_feedback" | "candidate_links" | "assessments" | "extracted_items" => {
                     if let Some(items) = field.as_array() {
                         path.push(Segment::Key(name.clone()));
                         for (index, item) in items.iter().enumerate() {

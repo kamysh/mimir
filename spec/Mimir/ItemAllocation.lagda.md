@@ -79,44 +79,44 @@ reuse keys owners identity owner with owners identity
 -- sqlIdentity is returned by INSERT ... DEFAULT ... RETURNING item_id. It is
 -- consulted only for an unreserved (experience, key); retries use the ledger.
 allocate : Keys → Owners.Registry → UUID → Text → Text → Text → UUID → Outcome
-allocate keys owners experience name source actor sqlIdentity with keys experience name
-... | just identity = reuse keys owners identity (experience , source , actor)
+allocate keys owners experience name statement actor sqlIdentity with keys experience name
+... | just identity = reuse keys owners identity (experience , statement , actor)
 ... | nothing with owners sqlIdentity
 ...   | just _ = refused (fault [] wrongIdentity "PostgreSQL item identity is occupied")
 ...   | nothing = ready sqlIdentity (writeKey experience name sqlIdentity keys)
-    (OwnerStore.write sqlIdentity (just (experience , source , actor)) owners)
+    (OwnerStore.write sqlIdentity (just (experience , statement , actor)) owners)
 
 -- Optional id+key readback must agree with the reservation. Supplying a new
 -- UUID together with a key cannot turn it into an allocation instruction.
 reuseKey : Keys → Owners.Registry → UUID → Text → UUID → Text → Text → Outcome
-reuseKey keys owners experience name identity source actor with keys experience name
+reuseKey keys owners experience name identity statement actor with keys experience name
 ... | nothing = refused (fault [] missingReference "new items must omit id")
 ... | just assigned with identity ≟UUID assigned
 ...   | no _ = refused (fault [] wrongIdentity "item key and UUID disagree")
-...   | yes _ = reuse keys owners identity (experience , source , actor)
+...   | yes _ = reuse keys owners identity (experience , statement , actor)
 
-newIdentityComesFromPostgreSQL : ∀ keys owners experience name source actor sqlIdentity →
+newIdentityComesFromPostgreSQL : ∀ keys owners experience name statement actor sqlIdentity →
   keys experience name ≡ nothing → owners sqlIdentity ≡ nothing →
-  allocate keys owners experience name source actor sqlIdentity ≡
+  allocate keys owners experience name statement actor sqlIdentity ≡
     ready sqlIdentity (writeKey experience name sqlIdentity keys)
-      (OwnerStore.write sqlIdentity (just (experience , source , actor)) owners)
-newIdentityComesFromPostgreSQL keys owners experience name source actor sqlIdentity absent unused
+      (OwnerStore.write sqlIdentity (just (experience , statement , actor)) owners)
+newIdentityComesFromPostgreSQL keys owners experience name statement actor sqlIdentity absent unused
   rewrite absent | unused = refl
 
-reservedKeyIgnoresNewSQLIdentity : ∀ keys owners experience name source actor identity first second →
+reservedKeyIgnoresNewSQLIdentity : ∀ keys owners experience name statement actor identity first second →
   keys experience name ≡ just identity →
-  allocate keys owners experience name source actor first ≡
-    allocate keys owners experience name source actor second
-reservedKeyIgnoresNewSQLIdentity keys owners experience name source actor identity first second found
+  allocate keys owners experience name statement actor first ≡
+    allocate keys owners experience name statement actor second
+reservedKeyIgnoresNewSQLIdentity keys owners experience name statement actor identity first second found
   rewrite found = refl
 
-sameKeyRetryStable : ∀ keys owners experience name source actor identity →
+sameKeyRetryStable : ∀ keys owners experience name statement actor identity →
   keys experience name ≡ just identity →
-  owners identity ≡ just (experience , source , actor) →
-  ∀ sqlIdentity → allocate keys owners experience name source actor sqlIdentity ≡
+  owners identity ≡ just (experience , statement , actor) →
+  ∀ sqlIdentity → allocate keys owners experience name statement actor sqlIdentity ≡
     ready identity keys owners
-sameKeyRetryStable keys owners experience name source actor identity found owned sqlIdentity
-  rewrite found | owned with Owners.ownerEqual (experience , source , actor) (experience , source , actor)
+sameKeyRetryStable keys owners experience name statement actor identity found owned sqlIdentity
+  rewrite found | owned with Owners.ownerEqual (experience , statement , actor) (experience , statement , actor)
 ... | no impossible = ⊥-elim (impossible refl)
 ... | yes _ = refl
 
@@ -154,11 +154,11 @@ referenceCountExact : ∀ {keys experience names identities} → References keys
 referenceCountExact none = refl
 referenceCountExact (more found remaining) rewrite referenceCountExact remaining = refl
 
-allocationCollisionRefused : ∀ keys owners experience name source actor sqlIdentity old →
+allocationCollisionRefused : ∀ keys owners experience name statement actor sqlIdentity old →
   keys experience name ≡ nothing → owners sqlIdentity ≡ just old →
-  allocate keys owners experience name source actor sqlIdentity ≡
+  allocate keys owners experience name statement actor sqlIdentity ≡
     refused (fault [] wrongIdentity "PostgreSQL item identity is occupied")
-allocationCollisionRefused keys owners experience name source actor sqlIdentity old absent occupied
+allocationCollisionRefused keys owners experience name statement actor sqlIdentity old absent occupied
   rewrite absent | occupied = refl
 
 -- Publication occurs only with the enclosing experience/review commit. Later

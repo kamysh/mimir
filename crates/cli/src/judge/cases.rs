@@ -43,8 +43,8 @@ pub(super) async fn open(
 ) -> Result<Option<RepairCase>> {
     let row = client
         .query_opt(
-            "WITH source AS (SELECT id, revision FROM mimir_experiences
-         WHERE id = $1 AND revision = $2 AND (reviewed_revision < revision OR $3::jsonb->>'remedy' = 'answer_question') FOR SHARE)
+            "WITH source AS (SELECT id, COALESCE(queued_revision,revision) AS revision FROM mimir_experiences
+         WHERE id = $1 AND COALESCE(queued_revision,revision) = $2 AND (reviewed_revision < COALESCE(queued_revision,revision) OR $3::jsonb->>'remedy' = 'answer_question') FOR SHARE)
          INSERT INTO mimir_review_repair_cases (experience_id, source_revision, remedy)
          SELECT id, revision, CASE WHEN $3::jsonb ? 'dialogue'
            THEN $3::jsonb || jsonb_build_object('question_id', gen_random_uuid()) ELSE $3::jsonb END FROM source
@@ -127,7 +127,7 @@ pub(super) async fn answer(
         serde_json::json!({"question_id":original.question_id,"question":question,"answer":answer}),
     );
     updated.dialogue = None;
-    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'question_id'=$4::jsonb->'question_id' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND revision=$2 AND project=$5 AND review_revision=$6 FOR SHARE)",
+    let changed = client.execute("UPDATE mimir_review_repair_cases SET remedy=(remedy || jsonb_build_object('answers', $3::jsonb->'answers')) - 'dialogue' WHERE experience_id=$1 AND source_revision=$2 AND remedy->>'remedy'='answer_question' AND remedy->'question_id'=$4::jsonb->'question_id' AND remedy->'dialogue'=$4::jsonb->'dialogue' AND COALESCE(remedy->'answers', '[]'::jsonb)=COALESCE($4::jsonb->'answers', '[]'::jsonb) AND EXISTS (SELECT 1 FROM mimir_experiences WHERE id=$1 AND COALESCE(queued_revision,revision)=$2 AND project=$5 AND review_revision=$6 FOR SHARE)",
         &[&held.id, &held.revision, &serde_json::to_value(&updated)?, &serde_json::to_value(original)?, &selection.project, &selection.prior_review]).await?;
     anyhow::ensure!(changed == 1, "The question changed while you were answering. Reopen the repair to read the current question.");
     Ok(SavedAnswer {
@@ -145,7 +145,7 @@ pub(super) async fn list(
 ) -> Result<Vec<(DeferredReview, i64, i64)>> {
     let rows = client
         .query(
-            "SELECT c.experience_id, c.source_revision, c.remedy, e.revision, e.reviewed_revision
+            "SELECT c.experience_id, c.source_revision, c.remedy, COALESCE(e.queued_revision,e.revision), e.reviewed_revision
         FROM mimir_review_repair_cases c JOIN mimir_experiences e ON e.id=c.experience_id
         WHERE $1::text IS NULL OR e.project=$1",
             &[project],
@@ -244,7 +244,7 @@ pub(super) async fn latest_attempt(
             "SELECT t.transcript FROM mimir_failed_review_transcripts t
          JOIN mimir_experiences e ON e.id=t.experience_id
          WHERE t.experience_id=$1 AND t.source_revision=$2
-           AND e.revision=$2 AND e.reviewed_revision < e.revision
+           AND COALESCE(e.queued_revision,e.revision)=$2 AND e.reviewed_revision < COALESCE(e.queued_revision,e.revision)
          ORDER BY t.created_at DESC,t.id DESC FETCH FIRST 1 ROW ONLY",
             &[&case.id, &case.revision],
         )

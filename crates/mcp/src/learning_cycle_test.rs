@@ -31,79 +31,21 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
     .with_embedding_provider(Box::new(Provider));
     let capabilities = handle_tool_call(&service, "learning_capabilities", &json!({})).await?;
     ensure!(
-        capabilities["source_coverage"] == true,
+        capabilities["item_accounting"] == true,
         "missing source contract"
     );
     ensure!(
-        capabilities["contract_version"] == 3,
-        "PostgreSQL item allocation contract missing"
+        capabilities["contract_version"] == 5,
+        "structured learning missing"
     );
-    let source = json!({"project":"isolated-source-mcp","context":"source fixture","action":"extract all","outcome":"unknown","source":"agent_report","evidence":["event/1"],"source_records":[{"source_ref":"event/1","actor":"agent","provenance":"agent_report","text":"I suggest checking first."}]});
-    let request = json!({"experience":source,"expected_revision":0});
-    let saved = handle_tool_call(&service, "record_experience", &request).await?;
-    let source_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-    ensure!(
-        handle_tool_call(&service, "get_learning_review", &json!({"id":source_id})).await?
-            ["review"]
-            .is_null(),
-        "new source must await review"
-    );
-    let receipt = json!({"experience_id":source_id,"experience_revision":1,"reviewer":"offline-fixture","rationale":"retain suggestion without inferred outcome","extracted_items":[{"key":"checking-first","kind":"suggestion","source_ref":"event/1","actor":"agent","statement":"I suggest checking first.","conditions":"untried"}],"source_coverage":[{"source_ref":"event/1","status":"unresolved","reason":"Untried suggestion requires later outcome"}]});
-    let allocated = handle_tool_call(
-        &service,
-        "review_experience",
-        &json!({"review":receipt,"expected_review_revision":0}),
-    )
-    .await?;
-    let item_id = allocated["item_ids"]["checking-first"].clone();
-    ensure!(
-        item_id
-            .as_str()
-            .is_some_and(|id| Uuid::parse_str(id).is_ok()),
-        "PostgreSQL item ID missing"
-    );
-    let replay = handle_tool_call(
-        &service,
-        "review_experience",
-        &json!({"review":receipt,"expected_review_revision":0}),
-    )
-    .await?;
-    ensure!(
-        replay["item_ids"]["checking-first"] == item_id,
-        "review retry reallocated the item"
-    );
-    ensure!(
-        handle_tool_call(&service, "get_learning_review", &json!({"id":source_id})).await?
-            ["review"]["source_coverage"][0]["status"]
-            == "unresolved",
-        "coverage receipt missing"
-    );
-    // Two wire names can denote the same assigned item. A failed correction
-    // must preserve the active review as well as the source revision.
-    let named = receipt["extracted_items"][0].clone();
-    let mut identified = named.clone();
-    identified.as_object_mut().unwrap().remove("key");
-    identified["id"] = item_id;
-    let mut correction = saved["experience"].clone();
-    correction["learning_items"] = json!([named, identified]);
-    let error = handle_tool_call(
+    let old = json!({"project":"old","context":"free text","action":"inspect","outcome":"unknown","evidence":["empty"]});
+    ensure!(handle_tool_call(
         &service,
         "record_experience",
-        &json!({"experience":correction,"expected_revision":1}),
+        &json!({"expected_revision":0,"experience":old})
     )
     .await
-    .unwrap_err();
-    ensure!(
-        error.is::<mimir_core::validation::Refusal>(),
-        "canonical duplicate must be correctable"
-    );
-    let unchanged = handle_tool_call(&service, "get_experience", &json!({"id":source_id})).await?;
-    ensure!(
-        unchanged["revision"] == 1
-            && unchanged["reviewed_revision"] == 1
-            && unchanged["review_revision"] == 1,
-        "refused correction displaced a review"
-    );
+    .is_err());
     let tools = tools_list();
     for required in [
         "record_experience",
@@ -181,9 +123,7 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
         .await?;
     let result: Result<()> = async {
         let experience = json!({
-            "project":project,"context":"stale keyboard indicator",
-            "action":"restart layout process","outcome":"success","source":"tool_result",
-            "evidence":["observed changed process and updated indicator"]
+            "project":project,"problem":"stale keyboard indicator","conditions":["layout changed"],"decision":"restart layout process","reasoning":"refresh state","expectation":"updated indicator","observation":"indicator updated","outcome":"success","lesson":"restart after checking configuration","applicability":"stale indicator","evidence":[{"type":"verification","property":"keyboard layout","method":"compare indicator","expected":"current","actual":"current"}]
         });
         let first = handle_tool_call(
             &service,
@@ -205,23 +145,17 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
         );
         let review = json!({
             "experience_id":id,"experience_revision":1,"reviewer":"rust-fixture",
-            "rationale":"one observed incident, one owned candidate",
-            "candidates":[
-                {"kind":"belief","key":"layout-lesson","content":"Restart stale keyboard layout process after checking configuration","memory_type":"Experiential","supporting_passage_id":passage.id},
-                {"kind":"pattern","key":"layout-procedure","situation":"stale keyboard layout indicator","approach":"check config, restart, and verify"}
-            ],
-            "candidate_feedback":[{"target":{"candidate_key":"layout-lesson"},"verdict":"support","weight":0.75}]
+            "rationale":"one observed incident, one owned candidate","decision":"accept","evidence_index":0,
+            "candidates":[{"kind":"belief","key":"layout-lesson","content":"Restart stale keyboard layout process after checking configuration","memory_type":"Experiential","supporting_passage_id":passage.id}]
         });
-        let mut wrong_project = review.clone();
-        wrong_project["assessments"] = json!([{
-            "target":{"belief_id":foreign.id}, "scope":"keyboard-v1", "rubric":"benefit-v1",
-            "correctness":{"value":1.0,"weight":1.0}, "usefulness":{"value":1.0,"weight":1.0},
-            "evidence_indices":[0], "rationale":"scope refusal fixture"
-        }]);
+        let mut wrong_project=review.clone();
+        wrong_project.as_object_mut().unwrap().remove("candidates");
+        wrong_project["decision"]=json!("confirm");
+        wrong_project["feedback"]=json!([{"belief_id":foreign.id,"verdict":"support","weight":0.5}]);
         // A project read includes global beliefs seeded by other fixture tests.
         let before = handle_tool_call(&service,"list_beliefs",&json!({"project":project})).await?;
         ensure!(before.is_array(), "expected a full list before refusal");
-        let refused = handle_tool_call(&service, "review_experience", &json!({"review":wrong_project,"expected_review_revision":0}))
+        let refused = super::judge_call(&service, &json!({"review":wrong_project,"expected_review_revision":0}))
             .await.expect_err("a review changed another project's belief");
         let refusal = refused.downcast_ref::<mimir_core::validation::Refusal>().expect("wrong-project reference did not remain correctable input");
         ensure!(matches!(refusal.fault.code, mimir_core::validation::Code::WrongIdentity), "wrong-project reference lost its identity diagnostic");
@@ -229,18 +163,14 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
         ensure!(handle_tool_call(&service,"get_experience",&json!({"id":id})).await?["review_revision"] == 0, "rejected review was committed");
         ensure!(handle_tool_call(&service,"list_beliefs",&json!({"project":project})).await? == before, "refused review left a belief candidate behind");
         ensure!(handle_tool_call(&service,"list_patterns",&json!({"project":project})).await?.as_array().is_some_and(Vec::is_empty), "refused review left a pattern candidate behind");
-        let applied = handle_tool_call(
-            &service,
-            "review_experience",
+        let applied = super::judge_call(&service,
             &json!({"review":review,"expected_review_revision":0}),
         )
         .await?;
         let belief_id = applied["candidate_ids"]["layout-lesson"].clone();
-        let pattern_id = applied["candidate_ids"]["layout-procedure"].clone();
+
         ensure!(belief_id.is_string(), "candidate ID missing");
-        let retry = handle_tool_call(
-            &service,
-            "review_experience",
+        let retry = super::judge_call(&service,
             &json!({"review":review,"expected_review_revision":0}),
         )
         .await?;
@@ -273,47 +203,18 @@ async fn candidate_review_retry_and_retrieval_through_mcp_tools() -> Result<()> 
                 .is_some_and(|beliefs| beliefs.iter().any(|b| b["id"] == belief_id)),
             "later retrieval missed the candidate"
         );
-        ensure!(
-            context["patterns"].as_array().is_some_and(|patterns| patterns.iter().any(
-                |pattern| pattern["pattern"]["id"] == pattern_id && pattern["successes"] == 0
-            )),
-            "retrieval alone counted as observed use"
-        );
-        let mut later = json!({"project":project,
-            "context":"stale keyboard layout indicator",
-            "action":"check config, restart, and verify",
-            "outcome":"success","source":"tool_result",
-            "evidence":["later process ID and indicator were verified"],
-            "belief_ids":[belief_id],"pattern_id":pattern_id});
-        let saved = handle_tool_call(&service, "record_experience",
-            &json!({"experience":later,"expected_revision":0})).await?;
-        let later_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-        later["id"] = json!(later_id);
-        let observed = handle_tool_call(&service,"query_learning_context",
-            &json!({"project":project,"context":"stale keyboard layout indicator","limit":20})).await?;
-        ensure!(observed["patterns"].as_array().is_some_and(|patterns| patterns.iter().any(
-            |pattern| pattern["pattern"]["id"] == pattern_id && pattern["successes"] == 1
-        )), "later observed use was not counted");
-        later["outcome"] = json!("failure");
-        later["source"] = json!("user_feedback");
-        later["evidence"] = json!(["user corrected the later outcome"]);
-        handle_tool_call(&service, "record_experience",
-            &json!({"experience":later,"expected_revision":1})).await?;
-        let corrected = handle_tool_call(&service,"query_learning_context",
-            &json!({"project":project,"context":"stale keyboard layout indicator","limit":20})).await?;
-        ensure!(corrected["patterns"].as_array().is_some_and(|patterns| patterns.iter().any(
-            |pattern| pattern["pattern"]["id"] == pattern_id && pattern["successes"] == 0 && pattern["failures"] == 1
-        )), "correction did not replace the later observed outcome");
-        ensure!(handle_tool_call(&service,"learning_capabilities",&json!({})).await?["assessment_model_version"]==1,"missing assessment capability");
-        let typed=json!({"experience_id":later_id,"experience_revision":2,"reviewer":"rust-fixture","rationale":"corrected later outcome",
-            "assessments":[{"target":{"belief_id":belief_id},"scope":"keyboard-v1","rubric":"benefit-v1","correctness":{"value":0.0,"weight":1.0},"usefulness":{"value":-0.5,"weight":1.0},"evidence_indices":[0],"rationale":"explicit corrected observation"}]});
-        handle_tool_call(&service,"review_experience",&json!({"review":typed,"expected_review_revision":0})).await?;
-        let args=json!({"project":project,"belief_id":belief_id,"scope":"keyboard-v1","rubric":"benefit-v1"});
-        let scores=handle_tool_call(&service,"get_lesson_assessment",&args).await?;
-        ensure!((scores["scores"]["correctness"].as_f64().unwrap()-1.0/3.0).abs()<1e-12,"incorrect numeric assessment");
-        ensure!(scores["scores"]["usefulness"]==-0.25,"incorrect benefit assessment");
-        let history=handle_tool_call(&service,"lesson_assessment_history",&args).await?;
-        ensure!(history["entries"][0]["active"]==true,"assessment history missing current contribution");
+        for (decision,verdict) in [("confirm","support"),("contradict","defeat")]{
+            let mut later=experience.clone();
+            later["observation"]=json!(format!("Independent evidence for {decision}"));
+            later["belief_ids"]=json!([belief_id]);
+            let saved=handle_tool_call(&service,"record_experience",&json!({"expected_revision":0,"experience":later})).await?;
+            let mut vote=wrong_project.clone();
+            vote["experience_id"]=saved["experience"]["id"].clone();
+            vote["decision"]=json!(decision);
+            vote["feedback"]=json!([{"belief_id":belief_id,"verdict":verdict,"weight":0.5}]);
+            let result=super::judge_call(&service,&json!({"review":vote,"expected_review_revision":0})).await?;
+            ensure!(result["reviewed_revision"]==1);
+        }
         let direct = json!({"content":"User requires a verification step", "probability":0.9,
             "confidence":0.5,"project":project});
         ensure!(

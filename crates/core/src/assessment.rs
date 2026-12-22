@@ -1,5 +1,5 @@
 //! Versioned learning assessments. These never update generic graph probability.
-use crate::learning::{BeliefTarget, Experience, ObservationSource};
+use crate::learning::{BeliefTarget, Experience};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -36,7 +36,6 @@ pub struct LearningItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     pub kind: ItemKind,
-    pub source_ref: String,
     pub actor: String,
     pub statement: String,
     pub conditions: String,
@@ -76,12 +75,7 @@ pub fn validate_items(items: &[LearningItem]) -> Result<()> {
             );
             ensure!(keys.insert(key), "duplicate learning item key");
         }
-        for text in [
-            &item.source_ref,
-            &item.actor,
-            &item.statement,
-            &item.conditions,
-        ] {
+        for text in [&item.actor, &item.statement, &item.conditions] {
             nonempty(text)?;
         }
         for p in &item.predictions {
@@ -200,22 +194,6 @@ impl Assessment {
                 "missing learning item"
             );
         }
-        let observed = if experience.source_records.is_empty() {
-            experience.source != ObservationSource::AgentReport
-        } else {
-            self.evidence_indices.iter().any(|i| {
-                experience
-                    .source_records
-                    .get(*i)
-                    .is_some_and(|s| s.provenance != ObservationSource::AgentReport)
-            })
-        };
-        if !observed {
-            ensure!(
-                self.correctness.weight == 0. && self.usefulness.weight == 0.,
-                "agent report alone is not observed evidence"
-            );
-        }
         Ok(())
     }
 }
@@ -286,12 +264,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     #[test]
-    fn explicit_legacy_rejection_can_be_scored_without_source_records() {
+    fn weighted_assessments_need_nonblank_citations() {
         let mut experience: Experience = serde_json::from_value(serde_json::json!({
             "id":"11111111-1111-4111-8111-111111111111","project":"rejection-fixture",
             "context":"Copying succeeded; scope compliance was rejected",
-            "action":"Created unsolicited backups","outcome":"unknown","source":"user_feedback",
-            "evidence":["Copying completed", "Remove all backups. Nobody asked you to make them."],
+            "action":"Created unsolicited backups","outcome":"unknown","evidence":["Copying completed","Remove all backups. Nobody asked you to make them."],
             "belief_ids":[],"pattern_id":null
         }))
         .unwrap();
@@ -315,20 +292,9 @@ mod tests {
         assert!(assessment.validate_source(&experience).is_err());
         assessment.evidence_indices = vec![2];
         assert!(assessment.validate_source(&experience).is_err());
+        experience.evidence[1].clear();
         assessment.evidence_indices = vec![1];
-        experience.source = ObservationSource::AgentReport;
         assert!(assessment.validate_source(&experience).is_err());
-        // Structured provenance overrides the root and cannot flow to neighbors.
-        experience.source = ObservationSource::UserFeedback;
-        experience.evidence = vec!["agent".into(), "human".into()];
-        experience.source_records=serde_json::from_value(serde_json::json!([
-            {"source_ref":"agent","actor":"agent","provenance":"agent_report","text":"Copy succeeded"},
-            {"source_ref":"human","actor":"human","provenance":"user_feedback","text":"Nobody asked you to make them"}
-        ])).unwrap();
-        assessment.evidence_indices = vec![0];
-        assert!(assessment.validate_source(&experience).is_err());
-        assessment.evidence_indices = vec![1];
-        assessment.validate_source(&experience).unwrap();
     }
     #[test]
     fn numerical_walkthroughs() {

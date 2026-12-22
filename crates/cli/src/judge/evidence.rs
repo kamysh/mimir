@@ -1,57 +1,32 @@
 //! A bounded index map, shared by every judge adapter and review retry feedback.
-//! This exposes provenance; it neither selects evidence nor supplies assessments.
-use mimir_core::learning::{Experience, ObservationSource};
+//! Preserve evidence positions without assigning credibility.
+use mimir_core::learning::Experience;
 use serde_json::{json, Value};
 
 pub(super) fn index_map(experience: &Experience) -> Value {
-    let structured = !experience.source_records.is_empty();
-    let entries: Vec<_> = experience.evidence.iter().enumerate().map(|(index, text)| {
-        let provenance = if structured {
-            experience.source_records.get(index).map(|s| &s.provenance)
-        } else { Some(&experience.source) };
-        json!({"index":index,"nonempty":!text.trim().is_empty(),"provenance":provenance,
-            "non_agent_provenance":provenance.is_some_and(|p| *p != ObservationSource::AgentReport)})
-    }).collect();
-    json!({"format":if structured {"source_records"} else {"legacy_evidence"},"entries":entries})
+    let entries: Vec<_> = experience
+        .evidence
+        .iter()
+        .enumerate()
+        .map(|(index, text)| json!({"index":index,"nonempty":!text.trim().is_empty()}))
+        .collect();
+    json!({"entries":entries})
 }
 
 pub(super) fn guidance(experience: &Experience) -> String {
-    format!("Pinned evidence index map: {}. These indices address experience.evidence, not item IDs. Provenance is caller-reported, not independently verified. Select only citations relevant to the scoped claim and benefit rubric; an eligible index does not itself justify a score or weight.", index_map(experience))
+    format!("Pinned evidence index map: {}. These indices address experience.evidence, not item IDs. Evaluate credibility from the evidence itself. Select only citations relevant to the scoped claim and benefit rubric; an eligible index does not itself justify a score or weight.", index_map(experience))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn experience(source: &str) -> Experience {
-        serde_json::from_value(json!({"id":"11111111-1111-4111-8111-111111111111","project":"judge-evidence-fixture","context":"User rejected an action, not its technical execution","action":"Created unsolicited backups","outcome":"unknown","source":source,"evidence":["Copied files successfully","Remove all backups. Nobody asked you to make them."],"belief_ids":[],"pattern_id":null})).unwrap()
-    }
     #[test]
-    fn legacy_user_feedback_is_addressable_without_structured_sources() {
-        let e = experience("user_feedback");
-        let map = index_map(&e);
-        assert_eq!(map["format"], "legacy_evidence");
+    fn preserves_positions() {
+        let e: Experience = serde_json::from_value(json!({"id":uuid::Uuid::new_v4(),"project":"test","context":"duplicate observations","action":"check","outcome":"unknown","evidence":["done"," ","done"]})).unwrap();
         assert_eq!(
-            map["entries"][1],
-            json!({"index":1,"nonempty":true,"provenance":"user_feedback","non_agent_provenance":true})
+            index_map(&e)["entries"],
+            json!([{"index":0,"nonempty":true},{"index":1,"nonempty":false},{"index":2,"nonempty":true}])
         );
-        let agent = index_map(&experience("agent_report"));
-        assert_eq!(agent["entries"][1]["non_agent_provenance"], false);
-        let mut empty = e.clone();
-        empty.evidence.clear();
-        assert_eq!(index_map(&empty)["entries"], json!([]));
-    }
-    #[test]
-    fn structured_provenance_does_not_leak_between_neighbors() {
-        let mut e = experience("tool_result");
-        e.source_records=serde_json::from_value(json!([
-            {"source_ref":"agent","actor":"agent","provenance":"agent_report","text":"Copied successfully"},
-            {"source_ref":"human","actor":"human","provenance":"user_feedback","text":"Not authorized"}
-        ])).unwrap();
-        e.evidence = vec!["agent".into(), "human".into()];
-        let map = index_map(&e);
-        assert_eq!(map["format"], "source_records");
-        assert_eq!(map["entries"][0]["non_agent_provenance"], false);
-        assert_eq!(map["entries"][1]["provenance"], "user_feedback");
     }
 
     struct RepairCitation {
@@ -80,8 +55,6 @@ mod tests {
                     assert_eq!(error["error"], "invalid_tool_arguments");
                     let message = error["message"].as_str().unwrap();
                     assert!(message.contains("weighted assessment requires evidence"));
-                    assert!(message.contains("legacy_evidence"));
-                    assert!(message.contains("user_feedback"));
                     assert!(message.contains("\"index\":1"));
                 }
                 self.calls += 1;
@@ -102,7 +75,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn judge_repairs_missing_legacy_citation_without_erasing_negative_assessment() {
+    async fn judge_repairs_missing_source_citation_without_erasing_negative_assessment() {
         use std::{fs, os::unix::fs::PermissionsExt};
         let dir =
             std::env::temp_dir().join(format!("mimir-judge-evidence-{}", uuid::Uuid::new_v4()));

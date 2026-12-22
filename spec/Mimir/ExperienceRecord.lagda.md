@@ -102,8 +102,8 @@ data Decision : Set where
 
 ## Publish a changed observation atomically
 
-A correction retains the project and all original source records. A new
-source can be appended to explain the change. The selected beliefs and
+A correction retains the project. Earlier evidence remains available in
+history even when corrected measurements replace it. The selected beliefs and
 procedure must exist and be visible to the experience’s project.
 
 An accepted changed observation advances the source revision, preserves

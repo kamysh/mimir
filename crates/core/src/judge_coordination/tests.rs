@@ -1,5 +1,5 @@
 use super::*;
-use crate::learning::{Experience, ObservationSource, Outcome};
+use crate::learning::{Experience, Outcome};
 use tokio::sync::oneshot;
 
 fn snapshot(id: u128, revision: i64) -> ExperienceState {
@@ -10,12 +10,11 @@ fn snapshot(id: u128, revision: i64) -> ExperienceState {
             context: String::new(),
             action: String::new(),
             outcome: Outcome::Unknown,
-            source: ObservationSource::ToolResult,
             evidence: Vec::new(),
             belief_ids: Vec::new(),
             pattern_id: None,
+            proposal: None,
             learning_items: Vec::new(),
-            source_records: Vec::new(),
         },
         revision,
         review_revision: 0,

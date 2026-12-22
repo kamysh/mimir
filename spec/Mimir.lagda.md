@@ -120,6 +120,7 @@ module Mimir where
 
 import Mimir.EncoderWindows
 import Mimir.Purpose
+import Mimir.StructuredLearning
 open Mimir.Purpose public using (ApplicationCorrectness; Evaluation)
 import Mimir.PurposeEvidence
 import Mimir.StableService
@@ -246,7 +247,6 @@ import Mimir.LearningTargets
 import Mimir.JsonObjects
 import Mimir.StructuredValue
 import Mimir.RecordDecoding
-import Mimir.SourceWire
 import Mimir.ReviewAdmission
 import Mimir.CandidateWire
 import Mimir.JudgeAcknowledgement

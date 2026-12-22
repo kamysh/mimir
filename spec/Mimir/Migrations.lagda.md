@@ -43,7 +43,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 data Migration : Set where
   initial searchPath beliefEmbeddings evidenceEdges betaBeliefs learningLedger
     reviewCandidates assessments itemOwners postgresItemAllocation reviewWorkEvents
-    postgresExperienceIDs failedReviewTranscripts reviewRepairCases embeddingReceipts searchProjection : Migration
+    postgresExperienceIDs failedReviewTranscripts reviewRepairCases embeddingReceipts searchProjection evidenceOnly structuredLearning : Migration
 
 name : Migration → String
 name initial = "initial"
@@ -60,6 +60,8 @@ name reviewWorkEvents = "review-work-events"
 name postgresExperienceIDs = "postgres-experience-ids"
 name failedReviewTranscripts = "failed-review-transcripts"
 name searchProjection = "search-projection"
+name structuredLearning = "structured-learning"
+name evidenceOnly = "evidence-only"
 name embeddingReceipts = "embedding-receipts"
 name reviewRepairCases = "review-repair-cases"
 
@@ -78,13 +80,15 @@ requires reviewWorkEvents = postgresItemAllocation ∷ []
 requires postgresExperienceIDs = reviewWorkEvents ∷ []
 requires failedReviewTranscripts = postgresExperienceIDs ∷ []
 requires searchProjection = embeddingReceipts ∷ learningLedger ∷ []
+requires structuredLearning = evidenceOnly ∷ []
+requires evidenceOnly = searchProjection ∷ assessments ∷ postgresItemAllocation ∷ []
 requires embeddingReceipts = beliefEmbeddings ∷ []
 requires reviewRepairCases = reviewWorkEvents ∷ []
 
 manifest : List Migration
 manifest = initial ∷ searchPath ∷ beliefEmbeddings ∷ evidenceEdges ∷
   betaBeliefs ∷ learningLedger ∷ reviewCandidates ∷ assessments ∷ itemOwners ∷
-  postgresItemAllocation ∷ reviewWorkEvents ∷ postgresExperienceIDs ∷ failedReviewTranscripts ∷ reviewRepairCases ∷ embeddingReceipts ∷ searchProjection ∷ []
+  postgresItemAllocation ∷ reviewWorkEvents ∷ postgresExperienceIDs ∷ failedReviewTranscripts ∷ reviewRepairCases ∷ embeddingReceipts ∷ searchProjection ∷ evidenceOnly ∷ structuredLearning ∷ []
 
 -- The executable lifecycle is MigrationDriver. The former untyped state
 -- table was removed because it conflated queued rollback with acknowledgement

@@ -3,7 +3,7 @@
 Preserve who introduced each item. A later observation cannot claim an existing
 identifier merely because it quotes the same words.
 
-An observation cites an item from another source. A reference does
+An observation cites an item from a different experience. A reference does
 not transfer ownership.
 
 Treating every mention as ownership would let later records
@@ -16,7 +16,7 @@ reassignment and `sameOwnerIsIdempotent` handles repetition.
 
 ```agda
 {-# OPTIONS --safe #-}
--- The ownership ledger reserves item provenance independently of mutable
+-- The ownership ledger reserves each statement and actor independently of mutable
 -- predictions/conditions and of whether an item remains in the active review.
 module Mimir.ItemOwners where
 
@@ -50,7 +50,7 @@ reserve registry identity owner with registry identity
 ... | nothing = reserved (Store.write identity (just owner) registry)
 ... | just old with ownerEqual owner old
 ...   | yes _ = reserved registry
-...   | no _ = refused (fault [] wrongIdentity "learning item identity or provenance conflict")
+...   | no _ = refused (fault [] wrongIdentity "learning item identity, statement or actor conflict")
 
 after : Registry → Outcome → Registry
 after registry (refused failure) = registry

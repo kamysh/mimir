@@ -2,7 +2,7 @@
 use isolation::SeedLegacyBeliefs;
 use mimir_core::{
     config::Config,
-    learning::{Experience, ObservationSource, Outcome},
+    learning::{Experience, Outcome},
     MimirService,
 };
 use serde_json::Value;
@@ -12,6 +12,32 @@ use tokio::{
     process::Command,
 };
 use uuid::Uuid;
+
+fn observed(project: &str, problem: &str) -> Experience<()> {
+    use mimir_core::proposal::{Evidence, Proposal};
+    Proposal {
+        project: project.into(),
+        problem: problem.into(),
+        conditions: vec![format!("isolated run {}", Uuid::new_v4())],
+        decision: "inspect the stored result".into(),
+        reasoning: "verify a durable change".into(),
+        expectation: "one published result".into(),
+        observation: "one result found".into(),
+        outcome: Outcome::Success,
+        lesson: "read back after publication".into(),
+        applicability: "isolated watcher checks".into(),
+        evidence: vec![Evidence::Verification {
+            property: "stored result count".into(),
+            method: "query".into(),
+            expected: "1".into(),
+            actual: "1".into(),
+        }],
+        belief_ids: vec![],
+        pattern_id: None,
+    }
+    .into_experience(())
+    .unwrap()
+}
 
 #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
 #[tokio::test]
@@ -43,7 +69,7 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
   (if $preparing then {kind:"call",name:$review_tool,arguments_json:({
       expected_review_revision:$selected.review_revision,
       review:{experience_id:$selected.experience.id,experience_revision:$selected.revision,
-        reviewer:"fixture",rationale:"Used the operator answer and original source."}}|tojson)} else
+        reviewer:"fixture",rationale:"Used the operator answer and original source.",candidates:[{kind:"pattern",key:"clarify",situation:"The record lacks a decision",approach:"Ask the operator before acting."}]}}|tojson)} else
     {kind:"review",rationale:"Used the recorded evidence.",changes_json:"{}"} end) as $publication |
   if $selected.experience.context == "Premature completion with no draft" then
     if $preparing then
@@ -137,12 +163,11 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
         context: "Observed application behavior".into(),
         action: "Checked a stored result".into(),
         outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
         evidence: vec!["The check completed".into()],
         belief_ids: vec![],
         pattern_id: None,
+        proposal: None,
         learning_items: vec![],
-        source_records: vec![],
     };
     let source = service.create_experience(&source).await.unwrap();
     let state = dir.join("state");
@@ -849,7 +874,7 @@ printf '%s' "$input" | jq -c --rawfile belief "$(dirname "$0")/belief-id" '
        (.history[-1].tool_results[0].result.status // "") == "needs_correction" then
     error("the valid explanation was rejected")
   else
-    {message:{kind:"review",rationale:"Checked the stored observation",changes_json:"{}"},following_messages:[]}
+    {message:{kind:"review",rationale:"Checked the stored observation",changes_json:"{\"decision\":\"accept\",\"evidence_index\":0,\"candidates\":[{\"kind\":\"pattern\",\"key\":\"verify\",\"situation\":\"watcher recovery\",\"approach\":\"read back after publication\"}]}"},following_messages:[]}
   end'
 "#,
     )
@@ -865,19 +890,7 @@ printf '%s' "$input" | jq -c --rawfile belief "$(dirname "$0")/belief-id" '
     settings["email"] = toml::Value::try_from(serde_json::json!({"enabled":false})).unwrap();
     fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-    let make = |context: &str| Experience {
-        id: (),
-        project: project.clone(),
-        context: context.into(),
-        action: "record observation".into(),
-        outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
-        evidence: vec!["fixture evidence".into()],
-        belief_ids: vec![],
-        pattern_id: None,
-        learning_items: vec![],
-        source_records: vec![],
-    };
+    let make = |context: &str| observed(&project, context);
     let mut ids = Vec::new();
     for (context, events) in [
         (
@@ -1176,7 +1189,7 @@ exec "$2"
         r#"#!/usr/bin/env bash
 set -euo pipefail
 jq -c 'if (.history | length) > 0 then {message:{kind:"completion_claim",explanation:"The review is saved."},following_messages:[]}
-  else {message:{kind:"review",rationale:"Verified fixture observation",changes_json:"{}"},following_messages:[]} end'
+  else {message:{kind:"review",rationale:"Verified fixture observation",changes_json:"{\"decision\":\"accept\",\"evidence_index\":0,\"candidates\":[{\"kind\":\"pattern\",\"key\":\"verify\",\"situation\":\"watcher recovery\",\"approach\":\"read back after publication\"}]}"},following_messages:[]} end'
 "#,
     )
     .unwrap();
@@ -1222,19 +1235,7 @@ jq -c 'if (.history | length) > 0 then {message:{kind:"completion_claim",explana
     fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let new_experience = || Experience {
-        id: (),
-        project: project.clone(),
-        context: "watcher reconnect fixture".into(),
-        action: "record isolated observation".into(),
-        outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
-        evidence: vec!["fixture evidence".into()],
-        belief_ids: vec![],
-        pattern_id: None,
-        learning_items: vec![],
-        source_records: vec![],
-    };
+    let new_experience = || observed(&project, "watcher reconnect fixture");
     let first = service
         .create_experience(&new_experience())
         .await
@@ -1482,12 +1483,11 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
         context: context.into(),
         action: "record isolated observation".into(),
         outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
         evidence: vec!["fixture evidence".into()],
         belief_ids: vec![],
         pattern_id: None,
+        proposal: None,
         learning_items: vec![],
-        source_records: vec![],
     };
     let rejected = service
         .create_experience(&experience("reject this review"))
@@ -1671,7 +1671,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
     let file = dir.join("corrected-review.json");
     fs::write(&file, serde_json::json!({
         "experience_id":rejected, "experience_revision":1,
-        "reviewer":"operator", "rationale":"Reviewed the source and removed the unsupported reference."
+        "reviewer":"operator", "rationale":"Reviewed the source and removed the unsupported reference.", "candidates":[{"kind":"pattern","key":"check-target","situation":"A target is unavailable","approach":"Resolve the reference before use."}]
     }).to_string()).unwrap();
     let stale = repair(rejected, "2")
         .arg("--review")
@@ -1797,7 +1797,7 @@ if jq -e '.experience.revision == 1 and .experience.experience.context == "held 
   while [[ ! -e "$work/release" ]]; do sleep .025; done
 fi
 jq -c '.experience as $row |
-  {message:{kind:"review",rationale:"Checked the selected source.",changes_json:"{}"},following_messages:[]}' <<<"$request"
+  {message:{kind:"review",rationale:"Checked the selected source.",changes_json:"{\"decision\":\"accept\",\"evidence_index\":0,\"candidates\":[{\"kind\":\"pattern\",\"key\":\"verify\",\"situation\":\"watcher recovery\",\"approach\":\"read back after publication\"}]}"},following_messages:[]}' <<<"$request"
 "#,
     )
     .unwrap();
@@ -1813,19 +1813,7 @@ jq -c '.experience as $row |
     fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let source = Experience {
-        id: (),
-        project,
-        context: "held source".into(),
-        action: "observe scheduling".into(),
-        outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
-        evidence: vec!["The fixture recorded the event.".into()],
-        belief_ids: vec![],
-        pattern_id: None,
-        learning_items: vec![],
-        source_records: vec![],
-    };
+    let source = observed(&project, "held source");
     let held = service.create_experience(&source).await.unwrap();
     let mut watcher = Command::new(&fixture.mimir)
         .args(["judge", "watch", "--config"])
@@ -1869,6 +1857,7 @@ jq -c '.experience as $row |
 
     let mut independent = source.clone();
     independent.context = "unrelated source".into();
+    independent.proposal.as_mut().unwrap().problem = independent.context.clone();
     let independent = service.create_experience(&independent).await.unwrap();
     assert_reviewed(&service, independent.experience.id).await;
     assert_eq!(
@@ -1884,6 +1873,7 @@ jq -c '.experience as $row |
 
     let mut corrected = held.experience;
     corrected.context = "corrected source".into();
+    corrected.proposal.as_mut().unwrap().problem = corrected.context.clone();
     let corrected = service.record_experience(&corrected, 1).await.unwrap();
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -1972,7 +1962,7 @@ async fn replacement_owner_reads_a_commit_whose_reply_was_lost() {
         r#"#!/usr/bin/env bash
 set -euo pipefail
 jq -c '.experience as $row |
-  {message:{kind:"review",rationale:"Checked the commit witness.",changes_json:"{}"},following_messages:[]}'
+  {message:{kind:"review",rationale:"Checked the commit witness.",changes_json:"{\"decision\":\"accept\",\"evidence_index\":0,\"candidates\":[{\"kind\":\"pattern\",\"key\":\"verify\",\"situation\":\"watcher recovery\",\"approach\":\"read back after publication\"}]}"},following_messages:[]}'
 "#,
     )
     .unwrap();
@@ -2018,19 +2008,7 @@ done
     fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     let source = service
-        .create_experience(&Experience {
-            id: (),
-            project,
-            context: "recorded result".into(),
-            action: "verify publication readback".into(),
-            outcome: Outcome::Success,
-            source: ObservationSource::ToolResult,
-            evidence: vec!["fixture receipt".into()],
-            belief_ids: vec![],
-            pattern_id: None,
-            learning_items: vec![],
-            source_records: vec![],
-        })
+        .create_experience(&observed(&project, "recorded result"))
         .await
         .unwrap();
     let mut first = Command::new(&fixture.mimir)
@@ -2333,12 +2311,11 @@ jq -c '
         context: "Observed application behavior".into(),
         action: "Checked a stored result".into(),
         outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
         evidence: vec!["The check completed".into()],
         belief_ids: vec![],
         pattern_id: None,
+        proposal: None,
         learning_items: vec![],
-        source_records: vec![],
     };
     let source = service.create_experience(&source).await.unwrap();
     let state = dir.join("state");

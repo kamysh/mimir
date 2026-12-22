@@ -75,7 +75,7 @@ server=$!
 exec 9> "$root/disconnect-in"
 exec 8< "$root/disconnect-out"
 printf '%s\n' \
-    "{\"jsonrpc\":\"2.0\",\"id\":\"blocked\",\"method\":\"tools/call\",\"params\":{\"name\":\"record_experience\",\"arguments\":{\"experience\":{\"project\":\"disconnect-fixture\",\"context\":\"blocked experience\",\"action\":\"observe\",\"outcome\":\"unknown\",\"source\":\"agent_report\",\"evidence\":[\"disconnect/1\"]},\"expected_revision\":0}}}" \
+    "{\"jsonrpc\":\"2.0\",\"id\":\"blocked\",\"method\":\"tools/call\",\"params\":{\"name\":\"record_experience\",\"arguments\":{\"experience\":{\"project\":\"disconnect-fixture\",\"problem\":\"blocked experience\",\"conditions\":[\"connection interrupted\"],\"decision\":\"observe\",\"reasoning\":\"verify recovery\",\"expectation\":\"completed\",\"observation\":\"connection lost\",\"outcome\":\"failure\",\"lesson\":\"read back before retry\",\"applicability\":\"interrupted connections\",\"evidence\":[{\"type\":\"failure\",\"operation\":\"save\",\"error\":\"disconnect\",\"diagnostic\":\"socket closed\"}]},\"expected_revision\":0}}}" \
     >&9
 # EOF drains requests. Wait for the blocked call, then disconnect both pipes.
 for ((attempt = 0; attempt < 50; attempt++)); do
@@ -117,7 +117,7 @@ recorded=$(psql "host=$MIMIR_HOST port=$MIMIR_PORT user=$MIMIR_USER dbname=$MIMI
     -tAc "SELECT count(*) FROM mimir_experiences WHERE project='disconnect-fixture'")
 [[ $recorded == 0 ]] || { echo 'Abandoned request was committed' >&2; exit 1; }
 printf '%s\n' \
-    "{\"jsonrpc\":\"2.0\",\"id\":\"verify-retry\",\"method\":\"tools/call\",\"params\":{\"name\":\"record_experience\",\"arguments\":{\"experience\":{\"project\":\"disconnect-fixture\",\"context\":\"blocked experience\",\"action\":\"observe\",\"outcome\":\"unknown\",\"source\":\"agent_report\",\"evidence\":[\"disconnect/1\"]},\"expected_revision\":0}}}" \
+    "{\"jsonrpc\":\"2.0\",\"id\":\"verify-retry\",\"method\":\"tools/call\",\"params\":{\"name\":\"record_experience\",\"arguments\":{\"experience\":{\"project\":\"disconnect-fixture\",\"problem\":\"blocked experience\",\"conditions\":[\"connection interrupted\"],\"decision\":\"observe\",\"reasoning\":\"verify recovery\",\"expectation\":\"completed\",\"observation\":\"connection lost\",\"outcome\":\"failure\",\"lesson\":\"read back before retry\",\"applicability\":\"interrupted connections\",\"evidence\":[{\"type\":\"failure\",\"operation\":\"save\",\"error\":\"disconnect\",\"diagnostic\":\"socket closed\"}]},\"expected_revision\":0}}}" \
     > "$root/disconnect-verify.jsonl"
 "$MIMIR_TEST_MCP" < "$root/disconnect-verify.jsonl" > "$root/disconnect-verify-out" 2> "$root/disconnect-verify-err"
 jq -se \
@@ -135,7 +135,7 @@ jq -e --arg id "$saved_id" '.result.content[0].text | fromjson |
     .revision == 1 and .experience.id == $id' "$root/experience-read.stdout" > /dev/null
 jq -cn --argjson receipt "$receipt" '{jsonrpc:"2.0",id:"correct",method:"tools/call",
     params:{name:"record_experience",arguments:{expected_revision:$receipt.revision,
-    experience:($receipt.experience | .action = "observe again")}}}' > "$root/experience-correct.jsonl"
+    experience:($receipt.experience.proposal | .id=$receipt.experience.id | .decision = "observe again")}}}' > "$root/experience-correct.jsonl"
 "$MIMIR_TEST_MCP" < "$root/experience-correct.jsonl" > "$root/experience-correct.stdout" 2> "$root/experience-correct.stderr"
 jq -e --arg id "$saved_id" '.result.content[0].text | fromjson |
     .revision == 2 and .experience.id == $id and .experience.action == "observe again"' \
@@ -213,14 +213,7 @@ printf 'The returned experience UUID worked for lookup and correction through MC
     }
     lock_pid=$(wait_for_lock granted)
     send interrupted record_experience '{
-        "experience": {
-            "project": "database-loss-fixture",
-            "context": "The database stopped responding after dispatch",
-            "action": "Record the observation",
-            "outcome": "unknown",
-            "source": "agent_report",
-            "evidence": ["database-loss/1"]
-        },
+        "experience": {"project": "database-loss-fixture", "problem": "blocked experience", "conditions": ["connection interrupted"], "decision": "observe", "reasoning": "verify recovery", "expectation": "completed", "observation": "connection lost", "outcome": "failure", "lesson": "read back before retry", "applicability": "interrupted connections", "evidence": [{"type": "failure", "operation": "save", "error": "disconnect", "diagnostic": "socket closed"}]},
         "expected_revision": 0
     }'
     blocked_pid=$(wait_for_lock 'NOT granted')

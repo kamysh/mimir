@@ -16,9 +16,9 @@ earlier reservations. `allOwned` checks the promised postcondition for the batch
 
 ```agda
 {-# OPTIONS --safe #-}
--- Both recording and review extraction reserve item provenance through this
+-- Both recording and review extraction reserve the statement and actor through this
 -- batch. A later conflict returns no partial registry for publication. Stable
--- identity, source and actor survive correction and removal from active views.
+-- identity, statement and actor survive correction and removal from active views.
 module Mimir.ItemOwnerBatch where
 
 open import Data.List using (List; []; _∷_)
@@ -34,7 +34,7 @@ open import Mimir.Validation using (Fault)
 import Mimir.ItemOwners as Owners
 
 owner : UUID → LearningItem → Owners.Owner
-owner experience item = experience , LearningItem.reference item , LearningItem.actor item
+owner experience item = experience , LearningItem.statement item , LearningItem.actor item
 
 data Batch (experience : UUID) : Owners.Registry → List LearningItem → Owners.Registry → Set where
   done : ∀ before → Batch experience before [] before

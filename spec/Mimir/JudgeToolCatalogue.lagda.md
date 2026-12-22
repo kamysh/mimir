@@ -114,9 +114,8 @@ review = requirement "review_experience"
   (property "review" "object" ∷ property "expected_review_revision" "integer" ∷
    reviewProperty "experience_id" "string" ∷ reviewProperty "experience_revision" "integer" ∷
    reviewProperty "reviewer" "string" ∷ reviewProperty "rationale" "string" ∷
-   map (λ name → reviewProperty name "array")
-     ("assessments" ∷ "extracted_items" ∷ "source_coverage" ∷ "feedback" ∷ "links" ∷
-      "superseded_beliefs" ∷ "candidates" ∷ "candidate_feedback" ∷ "candidate_links" ∷ []))
+   reviewProperty "decision" "string" ∷ reviewProperty "evidence_index" "integer" ∷
+   reviewProperty "feedback" "array" ∷ reviewProperty "candidates" "array" ∷ [])
 
 assessment : String → Demand
 assessment name = optionalModel (requirement name

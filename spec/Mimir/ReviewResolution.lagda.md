@@ -156,7 +156,7 @@ module Apply (cs : List Candidate) (registry : Registry) where
 
   originalsPreserved : ∀ r proof →
     Review.extracted (apply r proof) ≡ Review.extracted r ×
-    Review.coverage (apply r proof) ≡ Review.coverage r
+    Review.unresolved (apply r proof) ≡ Review.unresolved r
   originalsPreserved r (assessments , feedbacks , links) = refl , refl
 
 ```

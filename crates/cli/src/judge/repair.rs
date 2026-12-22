@@ -9,7 +9,6 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use mimir_core::{
     assessment::{Assessment, LearningItem},
     learning::{BeliefTarget, Candidate, ExperienceState, Review},
-    learning_sources::CoverageStatus,
     validation::{Code, Fault, Segment},
 };
 use serde_json::{json, Value};
@@ -320,9 +319,6 @@ fn show_prepared(current: &ExperienceState, review: &Review) -> Result<()> {
     println!("\nRecorded evidence for this revision");
     for (index, evidence) in current.experience.evidence.iter().enumerate() {
         println!("[{index}] {}", preview_text(evidence));
-        if let Some(source) = current.experience.source_records.get(index) {
-            println!("    {}", preview_text(&source.text));
-        }
     }
     println!("\nApproval applies to this incident and source revision. Enter leaves it pending and saves nothing further.");
     if current.review_revision > 0 {
@@ -398,14 +394,23 @@ pub(super) async fn submit(
     review
         .validate()
         .context("The edited review is still invalid and has not been saved")?;
+    review.check_decision(&current.experience)?;
+    let mut payload = serde_json::to_value(&review)?;
+    payload
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, v| !v.as_array().is_some_and(Vec::is_empty));
     let result = client
         .tool(
             "review_experience",
             json!({
-                "review":review, "expected_review_revision":current.review_revision
+                "review":payload, "expected_review_revision":current.review_revision
             }),
         )
         .await;
+    if review.discards() && result.as_ref().is_ok_and(|r| r["discarded"] == true) {
+        return Ok(());
+    }
     let submitted = result.as_ref().is_ok_and(|receipt| {
         receipt["experience"]["id"] == json!(current.experience.id)
             && receipt["revision"] == current.revision
@@ -533,8 +538,8 @@ async fn historical_edit(
             .filter(|i| refers_to(assessment, i))
         {
             println!(
-                "Source {}  {}",
-                preview_text(&item.source_ref),
+                "Actor {}  {}",
+                preview_text(&item.actor),
                 preview_text(&item.statement)
             );
         }
@@ -548,8 +553,10 @@ async fn historical_edit(
             return Ok(Historical::Cancelled);
         };
         if answer == "r" {
-            for source in remove_assessment(&mut review, index) {
-                println!("Source {} will be unresolved. Its extracted statement loses its last assessment.",preview_text(&source));
+            for position in remove_assessment(&mut review, index, &row.experience.learning_items) {
+                println!(
+                    "Item {position} will be unresolved because it loses its last assessment."
+                );
             }
         } else if answer.is_empty() {
             return Ok(Historical::Cancelled);
@@ -590,29 +597,34 @@ fn refers_to(assessment: &Assessment, item: &LearningItem) -> bool {
             .is_some_and(|key| assessment.item_keys.contains(key))
 }
 
-fn remove_assessment(review: &mut Review, index: usize) -> Vec<String> {
-    let removed = review.assessments.remove(index);
-    let mut changed = Vec::new();
-    for coverage in &mut review.source_coverage {
-        if coverage.status == CoverageStatus::Complete
-            && review.extracted_items.iter().any(|item| {
-                item.source_ref == coverage.source_ref
-                    && refers_to(&removed, item)
-                    && !review
-                        .assessments
-                        .iter()
-                        .any(|other| refers_to(other, item))
-            })
-        {
-            coverage.status = CoverageStatus::Unresolved;
-            coverage.reason.push_str(" An assessment with an invalid target was removed. Extracted statements still need assessment.");
-            changed.push(coverage.source_ref.clone());
-        }
-    }
-    changed
+fn remove_assessment(
+    review: &mut Review,
+    index: usize,
+    supplied: &[mimir_core::assessment::LearningItem],
+) -> Vec<usize> {
+    review.assessments.remove(index);
+    let previous = std::mem::take(&mut review.unresolved_items);
+    review.unresolved_items = supplied
+        .iter()
+        .chain(&review.extracted_items)
+        .enumerate()
+        .filter_map(|(n, item)| {
+            (!review.assessments.iter().any(|a| refers_to(a, item))).then_some(n)
+        })
+        .collect();
+    review
+        .unresolved_items
+        .iter()
+        .copied()
+        .filter(|n| !previous.contains(n))
+        .collect()
 }
 
-pub(super) fn correct_pattern_assessments(arguments: &Value, fault: &Fault) -> Option<Value> {
+pub(super) fn correct_pattern_assessments(
+    supplied: &[mimir_core::assessment::LearningItem],
+    arguments: &Value,
+    fault: &Fault,
+) -> Option<Value> {
     let [Segment::Key(review_field), Segment::Key(assessments), Segment::Index(index), Segment::Key(target), Segment::Key(key)] =
         fault.path.as_slice()
     else {
@@ -645,7 +657,7 @@ pub(super) fn correct_pattern_assessments(arguments: &Value, fault: &Fault) -> O
         .filter_map(|(index, assessment)| uses_pattern(assessment).then_some(index))
         .collect();
     for index in removals.into_iter().rev() {
-        remove_assessment(&mut review, index);
+        remove_assessment(&mut review, index, supplied);
     }
     let mut corrected = arguments.clone();
     corrected["review"] = serde_json::to_value(review).ok()?;
@@ -704,20 +716,20 @@ mod historical_tests {
             "experience_id":Uuid::new_v4(),"experience_revision":1,"reviewer":"fixture",
             "rationale":"assess the suggestion",
             "assessments":[assessment,other],
-            "extracted_items":[{"key":"k","kind":"suggestion","source_ref":"s","actor":"user",
+            "extracted_items":[{"key":"k","kind":"suggestion","actor":"user",
                 "statement":"Check the receipt.","conditions":"After the save."}],
-            "source_coverage":[{"source_ref":"s","status":"complete","reason":"covered"}]
+
         }))
         .unwrap();
         let before = serde_json::to_value(&review).unwrap();
-        assert!(remove_assessment(&mut review, 0).is_empty());
+        assert!(remove_assessment(&mut review, 0, &[]).is_empty());
         assert_eq!(
             serde_json::to_value(&review.assessments[0]).unwrap(),
             before["assessments"][1]
         );
-        assert_eq!(review.source_coverage[0].status, CoverageStatus::Complete);
-        assert_eq!(remove_assessment(&mut review, 0), ["s"]);
-        assert_eq!(review.source_coverage[0].status, CoverageStatus::Unresolved);
+        assert!(review.unresolved_items.is_empty());
+        assert_eq!(remove_assessment(&mut review, 0, &[]), [0]);
+        assert_eq!(review.unresolved_items, [0]);
         assert_eq!(
             serde_json::to_value(&review.extracted_items).unwrap(),
             before["extracted_items"]

@@ -383,25 +383,20 @@ and readback, with no direct publication permission.
     sameString (get "kind" c) (V.string (toList "pattern")) ∧
     sameString (get "key" c) (get "candidate_key" (get "target" a))) (itemsOf "candidates" review)
 
-  refers : V.Value → V.Value → Bool
-  refers item a = any (sameString (get "id" item)) (itemsOf "item_ids" a) ∨
-    any (sameString (get "key" item)) (itemsOf "item_keys" a)
-
-  repairSource : V.Value → List V.Value → List V.Value → V.Value → V.Value
-  repairSource review removed kept row with
-    sameString (get "status" row) (V.string (toList "complete")) ∧
-    any (λ item → sameString (get "source_ref" item) (get "source_ref" row) ∧
-      any (refers item) removed ∧ not (any (refers item) kept)) (itemsOf "extracted_items" review)
-    | get "reason" row
-  ... | true | V.string reason = put "status" (V.string (toList "unresolved"))
-    (put "reason" (V.string (reason ++ toList
-      " An assessment with an invalid target was removed. Extracted statements still need assessment.")) row)
-  ... | _ | _ = row
-
   pointsToPattern : V.Value → ℕ → List V.Value → Bool
   pointsToPattern review _ [] = false
   pointsToPattern review zero (a ∷ _) = usesPattern review a
   pointsToPattern review (suc i) (_ ∷ as) = pointsToPattern review i as
+
+  refers : V.Value → V.Value → Bool
+  refers item a = any (sameString (get "id" item)) (itemsOf "item_ids" a) ∨
+    any (sameString (get "key" item)) (itemsOf "item_keys" a)
+
+  pendingItems : ℕ → List V.Value → List V.Value → List V.Value
+  pendingItems n [] kept = []
+  pendingItems n (item ∷ rest) kept with any (refers item) kept
+  ... | true = pendingItems (suc n) rest kept
+  ... | false = V.unsigned n ∷ pendingItems (suc n) rest kept
 
   corrected : V.Value → V.Value → ℕ → Maybe V.Value
   corrected args review i with Scope.W.reviewInput review | pointsToPattern review i (itemsOf "assessments" review)
@@ -409,9 +404,9 @@ and readback, with no direct publication permission.
     where
     rows = itemsOf "assessments" review
     kept = filterᵇ (λ a → not (usesPattern review a)) rows
-    removed = filterᵇ (usesPattern review) rows
-    revised = put "assessments" (V.array kept) (put "source_coverage"
-      (V.array (map (repairSource review removed kept) (itemsOf "source_coverage" review))) review)
+    supplied = itemsOf "learning_items" (Encoding.Encode.experience format (Observation.Snapshot.experience selected))
+    allItems = supplied ++ itemsOf "extracted_items" review
+    revised = put "assessments" (V.array kept) (put "unresolved_items" (V.array (pendingItems zero allItems kept)) review)
   ... | _ | _ = nothing
 
   repair : V.Value → Validation.Fault → Maybe V.Value

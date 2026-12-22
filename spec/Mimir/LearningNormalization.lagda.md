@@ -88,7 +88,7 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
     T.resolved (inj₂ (install keys owners before , Input.canonicalItem identity input))
 
   owner : UUID → Input.Item → Owners.Owner
-  owner experience input = experience , Input.Item.reference input , Input.Item.actor input
+  owner experience input = experience , Input.Item.statement input , Input.Item.actor input
 
   afterPostgres : UUID → Text → Input.Item → Store.World → Failure ⊎ UUID →
     T.Allocation (Failure ⊎ (Store.World × L.LearningItem))
@@ -96,7 +96,7 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
   afterPostgres experience name input before (inj₂ identity) = finishItem input before
     (Allocation.allocate (Store.World.itemKeys before)
       (Publication.World.owners (Store.World.publication before)) experience name
-      (Input.Item.reference input) (Input.Item.actor input) identity)
+      (Input.Item.statement input) (Input.Item.actor input) identity)
 
   -- Every successful new reservation carries the actual returned database ID
   -- into both the key ledger and canonical item. This assumes only the two
@@ -112,7 +112,7 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
   allocatedItemUsesPostgres experience name input before identity absent unused = cong (finishItem input before)
     (Allocation.newIdentityComesFromPostgreSQL (Store.World.itemKeys before)
       (Publication.World.owners (Store.World.publication before)) experience name
-      (Input.Item.reference input) (Input.Item.actor input) identity absent unused)
+      (Input.Item.statement input) (Input.Item.actor input) identity absent unused)
 
   byKey : UUID → Text → Input.Item → Store.World →
     T.Allocation (Failure ⊎ (Store.World × L.LearningItem))
@@ -120,7 +120,7 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
   ... | just identity = finishItem input before
     (Allocation.reuse (Store.World.itemKeys before)
       (Publication.World.owners (Store.World.publication before)) identity (owner experience input))
-  ... | nothing = T.reserve (Transaction.itemIdentity experience name (Input.Item.reference input) (Input.Item.actor input))
+  ... | nothing = T.reserve (Transaction.itemIdentity experience name (Input.Item.statement input) (Input.Item.actor input))
     (afterPostgres experience name input before)
 
   identified : UUID → Input.Item → Store.World →
@@ -135,7 +135,7 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
   ... | just identity | just name = finishItem input before
     (Allocation.reuseKey (Store.World.itemKeys before)
       (Publication.World.owners (Store.World.publication before)) experience name identity
-      (Input.Item.reference input) (Input.Item.actor input))
+      (Input.Item.statement input) (Input.Item.actor input))
 
   item : UUID → Input.Item → Store.World →
     T.Allocation (Failure ⊎ (Store.World × L.LearningItem))
@@ -162,7 +162,7 @@ module For (Failure : Set) (invalid : Fault → Failure) (database : ℕ) where
   unreservedItemRequestsPostgres : ∀ experience input before name →
     Input.Item.identity input ≡ nothing → Input.Item.localKey input ≡ just name →
     Source.NamedText name → Store.World.itemKeys before experience name ≡ nothing →
-    item experience input before ≡ T.reserve (Transaction.itemIdentity experience name (Input.Item.reference input) (Input.Item.actor input))
+    item experience input before ≡ T.reserve (Transaction.itemIdentity experience name (Input.Item.statement input) (Input.Item.actor input))
       (afterPostgres experience name input before)
   unreservedItemRequestsPostgres experience input before name omitted keyed named absent
     rewrite keyed with Source.checkNamed name

@@ -10,7 +10,7 @@ import textwrap
 
 HERE = Path(__file__).resolve().parent
 root = HERE.parents[1]
-PDF = HERE / "Mimir-4.0.0.pdf"
+PDF = HERE / "Mimir-5.0.0.pdf"
 
 
 def read(path):
@@ -68,7 +68,6 @@ groups["search"] = (
     "Delivering search results",
     ["ReadProgram", "RankingIntegrity", "SearchDelivery", "SearchProjection", "SharedEncoder"],
 )
-groups["effects"] = ("Tool effects and permissions", ["McpAnnotations"])
 groups["evaluation"] = (
     "Measuring service and search quality",
     ["Workload", "ServiceMeter", "Allowance", "StableService", "SearchBudget", "ReleaseEvidence"],

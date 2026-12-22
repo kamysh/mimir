@@ -58,6 +58,7 @@ import Mimir.GraphDeletion as Delete
 import Mimir.InferenceProtocol as Inference
 import Mimir.LearningOperations as Learning
 import Mimir.LearningInput as Input
+import Mimir.StructuredLearning as S
 import Mimir.LearningQueryProtocol as Query
 import Mimir.LearningWire as Wire
 import Mimir.LearningCandidates as C
@@ -236,6 +237,17 @@ Checks that depend on allocated items or stored evidence remain in the
 transaction.
 
 ```agda
+  finalDecision : Input.Review → Fault ⊎ Input.Review
+  finalDecision r with Input.Review.choice r | Input.Review.citation r |
+    Input.Review.candidates r | Input.Review.feedbacks r
+  ... | S.accept | just _ | _ ∷ [] | [] = inj₂ r
+  ... | S.support | just _ | [] | R.feedback _ R.support _ ∷ [] = inj₂ r
+  ... | S.defeat | just _ | [] | R.feedback _ R.defeat _ ∷ [] = inj₂ r
+  ... | S.unsupported | nothing | [] | [] = inj₂ r
+  ... | S.redundant | nothing | [] | [] = inj₂ r
+  ... | _ | _ | _ | _ = inj₁ (Validation.fault (Validation.key "decision" ∷ [])
+    Validation.unsupportedCombination "Provide exactly the change required by the decision.")
+
   reviewContent : Input.Review → Fault ⊎ Input.Review
   reviewContent r = V.withField (toList "review") (
     Validation.result (Validation.at (Validation.key "experience_revision")
@@ -244,7 +256,7 @@ transaction.
     Validation.result (Validation.at (Validation.key "reviewer") (C.checkNonblank (Input.Review.reviewer r))) >>= λ _ →
     Validation.result (Validation.at (Validation.key "rationale") (C.checkNonblank (Input.Review.rationale r))) >>= λ _ →
     Validation.result (Validation.at (Validation.key "candidates")
-      (Validation.allChecked C.validate (Input.Review.candidates r))) >>= λ _ → inj₂ r)
+      (Validation.allChecked C.validate (Input.Review.candidates r))) >>= λ _ → finalDecision r)
 
   admitReview : Input.Review → ℤ → Fault ⊎ Request
   admitReview r expected with Learning.expectedValid expected

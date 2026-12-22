@@ -328,13 +328,14 @@ affect the evaluator’s decision. Both belong to the contract.
 
 - [How Mimir records and corrects experiences](spec/Mimir/ExperienceRecord.lagda.md)
 - [Which observation and pending revision does a read return?](spec/Mimir/ExperienceRead.lagda.md)
+- [One observation, one proposed lesson](spec/Mimir/StructuredLearning.lagda.md)
 - [What makes an observation ready to record?](spec/Mimir/ExperienceSchema.lagda.md)
 - [Which parts of an observation does the author supply?](spec/Mimir/LearningInput.lagda.md)
 - [What does an observation correction have to preserve?](spec/Mimir/LearningCorrections.lagda.md)
 - [How does incoming information become a stored record?](spec/Mimir/LearningNormalization.lagda.md)
 - [Which operation owns a change to learning history?](spec/Mimir/LearningOperations.lagda.md)
 - [What changes when a correction becomes visible?](spec/Mimir/LearningPublication.lagda.md)
-- [Which source and item identities may appear together?](spec/Mimir/LearningSchema.lagda.md)
+- [Which learning items and citations may appear together?](spec/Mimir/LearningSchema.lagda.md)
 - [Which records determine the current learning state?](spec/Mimir/LearningStore.lagda.md)
 - [What must happen between locking and committing?](spec/Mimir/LearningTransaction.lagda.md)
 - [What establishes that a new revision was written?](spec/Mimir/LearningTransactionReceipt.lagda.md)
@@ -343,10 +344,9 @@ affect the evaluator’s decision. Both belong to the contract.
 
 ### Keeping an observation attributable
 
-- [Which sources are distinct?](spec/Mimir/SourceSchema.lagda.md)
+- [Distinct names](spec/Mimir/SourceSchema.lagda.md)
 - [Which portion of a source was selected?](spec/Mimir/SourceText.lagda.md)
-- [Does a cited quotation belong to the claimed source?](spec/Mimir/SourceReview.lagda.md)
-- [How is a supplied source interpreted?](spec/Mimir/SourceWire.lagda.md)
+- [Does the evidence contain this quotation?](spec/Mimir/SourceReview.lagda.md)
 - [Who assigns the identity of a reported item?](spec/Mimir/ItemAllocation.lagda.md)
 - [How can earlier history establish ownership?](spec/Mimir/ItemOwnerBackfill.lagda.md)
 - [Can two items in one submission reuse an identity?](spec/Mimir/ItemOwnerBatch.lagda.md)
@@ -647,7 +647,8 @@ has been modeled or that the implementation follows it.
 | [core/src/json_input.rs](crates/core/src/json_input.rs) | [RecordDecoding](spec/Mimir/RecordDecoding.lagda.md), [AgentInteraction](spec/Mimir/AgentInteraction.lagda.md) |
 | [core/src/judge_coordination.rs](crates/core/src/judge_coordination.rs) | [JudgeCoordination](spec/Mimir/JudgeCoordination.lagda.md), [JudgeCoordinator](spec/Mimir/JudgeCoordinator.lagda.md) |
 | [core/src/learning.rs](crates/core/src/learning.rs) | [LearningOperations](spec/Mimir/LearningOperations.lagda.md), [LearningSchema](spec/Mimir/LearningSchema.lagda.md), [LearningWire](spec/Mimir/LearningWire.lagda.md), [LearningQueryProtocol](spec/Mimir/LearningQueryProtocol.lagda.md), [LearningHistoryWire](spec/Mimir/LearningHistoryWire.lagda.md), [LearningAssessmentQueries](spec/Mimir/LearningAssessmentQueries.lagda.md), [LearningContextProtocol](spec/Mimir/LearningContextProtocol.lagda.md), [LearningPublication](spec/Mimir/LearningPublication.lagda.md), [LearningInput](spec/Mimir/LearningInput.lagda.md), [LearningNormalization](spec/Mimir/LearningNormalization.lagda.md), [ItemAllocation](spec/Mimir/ItemAllocation.lagda.md) |
-| [core/src/learning_sources.rs](crates/core/src/learning_sources.rs) | [SourceSchema](spec/Mimir/SourceSchema.lagda.md), [SourceReview](spec/Mimir/SourceReview.lagda.md), [ReviewAdmission](spec/Mimir/ReviewAdmission.lagda.md) |
+| [core/src/proposal.rs](crates/core/src/proposal.rs) | [StructuredLearning](spec/Mimir/StructuredLearning.lagda.md) |
+| [core/src/item_review.rs](crates/core/src/item_review.rs) | [SourceSchema](spec/Mimir/SourceSchema.lagda.md), [SourceReview](spec/Mimir/SourceReview.lagda.md), [ReviewAdmission](spec/Mimir/ReviewAdmission.lagda.md) |
 | [core/src/lib.rs](crates/core/src/lib.rs) | [OperationLaws](spec/Mimir/OperationLaws.lagda.md), [RetrievalProgress](spec/Mimir/RetrievalProgress.lagda.md), [ApplicationProtocol](spec/Mimir/ApplicationProtocol.lagda.md), [ApplicationStore](spec/Mimir/ApplicationStore.lagda.md), [ServiceConnection](spec/Mimir/ServiceConnection.lagda.md), [GraphMutationProtocol](spec/Mimir/GraphMutationProtocol.lagda.md), [GraphReadProtocol](spec/Mimir/GraphReadProtocol.lagda.md), [GraphDeletion](spec/Mimir/GraphDeletion.lagda.md), [ProjectDeletion](spec/Mimir/ProjectDeletion.lagda.md), [InferenceProtocol](spec/Mimir/InferenceProtocol.lagda.md), [RetrievalProtocol](spec/Mimir/RetrievalProtocol.lagda.md), [DocumentLoading](spec/Mimir/DocumentLoading.lagda.md), [DocumentQuery](spec/Mimir/DocumentQuery.lagda.md), [EvidenceRead](spec/Mimir/EvidenceRead.lagda.md), [BeliefEmbedding](spec/Mimir/BeliefEmbedding.lagda.md), [ApplicationBehavior](spec/Mimir/ApplicationBehavior.lagda.md) |
 | [core/src/operations.rs](crates/core/src/operations.rs) | [OperationalConfiguration](spec/Mimir/OperationalConfiguration.lagda.md), [OperationalLogProtocol](spec/Mimir/OperationalLogProtocol.lagda.md), [OperationalLifecycle](spec/Mimir/OperationalLifecycle.lagda.md) |
 | [core/src/password.rs](crates/core/src/password.rs) | [Password](spec/Mimir/Password.lagda.md), [ConnectionProtocol](spec/Mimir/ConnectionProtocol.lagda.md) |

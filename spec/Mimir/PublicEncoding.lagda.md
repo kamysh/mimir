@@ -38,8 +38,6 @@ import Mimir.Binary64 as Binary
 import Mimir.CandidateGraph as G
 import Mimir.CandidateWire as Candidate
 import Mimir.LearningCandidates as Declaration
-import Mimir.SourceWire as Source
-import Mimir.SourceReview as Coverage
 import Mimir.ExperienceSchema as X
 import Mimir.ReviewSchema as R
 import Mimir.LearningSchema as L
@@ -96,10 +94,6 @@ kindText L.estimate = toList "estimate"
 kindText L.decision = toList "decision"
 kindText L.suggestion = toList "suggestion"
 
-coverageText : Coverage.Status → Text
-coverageText Coverage.complete = toList "complete"
-coverageText Coverage.unresolved = toList "unresolved"
-
 module Encode (format : Formatting) where
   uuid : UUID → V.Value
   uuid id = V.string (Formatting.uuidText format id)
@@ -140,7 +134,7 @@ module Encode (format : Formatting) where
   item : L.LearningItem → V.Value
   item i = object (("id" , uuid (L.LearningItem.identity i)) ∷ ("kind" , V.string (kindText (L.LearningItem.kind i))) ∷
     ("key" , optional V.string (L.LearningItem.localKey i)) ∷
-    ("source_ref" , V.string (L.LearningItem.reference i)) ∷ ("actor" , V.string (L.LearningItem.actor i)) ∷
+    ("actor" , V.string (L.LearningItem.actor i)) ∷
     ("statement" , V.string (L.LearningItem.statement i)) ∷ ("conditions" , V.string (L.LearningItem.conditions i)) ∷
     ("predictions" , V.array (map prediction (L.LearningItem.predictions i))) ∷ [])
 
@@ -162,11 +156,10 @@ module Encode (format : Formatting) where
   experience x = object (("id" , uuid (X.Experience.identity x)) ∷ ("project" , V.string (X.Experience.project x)) ∷
     ("context" , V.string (X.Experience.context x)) ∷ ("action" , V.string (X.Experience.action x)) ∷
     ("outcome" , V.string (outcomeText (X.Experience.outcome x))) ∷
-    ("source" , V.string (Source.provenanceText (X.Experience.provenance x))) ∷
     ("evidence" , V.array (map V.string (X.Experience.evidence x))) ∷
     ("belief_ids" , V.array (map uuid (X.Experience.beliefIDs x))) ∷
     ("pattern_id" , optional uuid (X.Experience.patternID x)) ∷
-    (nonempty "learning_items" item (X.Experience.items x) ++ nonempty "source_records" Source.encode (X.Experience.sources x)))
+    nonempty "learning_items" item (X.Experience.items x))
 
   feedback : R.Feedback → V.Value
   feedback f = object (("belief_id" , uuid (R.Feedback.beliefID f)) ∷
@@ -185,10 +178,6 @@ module Encode (format : Formatting) where
   candidateLink l = object (("from" , target (R.CandidateLink.from l)) ∷ ("to" , target (R.CandidateLink.to l)) ∷
     ("relation" , V.string (relationText (R.CandidateLink.relation l))) ∷ ("weight" , V.floating (R.CandidateLink.weight l)) ∷ [])
 
-  coverage : Coverage.Coverage → V.Value
-  coverage c = object (("source_ref" , V.string (Coverage.Coverage.reference c)) ∷
-    ("status" , V.string (coverageText (Coverage.Coverage.status c))) ∷ ("reason" , V.string (Coverage.Coverage.reason c)) ∷ [])
-
   candidate : Declaration.Candidate → V.Value
   candidate (Declaration.belief key content memory source) = object
     (("kind" , V.string (toList "belief")) ∷ ("key" , V.string key) ∷ ("content" , V.string content) ∷
@@ -206,7 +195,7 @@ module Encode (format : Formatting) where
     ("candidate_feedback" , V.array (map candidateFeedback (R.Review.candidateFeedbacks r))) ∷
     ("candidate_links" , V.array (map candidateLink (R.Review.candidateLinks r))) ∷
     (nonempty "assessments" assessment (R.Review.assessments r) ++ nonempty "extracted_items" item (R.Review.extracted r) ++
-      nonempty "source_coverage" coverage (R.Review.coverage r)))
+      nonempty "unresolved_items" V.unsigned (R.Review.unresolved r)))
 
   snapshot : Observation.Snapshot → V.Value
   snapshot s = object (("experience" , experience (Observation.Snapshot.experience s)) ∷

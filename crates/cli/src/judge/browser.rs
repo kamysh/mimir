@@ -33,7 +33,7 @@ async fn list(db: &Client, project: &Option<String>) -> Result<Vec<Case>> {
         "SELECT c.experience_id,c.source_revision,e.project,v.payload->>'context',c.remedy,e.reviewed_revision,
                 e.review_revision
          FROM mimir_review_repair_cases c
-         JOIN mimir_experiences e ON e.id=c.experience_id AND e.revision=c.source_revision
+         JOIN mimir_experiences e ON e.id=c.experience_id AND COALESCE(e.queued_revision,e.revision)=c.source_revision
          JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=c.source_revision
          LEFT JOIN LATERAL (
             SELECT created_at FROM mimir_failed_review_transcripts
@@ -41,7 +41,7 @@ async fn list(db: &Client, project: &Option<String>) -> Result<Vec<Case>> {
             ORDER BY created_at DESC,id DESC LIMIT 1
          ) t ON true
          WHERE ($1::text IS NULL OR e.project=$1)
-           AND (e.reviewed_revision<e.revision OR c.remedy->>'remedy'='answer_question')
+           AND (e.reviewed_revision<COALESCE(e.queued_revision,e.revision) OR c.remedy->>'remedy'='answer_question')
          ORDER BY t.created_at DESC NULLS LAST,c.experience_id",
         &[project],
     )

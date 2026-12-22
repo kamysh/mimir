@@ -9,7 +9,7 @@ version. Decline the session.
 Guessing compatibility from similar names risks interpreting a
 field under the wrong rules.
 
-A newer reviewer may expect evidence coverage that an older peer does not advertise.
+A newer reviewer may expect item accounting that an older peer does not advertise.
 Assuming support from a successful connection would postpone the incompatibility
 until a real review. `Compatible` identifies the required combination. `roundTrip`
 covers the wire vocabulary. `acceptedSupportsCoverage` and `acceptedPreservesLegacy`
@@ -42,12 +42,12 @@ record Capabilities : Set where
   constructor capabilities
   field
     contractVersion assessmentModelVersion : ℕ
-    sourceCoverage typedItems revisionOwnedAssessments legacyProbabilityUnchanged : Bool
+    itemAccounting typedItems revisionOwnedAssessments legacyProbabilityUnchanged : Bool
 
 Compatible : ℕ → ℕ → Capabilities → Set
 Compatible contract model actual = Capabilities.contractVersion actual ≡ contract ×
   (Capabilities.assessmentModelVersion actual ≡ model ×
-  (Capabilities.sourceCoverage actual ≡ true ×
+  (Capabilities.itemAccounting actual ≡ true ×
   (Capabilities.typedItems actual ≡ true ×
   (Capabilities.revisionOwnedAssessments actual ≡ true × Capabilities.legacyProbabilityUnchanged actual ≡ true))))
 
@@ -61,8 +61,8 @@ validate contract model actual = combine
     (Capabilities.contractVersion actual ≟ contract)))
   (combine (at (key "assessment_model_version") (check (fault [] unsupportedCombination "unsupported assessment model version")
     (Capabilities.assessmentModelVersion actual ≟ model)))
-  (combine (at (key "source_coverage") (check (fault [] unsupportedCombination "source coverage is unavailable")
-    (true? (Capabilities.sourceCoverage actual))))
+  (combine (at (key "item_accounting") (check (fault [] unsupportedCombination "item accounting is unavailable")
+    (true? (Capabilities.itemAccounting actual))))
   (combine (at (key "typed_learning_items") (check (fault [] unsupportedCombination "typed learning items are unavailable")
     (true? (Capabilities.typedItems actual))))
   (combine (at (key "revision_owned_assessments") (check (fault [] unsupportedCombination "revision-owned assessments are unavailable")
@@ -82,14 +82,14 @@ uintRoundTrip number bounded with number ≤? Binary.powerMinusOne 64
 fields : V.Object.View → Fault ⊎ Capabilities
 fields view = V.required (toList "contract_version") uint view >>= λ contract →
   V.required (toList "assessment_model_version") uint view >>= λ model →
-  V.required (toList "source_coverage") V.asBoolean view >>= λ coverage →
+  V.required (toList "item_accounting") V.asBoolean view >>= λ coverage →
   V.required (toList "typed_learning_items") V.asBoolean view >>= λ typed →
   V.required (toList "revision_owned_assessments") V.asBoolean view >>= λ owned →
   V.required (toList "legacy_graph_probability_unchanged") V.asBoolean view >>= λ unchanged →
   inj₂ (capabilities contract model coverage typed owned unchanged)
 
 names : List Text
-names = toList "contract_version" ∷ toList "assessment_model_version" ∷ toList "source_coverage" ∷
+names = toList "contract_version" ∷ toList "assessment_model_version" ∷ toList "item_accounting" ∷
   toList "typed_learning_items" ∷ toList "revision_owned_assessments" ∷ toList "legacy_graph_probability_unchanged" ∷ []
 
 decode : V.Value → Fault ⊎ Capabilities
@@ -99,7 +99,7 @@ encode : Capabilities → V.Value
 encode actual = V.object
   ((toList "contract_version" , V.unsigned (Capabilities.contractVersion actual)) ∷
    (toList "assessment_model_version" , V.unsigned (Capabilities.assessmentModelVersion actual)) ∷
-   (toList "source_coverage" , V.boolean (Capabilities.sourceCoverage actual)) ∷
+   (toList "item_accounting" , V.boolean (Capabilities.itemAccounting actual)) ∷
    (toList "typed_learning_items" , V.boolean (Capabilities.typedItems actual)) ∷
    (toList "revision_owned_assessments" , V.boolean (Capabilities.revisionOwnedAssessments actual)) ∷
    (toList "legacy_graph_probability_unchanged" , V.boolean (Capabilities.legacyProbabilityUnchanged actual)) ∷ [])
@@ -112,7 +112,7 @@ roundTrip (capabilities contract model coverage typed owned unchanged) contractB
 admit : ∀ contract model → V.Value → Fault ⊎ Σ Capabilities (Compatible contract model)
 admit contract model raw = validateDecoded (validate contract model) (decode raw)
 
-acceptedSupportsCoverage : ∀ contract model actual → Compatible contract model actual → Capabilities.sourceCoverage actual ≡ true
+acceptedSupportsCoverage : ∀ contract model actual → Compatible contract model actual → Capabilities.itemAccounting actual ≡ true
 acceptedSupportsCoverage contract model actual (_ , _ , covered , _) = covered
 
 acceptedPreservesLegacy : ∀ contract model actual → Compatible contract model actual → Capabilities.legacyProbabilityUnchanged actual ≡ true

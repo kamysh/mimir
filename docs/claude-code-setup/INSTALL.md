@@ -13,18 +13,21 @@ configuration or services.
 
 ## Obtain the installation files
 
-If you installed release binaries without a source checkout, download the matching
-installation files before using the relative paths below:
+For a local build, use the exact checkout that produced the installed binaries.
+Two builds can report the same version and support different learning contracts.
+For published binaries, use the corresponding release tag. If the archive
+is unavailable, stop and check the release instead of installing an older skill.
 
 ```sh
-mkdir -p "$HOME/.local/share/mimir"
-curl -fL https://github.com/kamysh/mimir/archive/refs/tags/v2.1.1.tar.gz \
-  | tar -xz -C "$HOME/.local/share/mimir"
-cd "$HOME/.local/share/mimir/mimir-2.1.1"
+set -eu
+version=$(mimir --version | awk '{print $2}')
+test -n "$version"
+test "$(mimir-mcp --version)" = "mimir-mcp $version"
+work=$(mktemp -d)
+curl -fL "https://github.com/kamysh/mimir/archive/refs/tags/v$version.tar.gz" -o "$work/source.tar.gz"
+tar -xzf "$work/source.tar.gz" -C "$work"
+cd "$work/mimir-$version"
 ```
-
-If you already have that checkout, change to its root instead. This downloads
-scripts and client guidance; it does not build the application.
 
 ## Prerequisites
 
@@ -117,18 +120,56 @@ selective durable writeback. No automatic retrieval or Stop gate is assumed.
 | Codex | `~/.agents/skills/mimir/SKILL.md` | `~/.codex/AGENTS.md` or configured Codex home |
 | Claude Code | `~/.claude/skills/mimir/SKILL.md` | `~/.claude/CLAUDE.md` |
 
-Existing Codex installations may discover `~/.codex/skills`; update the actual
-working skill location instead of creating duplicates. From the repository root,
-for a new setup in the chosen client:
+### Update and verify every client
+
+Repeat this step for each installed client on every upgrade, even when its
+MCP command stays the same. Check which path the client discovers. Older
+Codex setups may use `~/.codex/skills/mimir/SKILL.md`. Update that file in
+place when active. Avoid creating a second copy in another directory.
+
+Run the following from the matching checkout. Set `target` to the active
+path for one client at a time. Review any diff and preserve local additions
+when merging. The example copies the shared skill only when no file exists.
 
 ```sh
-# Codex
-mkdir -p "$HOME/.agents/skills/mimir"
-cp docs/claude-code-setup/skill/SKILL.md "$HOME/.agents/skills/mimir/SKILL.md"
-# Claude Code
-mkdir -p "$HOME/.claude/skills/mimir"
-cp docs/claude-code-setup/skill/SKILL.md "$HOME/.claude/skills/mimir/SKILL.md"
+skill=docs/claude-code-setup/skill/SKILL.md
+target="$HOME/.agents/skills/mimir/SKILL.md"  # new Codex setup
+# target="$HOME/.codex/skills/mimir/SKILL.md"  # existing Codex setup
+# target="$HOME/.claude/skills/mimir/SKILL.md" # Claude Code
+mkdir -p "$(dirname "$target")"
+if test -f "$target"; then
+  diff -u "$target" "$skill" || test "$?" -eq 1
+else
+  cp "$skill" "$target"
+fi
 ```
+
+For an unmodified client copy, back up the existing file outside the skills
+directory, then run `cp "$skill" "$target"` and `cmp "$skill" "$target"`.
+For a customized file, merge the changes and verify the example below against
+the installed text.
+
+For Mimir 5.0.0 use matching contract 5 binaries and refresh both clients
+if installed. Follow the [upgrade checklist](../releases/5.0.0.md#upgrade-from-4x). Migration 018 separates pending input from
+published revisions. The watcher marks its own MCP subprocess as a judge.
+Never set `MIMIR_JUDGE_SESSION` for a reporting client. This separates roles
+within the configured workflow. It cannot authenticate a local process that
+controls its own environment and database credentials.
+
+1. Reconnect each client to the new MCP executable and open a fresh session.
+   Confirm that its Mimir skill includes “Record an experience with learning
+   contract 5”. Ask it to display the path it actually read.
+2. Call `learning_capabilities` in that session. This build requires
+   `contract_version` 5 and `item_accounting` true. An old process can still
+   serve earlier schemas after an executable replacement.
+3. On a disposable database, send the [skill example](skill/SKILL.md#record-an-experience-with-learning-contract-5)
+   to `record_experience`. Check revision 1, read the assigned ID with
+   `get_experience`, and correct the evidence under that ID. Expect revision 2.
+4. For an authorized real incident, verify the returned UUID and revision,
+   then check `get_learning_review` for that revision. The watcher only processes
+   submitted incidents. An idle watcher cannot establish that capture works.
+   Check [review completion](../learning-assessments.md#evidence-and-review-completion)
+   before reporting what was learned.
 
 Merge [CLAUDE.md](CLAUDE.md)'s Mimir section into the client's global instructions;
 its content applies to both clients. Replace an older Mimir section rather than

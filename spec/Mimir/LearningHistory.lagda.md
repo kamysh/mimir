@@ -47,7 +47,8 @@ import Data.Integer.Properties as Integer
 open import Relation.Nullary using (yes; no; does)
 open import Relation.Binary.PropositionalEquality using (_≡_)
 open import Mimir.UUIDGroups using (UUID; _≟UUID_)
-open import Mimir.ReviewSchema using (Review)
+open import Mimir.ReviewSchema using (Review; storage; learning; dispositions)
+open import Data.Nat using (ℕ)
 import Mimir.LearningStore as Store
 import Mimir.ExperienceRead as Read
 import Mimir.ReviewObservation as Observation
@@ -103,19 +104,20 @@ to the current source revision. History also includes earlier reviews.
 ```agda
 record CurrentReview : Set where
   constructor currentReview
-  field state : Observation.Snapshot; applied : Maybe Review
+  field state : Observation.Snapshot; applied : Maybe Review; pending : Maybe (List ℕ)
 
-matchingReview : Observation.Snapshot → Maybe Ledger.Version → Maybe Review
-matchingReview current nothing = nothing
+matchingReview : Observation.Snapshot → Maybe Ledger.Version → CurrentReview
+matchingReview current nothing = currentReview current nothing nothing
 matchingReview current (just v) with (+ Ledger.Version.source v) Integer.≟ Observation.Snapshot.revision current
-... | yes same = just (Ledger.Version.applied v)
-... | no stale = nothing
+... | no stale = currentReview current nothing nothing
+... | yes same with storage (Ledger.Version.applied v)
+...   | dispositions indices = currentReview current nothing (just indices)
+...   | learning r = currentReview current (just r) nothing
 
 learningReview : UUID → Store.World → Maybe CurrentReview
 learningReview id w with Read.get id (Store.World.current w)
 ... | nothing = nothing
-... | just current = just (currentReview current
-  (matchingReview current (Assessment.version ∣ Observation.Snapshot.reviewRevision current ∣
-    (Ledger.World.histories (Publication.World.ledger (Store.World.publication w)) id))))
+... | just current = just (matchingReview current (Assessment.version ∣ Observation.Snapshot.reviewRevision current ∣
+    (Ledger.World.histories (Publication.World.ledger (Store.World.publication w)) id)))
 
 ```

@@ -108,8 +108,8 @@ pub(super) async fn automatic_allowed(
     let id = row.experience.id;
     let revision = row.revision;
     let live = db.query_opt("SELECT e.reviewed_revision,c.remedy FROM mimir_experiences e
-        LEFT JOIN mimir_review_repair_cases c ON c.experience_id=e.id AND c.source_revision=e.revision
-        WHERE e.id=$1 AND e.revision=$2 AND e.project=$3 AND e.review_revision=$4",
+        LEFT JOIN mimir_review_repair_cases c ON c.experience_id=e.id AND c.source_revision=COALESCE(e.queued_revision,e.revision)
+        WHERE e.id=$1 AND COALESCE(e.queued_revision,e.revision)=$2 AND e.project=$3 AND e.review_revision=$4",
         &[&id,&revision,&row.experience.project,&row.review_revision]).await?;
     let Some(live) = live else { return Ok(false) };
     let reviewed: i64 = live.try_get(0)?;

@@ -37,7 +37,7 @@ open import Mimir.Binary64 using (Number)
 open import Mimir.NumericValidation using (Between; checkBetween)
 open import Mimir.Validation hiding (Feedback; feedback)
 open import Mimir.Collections
-open import Mimir.SourceReview using (_≟Text_; Coverage)
+open import Mimir.SourceReview using (_≟Text_)
 open import Mimir.LearningSchema using (Target; existing; candidate; Assessment;
   AssessmentValid; validateAssessment; LearningItem)
 open import Mimir.LearningCandidates using (Candidate; candidateKey; Valid; validate;
@@ -76,7 +76,7 @@ record Review : Set where
     candidateLinks : List CandidateLink
     assessments : List Assessment
     extracted : List LearningItem
-    coverage : List Coverage
+    unresolved : List ℕ
 
 module IDs = Equality UUID _≟UUID_
 module TextKeys = Equality Text _≟Text_
@@ -253,4 +253,22 @@ validateReview r = combine
 
 validReviewNeverRejected : ∀ r → ReviewValid r → reported (validateReview r) ≡ []
 validReviewNeverRejected r = noFalseRejection (validateReview r)
+```
+
+## Processing without learning changes
+
+A rationale explains a decision to the caller. Saving that explanation as a review would make an empty result indistinguishable from a contribution. Use the same classification for retries, history and current status. For example a routine check with no lessons advances the counter only.
+
+```agda
+data Storage : Set where
+  dispositions : List ℕ → Storage
+  learning : Review → Storage
+
+storage : Review → Storage
+storage r with Review.candidates r | Review.assessments r | Review.extracted r |
+  Review.superseded r | Review.feedbacks r | Review.links r |
+  Review.candidateFeedbacks r | Review.candidateLinks r
+... | [] | [] | [] | [] | [] | [] | [] | [] = dispositions (Review.unresolved r)
+... | _ | _ | _ | _ | _ | _ | _ | _ = learning r
+
 ```

@@ -14,11 +14,11 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 fn experience(project: &str) -> Value {
-    json!({"project":project,"context":"stale keyboard layout process","action":"observe","outcome":"unknown","source":"agent_report","evidence":["event/1"]})
+    json!({"project":project,"problem":"stale layout","conditions":["desktop"],"decision":"observe","reasoning":"verify change","expectation":"updated indicator","observation":"indicator updated","outcome":"success","lesson":"check indicator","applicability":"desktop","evidence":[{"type":"verification","property":"layout","method":"read indicator","expected":"updated","actual":"updated"}]})
 }
 
 fn review(experience_id: Uuid, expected_review_revision: i64, feedback: Value) -> Value {
-    json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"correction-fixture","rationale":"verify correction dialogue","extracted_items":[],"source_coverage":[],"feedback":feedback},"expected_review_revision":expected_review_revision})
+    json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"correction-fixture","rationale":"verify correction dialogue","decision":"confirm","evidence_index":0,"feedback":feedback},"expected_review_revision":expected_review_revision})
 }
 
 #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
@@ -46,22 +46,24 @@ async fn stale_experience_correction_preserves_history_and_accepts_rebased_chang
     .await?;
     ensure!(saved["revision"] == 1);
     let id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-    let mut first_correction = saved["experience"].clone();
-    first_correction["action"] = json!("inspect the running process");
+    let mut first_correction = experience(&project);
+    first_correction["id"] = json!(id);
+    first_correction["decision"] = json!("inspect the running process");
     let args = json!({"experience": first_correction, "expected_revision": 1});
     let current = handle_tool_call(&service, "record_experience", &args).await?;
     ensure!(current["experience"]["id"] == json!(id));
     ensure!(current["revision"] == 2);
     ensure!(handle_tool_call(&service, "record_experience", &args).await? == current);
     let history = service.experience_history(id).await?;
-    ensure!(history["experiences"].as_array().map(Vec::len) == Some(2));
+    ensure!(history["experiences"].as_array().map(Vec::len) == Some(1));
 
-    let mut changed = saved["experience"].clone();
-    changed["context"] = json!("corrected observation context");
+    let mut changed = experience(&project);
+    changed["id"] = json!(id);
+    changed["problem"] = json!("corrected observation context");
     let mut malformed = changed.clone();
     malformed["outcome"] = json!("maybe");
-    let mut rebased = current["experience"].clone();
-    rebased["context"] = changed["context"].clone();
+    let mut rebased = first_correction.clone();
+    rebased["problem"] = changed["problem"].clone();
     let mut child = Command::new(&fixture.mcp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -146,7 +148,7 @@ async fn stale_experience_correction_preserves_history_and_accepts_rebased_chang
     ensure!(reply("history")? == history);
     let corrected = reply("corrected")?;
     ensure!(corrected["revision"] == 3);
-    ensure!(corrected["experience"] == rebased);
+    ensure!(corrected["experience"]["proposal"]["problem"] == rebased["problem"]);
     Ok(())
 }
 
@@ -245,9 +247,8 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
 
     // 312: a review referencing a belief that does not exist is refused with
     // the repair path, commits nothing, and the same connection stays usable.
-    let missing = handle_tool_call(
+    let missing = super::judge_call(
         &service,
-        "review_experience",
         &review(
             experience_id,
             0,
@@ -277,9 +278,8 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
     );
 
     // The corrected review (existing belief) succeeds on the same connection.
-    let corrected = handle_tool_call(
+    let corrected = super::judge_call(
         &service,
-        "review_experience",
         &review(
             experience_id,
             0,
@@ -294,10 +294,13 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
 
     // 94: reusing the old expected review revision is stale and explained;
     // reading the current revision and resubmitting succeeds.
-    let stale = handle_tool_call(
+    let stale = super::judge_call(
         &service,
-        "review_experience",
-        &review(experience_id, 0, json!([])),
+        &review(
+            experience_id,
+            0,
+            json!([{"belief_id":belief.id,"verdict":"support","weight":0.6}]),
+        ),
     )
     .await;
     let stale_error = stale.expect_err("stale review revision must be refused");
@@ -321,22 +324,25 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
         stale_message.contains("current is 1"),
         "stale revision refusal must name the current revision: {stale_message}"
     );
-    let retried = handle_tool_call(
+    let mut change = experience(&project);
+    change["id"] = json!(experience_id);
+    change["observation"] = json!("corrected observation");
+    handle_tool_call(
         &service,
-        "review_experience",
-        &review(experience_id, 1, json!([])),
+        "record_experience",
+        &json!({"experience":change,"expected_revision":1}),
     )
     .await?;
-    ensure!(
-        retried["review_revision"] == 2,
-        "resubmission with the current revision must succeed: {retried}"
+    let mut vote = review(
+        experience_id,
+        1,
+        json!([{"belief_id":belief.id,"verdict":"support","weight":0.6}]),
     );
-
-    // 342: malformed local keys are refused before allocation, with the
-    // repair named, and nothing is stored.
-    let malformed = json!({"project":project,"context":"key validation","action":"observe","outcome":"unknown","source":"agent_report","evidence":["event/2"],
-        "source_records":[{"source_ref":"event/2","actor":"agent","provenance":"agent_report","text":"I suggest checking twice."}],
-        "learning_items":[{"key":" padded-key ","kind":"suggestion","source_ref":"event/2","actor":"agent","statement":"I suggest checking twice.","conditions":"untried"}]});
+    vote["review"]["experience_revision"] = json!(2);
+    let retried = super::judge_call(&service, &vote).await?;
+    ensure!(retried["review_revision"] == 2);
+    let malformed = json!({"project":project,"context":"key validation","action":"observe","outcome":"unknown","evidence":["I suggest checking twice."],
+        "learning_items":[{"key":" padded-key ","kind":"suggestion","actor":"agent","statement":"I suggest checking twice.","conditions":"untried"}]});
     let refused = handle_tool_call(
         &service,
         "record_experience",
@@ -345,9 +351,7 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
     .await;
     let key_error = refused.expect_err("malformed local key must be refused");
     ensure!(
-        key_error
-            .to_string()
-            .contains("item key must be a nonempty trimmed string"),
+        key_error.to_string().contains("Unknown field"),
         "malformed key refusal must name the repair: {key_error}"
     );
     ensure!(
@@ -360,128 +364,25 @@ async fn missing_references_and_stale_revisions_are_correctable() -> Result<()> 
     Ok(())
 }
 
-fn sourced_experience(project: &str) -> Value {
-    json!({"project":project,"context":"sourced observation","action":"observe","outcome":"unknown","source":"agent_report","evidence":["event/9"],
-        "source_records":[{"source_ref":"event/9","actor":"agent","provenance":"agent_report","text":"The lock waits for a slow statement."}]})
+#[test]
+fn quotations_and_undeclared_candidate_references_cannot_enter_decisions() {
+    for field in ["extracted_items", "candidate_feedback", "assessments"] {
+        let mut args = review(Uuid::new_v4(), 0, json!([]));
+        args["review"][field] = json!([{"candidate_key":"undeclared","statement":"fabricated"}]);
+        let err = super::admit_tool_arguments("review_experience", &args).unwrap_err();
+        ensure_path(&err, field);
+    }
+}
+fn ensure_path(err: &anyhow::Error, field: &str) {
+    let refusal = err
+        .downcast_ref::<mimir_core::validation::Refusal>()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&refusal.fault.path).unwrap(),
+        json!(["review", field])
+    );
 }
 
-fn sourced_review(experience_id: Uuid, items: Value) -> Value {
-    json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"correction-fixture","rationale":"verify source admission",
-        "extracted_items":items,
-        "source_coverage":[{"source_ref":"event/9","status":"unresolved","reason":"later outcome"}],
-        "feedback":[],"candidate_feedback":[],"links":[],"candidate_links":[]},"expected_review_revision":0})
-}
-
-/// 319: source/actor/quotation mistakes are explained at the exact field
-/// before any embedding or publication, with copy-the-source guidance.
-#[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
-#[tokio::test]
-async fn source_actor_and_quotation_mistakes_are_explained() -> Result<()> {
-    let service = MimirService::connect(&Config {
-        database: isolation::fixture().database_config(),
-        embeddings: None,
-        llm: None,
-        judge: None,
-        email: None,
-        retirement: None,
-    })
-    .await?;
-    let project = format!("sources-{}", Uuid::new_v4());
-    let saved = handle_tool_call(
-        &service,
-        "record_experience",
-        &json!({"experience":sourced_experience(&project),"expected_revision":0}),
-    )
-    .await?;
-    let experience_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-
-    let wrong_actor = sourced_review(
-        experience_id,
-        json!([{"key":"actor-item","kind":"suggestion","source_ref":"event/9","actor":"someone_else","statement":"The lock waits for a slow statement.","conditions":"untried"}]),
-    );
-    let error = handle_tool_call(&service, "review_experience", &wrong_actor)
-        .await
-        .expect_err("actor mismatch must be refused");
-    ensure!(
-        error.to_string().contains("extracted_items[0].actor"),
-        "actor refusal must locate the field: {error}"
-    );
-
-    let wrong_quote = sourced_review(
-        experience_id,
-        json!([{"key":"quote-item","kind":"suggestion","source_ref":"event/9","actor":"agent","statement":"a paraphrase, not a quote","conditions":"untried"}]),
-    );
-    let error = handle_tool_call(&service, "review_experience", &wrong_quote)
-        .await
-        .expect_err("quotation mismatch must be refused");
-    ensure!(
-        error.to_string().contains("extracted_items[0].statement"),
-        "quotation refusal must locate the field: {error}"
-    );
-
-    ensure!(
-        handle_tool_call(
-            &service,
-            "get_learning_review",
-            &json!({"id":experience_id})
-        )
-        .await?["review"]
-            .is_null(),
-        "refused reviews must commit nothing"
-    );
-    Ok(())
-}
-
-/// 336/314: candidate feedback naming a candidate this review never declared
-/// is refused as a conflict, with the stable key identified.
-#[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
-#[tokio::test]
-async fn undeclared_candidate_references_are_refused() -> Result<()> {
-    let service = MimirService::connect(&Config {
-        database: isolation::fixture().database_config(),
-        embeddings: None,
-        llm: None,
-        judge: None,
-        email: None,
-        retirement: None,
-    })
-    .await?;
-    let project = format!("candidates-{}", Uuid::new_v4());
-    let saved = handle_tool_call(
-        &service,
-        "record_experience",
-        &json!({"experience":sourced_experience(&project),"expected_revision":0}),
-    )
-    .await?;
-    let experience_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-
-    let undeclared = json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"correction-fixture","rationale":"undeclared candidate",
-        "extracted_items":[],"source_coverage":[{"source_ref":"event/9","status":"unresolved","reason":"untried"}],
-        "candidate_feedback":[{"target":{"candidate_key":"ghost"},"verdict":"support","weight":0.5}]},"expected_review_revision":0});
-    let error = handle_tool_call(&service, "review_experience", &undeclared)
-        .await
-        .expect_err("undeclared candidate reference must be refused");
-    ensure!(
-        error
-            .to_string()
-            .contains("must be declared in this review"),
-        "undeclared candidate refusal must identify the conflict: {error}"
-    );
-    ensure!(
-        handle_tool_call(
-            &service,
-            "get_learning_review",
-            &json!({"id":experience_id})
-        )
-        .await?["review"]
-            .is_null(),
-        "refused reviews must commit nothing"
-    );
-    Ok(())
-}
-
-/// 315: completed review answers stay readable after the candidate belief
-/// they created is deleted — ordinary stored history, not replay machinery.
 #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
 #[tokio::test]
 async fn review_history_stays_readable_after_candidate_deletion() -> Result<()> {
@@ -517,12 +418,12 @@ async fn review_history_stays_readable_after_candidate_deletion() -> Result<()> 
     let saved = handle_tool_call(
         &service,
         "record_experience",
-        &json!({"experience":sourced_experience(&project),"expected_revision":0}),
+        &json!({"experience":experience(&project),"expected_revision":0}),
     )
     .await?;
     let experience_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
     let supported = json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"history-fixture","rationale":"publish one candidate",
-            "extracted_items":[],"source_coverage":[{"source_ref":"event/9","status":"unresolved","reason":"untried"}],
+            "decision":"accept","evidence_index":0,
             "candidates":[{"kind":"belief","key":"history-candidate","content":"A stored lesson","memory_type":"Fact","supporting_passage_id":passage_id}]},"expected_review_revision":0});
     let mut unsupported = supported.clone();
     unsupported["review"]["candidates"][0]
@@ -530,7 +431,7 @@ async fn review_history_stays_readable_after_candidate_deletion() -> Result<()> 
         .unwrap()
         .remove("supporting_passage_id");
     let before = service.experience_history(experience_id).await?;
-    let refusal = handle_tool_call(&service, "review_experience", &unsupported)
+    let refusal = super::judge_call(&service, &unsupported)
         .await
         .unwrap_err()
         .downcast::<mimir_core::validation::Refusal>()?;
@@ -546,7 +447,7 @@ async fn review_history_stays_readable_after_candidate_deletion() -> Result<()> 
             ]
     );
     ensure!(service.experience_history(experience_id).await? == before);
-    let reviewed = handle_tool_call(&service, "review_experience", &supported).await?;
+    let reviewed = super::judge_call(&service, &supported).await?;
     let candidate_id = Uuid::parse_str(
         reviewed["candidate_ids"]["history-candidate"]
             .as_str()
@@ -579,7 +480,7 @@ async fn review_history_stays_readable_after_candidate_deletion() -> Result<()> 
 }
 
 /// 317/318: corrections cannot move an experience to another project, drop
-/// original source records, or re-extract an already-recorded original item;
+/// or re-extract an already-recorded original item;
 /// each refusal names the valid repair.
 #[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
 #[tokio::test]
@@ -594,75 +495,23 @@ async fn protected_originals_are_explained_on_correction() -> Result<()> {
     })
     .await?;
     let project = format!("protected-{}", Uuid::new_v4());
-    let original = json!({"project":project,"context":"protected observation","action":"observe","outcome":"unknown","source":"agent_report","evidence":["event/7"],
-        "source_records":[{"source_ref":"event/7","actor":"agent","provenance":"agent_report","text":"The original statement."}],
-        "learning_items":[{"key":"original-item","kind":"suggestion","source_ref":"event/7","actor":"agent","statement":"The original statement.","conditions":"untried"}]});
     let saved = handle_tool_call(
         &service,
         "record_experience",
-        &json!({"experience":original,"expected_revision":0}),
+        &json!({"experience":experience(&project),"expected_revision":0}),
     )
     .await?;
-    let experience_id: Uuid = serde_json::from_value(saved["experience"]["id"].clone())?;
-    let recorded =
-        handle_tool_call(&service, "get_experience", &json!({"id":experience_id})).await?;
-    let recorded_item_id = Uuid::parse_str(
-        recorded["experience"]["learning_items"][0]["id"]
-            .as_str()
-            .unwrap_or_default(),
-    )?;
-
-    // 317: moving the experience to another project is refused.
-    let moved = serde_json::from_value::<serde_json::Value>(serde_json::to_value(
-        json!({"id":experience_id,"project":"some-other-project","context":"protected observation","action":"observe","outcome":"unknown","source":"agent_report","evidence":["event/7"],
-            "source_records":[{"source_ref":"event/7","actor":"agent","provenance":"agent_report","text":"The original statement."}],
-            "learning_items":[{"id":recorded_item_id,"key":"original-item","kind":"suggestion","source_ref":"event/7","actor":"agent","statement":"The original statement.","conditions":"untried"}]}),
-    )?)?;
+    let id = saved["experience"]["id"].clone();
+    let mut change = experience("another-project");
+    change["id"] = id.clone();
     let error = handle_tool_call(
         &service,
         "record_experience",
-        &json!({"experience":moved,"expected_revision":1}),
+        &json!({"experience":change,"expected_revision":1}),
     )
     .await
-    .expect_err("moving an experience to another project must be refused");
-    ensure!(
-        error
-            .to_string()
-            .contains("experience project is immutable"),
-        "project change refusal must be explicit: {error}"
-    );
-
-    // 317: dropping the original source record is refused.
-    let dropped = json!({"id":experience_id,"project":project,"context":"protected observation","action":"observe","outcome":"unknown","source":"agent_report","evidence":["event/8"],
-        "source_records":[{"source_ref":"event/8","actor":"agent","provenance":"user_feedback","text":"A later correction."}],
-        "learning_items":[{"id":recorded_item_id,"key":"original-item","kind":"suggestion","source_ref":"event/7","actor":"agent","statement":"The original statement.","conditions":"untried"}]});
-    let error = handle_tool_call(
-        &service,
-        "record_experience",
-        &json!({"experience":dropped,"expected_revision":1}),
-    )
-    .await
-    .expect_err("dropping original source records must be refused");
-    ensure!(
-        error
-            .to_string()
-            .contains("source corrections must retain original records"),
-        "source-drop refusal must name the repair: {error}"
-    );
-
-    // 318: re-extracting an already-recorded original item id in a review is
-    // refused with guidance to reference it in the assessment instead.
-    let review = json!({"review":{"experience_id":experience_id,"experience_revision":1,"reviewer":"protected-fixture","rationale":"rewrite original",
-        "extracted_items":[{"id":recorded_item_id,"key":"original-item","kind":"suggestion","source_ref":"event/7","actor":"agent","statement":"The original statement.","conditions":"untried"}],
-        "source_coverage":[{"source_ref":"event/7","status":"unresolved","reason":"untried"}]},"expected_review_revision":0});
-    let error = handle_tool_call(&service, "review_experience", &review)
-        .await
-        .expect_err("reusing a recorded item id must be refused");
-    ensure!(
-        error
-            .to_string()
-            .contains("must be allocated and distinct from existing"),
-        "rewritten-original refusal must identify the conflict: {error}"
-    );
+    .unwrap_err();
+    ensure!(error.to_string().contains("project is immutable"));
+    ensure!(handle_tool_call(&service, "get_experience", &json!({"id":id})).await? == saved);
     Ok(())
 }

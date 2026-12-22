@@ -35,7 +35,7 @@ fn experience_fault(code: Code, field: &str, message: impl Into<String>) -> Refu
         message,
     )
 }
-const CURRENT: &str = "SELECT e.revision,e.review_revision,e.reviewed_revision,v.payload::text AS payload FROM mimir_experiences e JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=e.revision";
+const CURRENT: &str = "SELECT COALESCE(e.queued_revision,e.revision) AS revision,e.review_revision,e.reviewed_revision,v.payload::text AS payload FROM mimir_experiences e JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=COALESCE(e.queued_revision,e.revision)";
 const ACTIVE_REVIEWS: &str = "SELECT r.payload::text FROM mimir_experiences e JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=e.review_revision AND r.experience_revision=e.revision";
 
 fn uuid_list(ids: &HashSet<Uuid>) -> String {
@@ -59,15 +59,15 @@ impl AgeStore {
         for item in items {
             let row = if let Some(key) = &item.key {
                 match tx.query_opt(
-                    "SELECT item_id,source_ref,actor FROM mimir_learning_item_owners WHERE experience_id=$1 AND item_key=$2",
+                    "SELECT item_id,statement,actor FROM mimir_learning_item_owners WHERE experience_id=$1 AND item_key=$2",
                     &[&experience_id, key],
                 ).await? {
                     Some(row) => row,
                     None => {
                         ensure!(item.id.is_none(), "new learning items must omit id; PostgreSQL allocates their UUIDs");
                         tx.query_one(
-                            "INSERT INTO mimir_learning_item_owners(experience_id,item_key,source_ref,actor) VALUES($1,$2,$3,$4) RETURNING item_id,source_ref,actor",
-                            &[&experience_id, key, &item.source_ref, &item.actor],
+                            "INSERT INTO mimir_learning_item_owners(experience_id,item_key,statement,actor) VALUES($1,$2,$3,$4) RETURNING item_id,statement,actor",
+                            &[&experience_id, key, &item.statement, &item.actor],
                         ).await?
                     }
                 }
@@ -76,7 +76,7 @@ impl AgeStore {
                     anyhow::anyhow!("learning item requires a local key or existing ID")
                 })?;
                 tx.query_opt(
-                    "SELECT item_id,source_ref,actor FROM mimir_learning_item_owners WHERE experience_id=$1 AND item_id=$2",
+                    "SELECT item_id,statement,actor FROM mimir_learning_item_owners WHERE experience_id=$1 AND item_id=$2",
                     &[&experience_id, &id],
                 ).await?.ok_or_else(|| anyhow::anyhow!("unreserved learning item UUID; new items require a local key and PostgreSQL allocates their UUIDs"))?
             };
@@ -86,9 +86,9 @@ impl AgeStore {
                 "learning item key and UUID disagree"
             );
             ensure!(
-                row.get::<_, &str>("source_ref") == item.source_ref
+                row.get::<_, Option<&str>>("statement") == Some(item.statement.as_str())
                     && row.get::<_, &str>("actor") == item.actor,
-                "learning item identity or provenance conflict"
+                "learning item identity, statement or actor conflict"
             );
             item.id = Some(assigned);
         }
@@ -236,13 +236,13 @@ impl AgeStore {
         // No PostgreSQL result can exceed i64::MAX rows.
         let count = count.and_then(|limit| i64::try_from(limit).ok());
         let client = self.client.lock().await;
-        client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,e.id LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
+        client.query(&format!("{CURRENT} WHERE ($1::text IS NULL OR e.project=$1) AND (NOT $2 OR e.queued_revision IS NOT NULL OR e.reviewed_revision<e.revision) AND NOT (e.id = ANY($4::uuid[])) ORDER BY e.updated_at,e.id LIMIT $3"), &[&project, &pending, &count, &excluded]).await?.iter().map(state).collect()
     }
     /// One snapshot: stale review data is never presented as current coverage.
     pub async fn learning_review(&self, id: Uuid) -> Result<serde_json::Value> {
         let client = self.client.lock().await;
-        let row=client.query_opt("SELECT e.revision,e.review_revision,e.reviewed_revision,r.payload::text FROM mimir_experiences e LEFT JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=e.review_revision AND r.experience_revision=e.revision WHERE e.id=$1", &[&id]).await?;
-        row.map(|r| Ok(serde_json::json!({"experience_id":id,"revision":r.get::<_,i64>(0),"review_revision":r.get::<_,i64>(1),"reviewed_revision":r.get::<_,i64>(2),"review":r.get::<_,Option<&str>>(3).map(serde_json::from_str::<serde_json::Value>).transpose()?}))).transpose().map(|v|v.unwrap_or(serde_json::Value::Null))
+        let row=client.query_opt("SELECT e.revision,e.review_revision,e.reviewed_revision,r.payload::text,e.unresolved_items::text FROM mimir_experiences e LEFT JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=e.review_revision AND r.experience_revision=e.revision WHERE e.id=$1", &[&id]).await?;
+        row.map(|r| Ok(serde_json::json!({"experience_id":id,"revision":r.get::<_,i64>(0),"review_revision":r.get::<_,i64>(1),"reviewed_revision":r.get::<_,i64>(2),"unresolved_items":r.get::<_,Option<&str>>(4).map(serde_json::from_str::<serde_json::Value>).transpose()?,"review":r.get::<_,Option<&str>>(3).map(serde_json::from_str::<serde_json::Value>).transpose()?}))).transpose().map(|v|v.unwrap_or(serde_json::Value::Null))
     }
     pub async fn experience_history(&self, id: Uuid) -> Result<serde_json::Value> {
         let client = self.client.lock().await;
@@ -454,6 +454,12 @@ impl AgeStore {
         input.validate()?;
         let mut client = self.client.lock().await;
         let tx = locked_learning_transaction(&mut client).await?;
+        if let Some(proposal) = &input.proposal {
+            let json = serde_json::to_string(proposal)?;
+            if let Some(row)=tx.query_opt(&format!("{CURRENT} WHERE v.payload ? 'proposal' AND md5((v.payload->'proposal')::text)=md5(($1::text::jsonb)::text) AND v.payload->'proposal'=$1::text::jsonb"),&[&json]).await? {
+                return state(&row);
+            }
+        }
         let id = tx
             .query_one(
                 "INSERT INTO mimir_experiences(project,revision) VALUES($1,1) RETURNING id",
@@ -516,16 +522,10 @@ impl AgeStore {
                     "The experience project is immutable. Keep the project returned by get_experience.",
                 ).into());
             }
-            for source in &p.experience.source_records {
-                if !experience.source_records.contains(source) {
-                    return Err(experience_fault(
-                        Code::MissingReference,
-                        "source_records",
-                        "Experience source corrections must retain original records. Append a correction source.",
-                    ).into());
-                }
-            }
-            if p.experience == *experience && (expected == p.revision || expected == p.revision - 1)
+            if p.experience == *experience
+                && (expected == p.revision
+                    || expected == p.revision - 1
+                    || (experience.proposal.is_some() && expected < p.revision))
             {
                 return Ok(p.clone());
             }
@@ -567,12 +567,41 @@ impl AgeStore {
                 ).into());
             }
         }
+        if experience.proposal.is_some() {
+            let row=tx.query_one("SELECT queued_revision,COALESCE(last_submission,0) FROM mimir_experiences WHERE id=$1",&[&experience.id]).await?;
+            let pending: Option<i64> = row.get(0);
+            let revision = expected
+                .max(row.get(1))
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("submission revision exhausted"))?;
+            if let Some(pending) = pending {
+                tx.execute(
+                    "DELETE FROM mimir_experience_versions WHERE experience_id=$1 AND revision=$2",
+                    &[&experience.id, &pending],
+                )
+                .await?;
+            }
+            tx.execute("INSERT INTO mimir_experience_versions(experience_id,revision,payload) VALUES($1,$2,$3::text::jsonb)", &[&experience.id,&revision,&payload]).await?;
+            tx.execute("UPDATE mimir_experiences SET queued_revision=$2,last_submission=$2,updated_at=now() WHERE id=$1",&[&experience.id,&revision]).await?;
+            let result = state(
+                &tx.query_one(&format!("{CURRENT} WHERE e.id=$1"), &[&experience.id])
+                    .await?,
+            )?;
+            tx.commit().await?;
+            return Ok(result);
+        }
+        ensure!(
+            !prior
+                .as_ref()
+                .is_some_and(|p| p.experience.proposal.is_some()),
+            "A correction requires a structured proposal"
+        );
         let old_review = Self::active_review(&tx, experience.id).await?;
         let affected = review_targets(old_review.iter());
         let revision = expected + 1;
         if prior.is_some() {
             tx.execute(
-                "UPDATE mimir_experiences SET revision=$2,updated_at=now() WHERE id=$1",
+                "UPDATE mimir_experiences SET revision=$2,updated_at=now(),unresolved_items=NULL WHERE id=$1",
                 &[&experience.id, &revision],
             )
             .await?;
@@ -621,6 +650,36 @@ impl AgeStore {
             .ok_or_else(|| anyhow::anyhow!("experience not found"))?,
         )?;
         check_review_source(review.experience_revision, current.revision)?;
+        review.check_decision(&current.experience)?;
+        if review.discards() {
+            check_review_revision(expected, current.review_revision)?;
+            ensure!(
+                current.reviewed_revision < current.revision,
+                "Only pending submissions can be discarded"
+            );
+            let id = review.experience_id;
+            if current.reviewed_revision == 0 {
+                tx.execute("DELETE FROM mimir_experiences WHERE id=$1", &[&id])
+                    .await?;
+            } else {
+                ensure!(tx.execute("UPDATE mimir_experiences SET queued_revision=NULL WHERE id=$1 AND queued_revision=$2",&[&id,&current.revision]).await?==1,"Expected a queued correction");
+                tx.execute(
+                    "DELETE FROM mimir_experience_versions WHERE experience_id=$1 AND revision=$2",
+                    &[&id, &current.revision],
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            return Ok(current);
+        }
+        if !review.has_learning()
+            && current.reviewed_revision == current.revision
+            && (expected == current.review_revision || expected == current.review_revision - 1)
+            && tx.query_one("SELECT unresolved_items IS NOT NULL AND unresolved_items=$2::text::jsonb FROM mimir_experiences WHERE id=$1",
+                &[&review.experience_id, &serde_json::to_string(&review.unresolved_items)?]).await?.get::<_,bool>(0)
+        {
+            return Ok(current);
+        }
         let old_request = Self::active_request(&tx, review.experience_id).await?;
         if let Some(old) = old_request.as_ref() {
             if old == review
@@ -638,21 +697,31 @@ impl AgeStore {
             }
         }
         check_review_revision(expected, current.review_revision)?;
+        if current.experience.proposal.is_some() {
+            ensure!(
+                current.reviewed_revision < current.revision,
+                "This proposal already has a final decision"
+            );
+        }
         let request = serde_json::to_string(review)?;
         let mut allocated = review.clone();
         Self::resolve_item_ids(&tx, review.experience_id, &mut allocated.extracted_items).await?;
         Self::resolve_item_references(&tx, &mut allocated).await?;
         let review = &allocated;
-        crate::learning_sources::validate_review(review, &current.experience)
+        crate::item_review::validate_review(review, &current.experience)
             .map_err(crate::validation::Refusal::validation)?;
-        if let Some(prior)=tx.query_opt("SELECT payload::text FROM mimir_review_versions WHERE experience_id=$1 AND revision=$2", &[&review.experience_id,&current.review_revision]).await? {
-            let prior:Review=serde_json::from_str(prior.get(0))?;
-            for item in prior.extracted_items {
-                ensure!(review.extracted_items.iter().any(|i|i.id==item.id && i.source_ref==item.source_ref && i.actor==item.actor && i.statement==item.statement && i.kind==item.kind),"review corrections must retain extracted identities and original quotations");
+        let old_review = Self::active_review(&tx, review.experience_id).await?;
+        if let Some(prior) = &old_review {
+            for item in &prior.extracted_items {
+                ensure!(
+                    review.extracted_items.iter().any(|i| i.id == item.id
+                        && i.actor == item.actor
+                        && i.statement == item.statement
+                        && i.kind == item.kind),
+                    "review corrections must retain extracted identities and original quotations"
+                );
             }
         }
-
-        let old_review = Self::active_review(&tx, review.experience_id).await?;
         let existing: HashSet<String> = tx
             .query(
                 "SELECT candidate_key FROM mimir_review_candidates WHERE experience_id=$1",
@@ -743,9 +812,14 @@ impl AgeStore {
         let mut affected = review_targets(old_review.iter());
         affected.extend(review_targets(std::iter::once(&applied)));
         let revision = expected + 1;
-        let payload = serde_json::to_string(&applied)?;
-        tx.execute("INSERT INTO mimir_review_versions(experience_id,revision,experience_revision,payload,request) VALUES($1,$2,$3,$4::text::jsonb,$5::text::jsonb)", &[&review.experience_id,&revision,&review.experience_revision,&payload,&request]).await?;
-        tx.execute("UPDATE mimir_experiences SET review_revision=$2,reviewed_revision=revision WHERE id=$1", &[&review.experience_id,&revision]).await?;
+        let disposition = if applied.has_learning() {
+            let payload = serde_json::to_string(&applied)?;
+            tx.execute("INSERT INTO mimir_review_versions(experience_id,revision,experience_revision,payload,request) VALUES($1,$2,$3,$4::text::jsonb,$5::text::jsonb)", &[&review.experience_id,&revision,&review.experience_revision,&payload,&request]).await?;
+            None
+        } else {
+            Some(serde_json::to_string(&applied.unresolved_items)?)
+        };
+        tx.execute("UPDATE mimir_experiences SET review_revision=$2,revision=COALESCE(queued_revision,revision),reviewed_revision=COALESCE(queued_revision,revision),queued_revision=NULL,unresolved_items=$3::text::jsonb WHERE id=$1", &[&review.experience_id,&revision,&disposition]).await?;
         for a in &applied.assessments {
             let BeliefTarget::Existing { belief_id } = a.target else {
                 anyhow::bail!("unresolved assessment target")
@@ -1058,14 +1132,14 @@ impl AgeStore {
         pattern: Pattern,
         project: &str,
     ) -> Result<PatternResult> {
-        let rows = client.query("SELECT v.payload->>'outcome' AS outcome, v.payload->>'source' AS source, count(*)::bigint AS n FROM mimir_experiences e JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=e.revision WHERE e.project=$1 AND v.payload->>'pattern_id'=$2 GROUP BY outcome,source", &[&project,&pattern.id.to_string()]).await?;
+        let rows = client.query("SELECT v.payload->>'outcome' AS outcome, count(*)::bigint AS n FROM mimir_experiences e JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=e.revision WHERE e.queued_revision IS DISTINCT FROM e.revision AND e.project=$1 AND v.payload->>'pattern_id'=$2 GROUP BY outcome", &[&project,&pattern.id.to_string()]).await?;
         let (mut successes, mut failures, mut unknown) = (0, 0, 0);
         for r in rows {
             let n = r.get::<_, i64>("n") as usize;
-            match (r.get::<_, &str>("source"), r.get::<_, &str>("outcome")) {
-                ("agent_report", _) | (_, "unknown") => unknown += n,
-                (_, "success") => successes += n,
-                (_, "failure") => failures += n,
+            match r.get::<_, &str>("outcome") {
+                "unknown" => unknown += n,
+                "success" => successes += n,
+                "failure" => failures += n,
                 _ => anyhow::bail!("invalid stored outcome"),
             }
         }

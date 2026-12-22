@@ -94,16 +94,15 @@ async fn learning_context_ranks_procedures_and_groups_assessments_in_belief_orde
         )
         .await?;
 
-    let recorded = handle_tool_call(
-        &service,
-        "record_experience",
-        &json!({"experience": {
-            "context": project, "project": project, "action": "verify both lessons",
-            "source": "tool_result", "outcome": "success", "evidence": ["both checks passed"],
-            "belief_ids": [first.id, second.id], "pattern_id": global.id
-        }, "expected_revision": 0}),
-    )
-    .await?;
+    // Seed a historical multi-assessment ledger entry. Contract 5 can
+    // read these rows but accepts only one change per proposal.
+    let recorded = service
+        .create_experience(&serde_json::from_value(json!({
+            "id":null,"context":project,"project":project,"action":"verify both lessons",
+            "outcome":"success","evidence":["both checks passed"],
+            "belief_ids":[first.id,second.id],"pattern_id":global.id
+        }))?)
+        .await?;
     let assessments = [first.id, second.id].map(|id| {
         json!({
             "target": {"belief_id": id}, "scope": "selection", "rubric": "test",
@@ -112,16 +111,16 @@ async fn learning_context_ranks_procedures_and_groups_assessments_in_belief_orde
             "evidence_indices": [0], "rationale": "verified both checks"
         })
     });
-    handle_tool_call(
-        &service,
-        "review_experience",
-        &json!({"review": {
-            "experience_id": recorded["experience"]["id"], "experience_revision": 1,
-            "reviewer": "fixture", "rationale": "store the observed outcome",
-            "assessments": assessments
-        }, "expected_review_revision": 0}),
-    )
-    .await?;
+    service
+        .review_experience(
+            &serde_json::from_value(json!({
+                "experience_id":recorded.experience.id,"experience_revision":1,
+                "reviewer":"fixture","rationale":"store the observed outcome",
+                "assessments":assessments
+            }))?,
+            0,
+        )
+        .await?;
 
     for (word, expected) in [
         ("alpha", [first.id, second.id]),
@@ -172,6 +171,8 @@ async fn learning_context_ranks_procedures_and_groups_assessments_in_belief_orde
         .ok_or_else(|| anyhow::anyhow!("expected a structured correction"))?;
     ensure!(refusal.fault.code == mimir_core::validation::Code::EmptyText);
     ensure!(serde_json::to_value(&refusal.fault.path)? == json!(["project"]));
+    // Global patterns are visible to every later project in the same fixture.
+    ensure!(service.delete_pattern(global.id).await?);
     Ok(())
 }
 

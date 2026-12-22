@@ -47,9 +47,9 @@ impl Selection {
         let row = db
             .query_opt(
                 "SELECT c.remedy FROM mimir_review_repair_cases c
-             JOIN mimir_experiences e ON e.id=c.experience_id AND e.revision=c.source_revision
-             WHERE e.id=$1 AND e.revision=$2 AND e.project=$3 AND e.review_revision=$4
-               AND e.reviewed_revision < e.revision",
+             JOIN mimir_experiences e ON e.id=c.experience_id AND COALESCE(e.queued_revision,e.revision)=c.source_revision
+             WHERE e.id=$1 AND COALESCE(e.queued_revision,e.revision)=$2 AND e.project=$3 AND e.review_revision=$4
+               AND e.reviewed_revision < COALESCE(e.queued_revision,e.revision)",
                 &[
                     &self.held.id,
                     &self.held.revision,
@@ -522,8 +522,8 @@ async fn refresh_exclusions(
         let ids: Vec<_> = coordinator.cycle().exhausted().keys().copied().collect();
         let pending: HashMap<Uuid, i64> = database
             .query(
-                "SELECT id, revision FROM mimir_experiences
-                    WHERE id=ANY($1) AND reviewed_revision < revision",
+                "SELECT id, COALESCE(queued_revision,revision) AS revision FROM mimir_experiences
+                    WHERE id=ANY($1) AND reviewed_revision < COALESCE(queued_revision,revision)",
                 &[&ids],
             )
             .await?
@@ -1080,7 +1080,7 @@ fn retire(
 
 #[cfg(test)]
 fn admission_fixture() -> (VecDeque<Entry>, VecDeque<Job>, oneshot::Receiver<Reply>) {
-    use mimir_core::learning::{Experience, ObservationSource, Outcome};
+    use mimir_core::learning::{Experience, Outcome};
     let mut pending = VecDeque::new();
     let mut ready = VecDeque::new();
     for i in 1..=3 {
@@ -1091,12 +1091,11 @@ fn admission_fixture() -> (VecDeque<Entry>, VecDeque<Job>, oneshot::Receiver<Rep
                 context: "test".into(),
                 action: "checked result".into(),
                 outcome: Outcome::Success,
-                source: ObservationSource::ToolResult,
                 evidence: vec!["receipt".into()],
                 belief_ids: vec![],
                 pattern_id: None,
+                proposal: None,
                 learning_items: vec![],
-                source_records: vec![],
             },
             revision: i as i64,
             review_revision: 0,

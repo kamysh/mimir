@@ -104,7 +104,7 @@ assessmentsPreserved {requested = requested} receipt = Resolution.Apply.assessme
 
 originalsPreserved : ∀ {occupied before requested} (receipt : Prepared occupied before requested) →
   Review.extracted (materialized receipt) ≡ Review.extracted requested ×
-  Review.coverage (materialized receipt) ≡ Review.coverage requested
+  Review.unresolved (materialized receipt) ≡ Review.unresolved requested
 originalsPreserved {requested = requested} receipt = Resolution.Apply.originalsPreserved (Review.candidates requested)
   (Prepared.bindings receipt) requested
   (Resolution.Apply.Prepared.resolution

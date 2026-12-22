@@ -76,7 +76,7 @@ impl Attempt {
                  FROM mimir_experience_versions v JOIN mimir_experiences e
                     ON e.id = v.experience_id
                  WHERE v.experience_id = $2 AND v.revision = $3 AND
-                    ($4 OR (e.revision = $3 AND
+                    ($4 OR (COALESCE(e.queued_revision,e.revision) = $3 AND
                     (e.reviewed_revision <> $3 OR e.review_revision <= $5)))
                  FOR SHARE OF e, v
                  ON CONFLICT (attempt_key) DO UPDATE SET attempt_key = EXCLUDED.attempt_key

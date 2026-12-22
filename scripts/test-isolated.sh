@@ -182,6 +182,7 @@ if [[ $selected == publication ]]; then
     run retrieval-report cargo test -p mimir-mcp --bin mimir-mcp retrieval_report_test:: --locked --offline -- --ignored --test-threads=1
 fi
 if [[ $selected == all || $selected == fixtures || $selected == runtime || $selected == installed ]]; then
+    run structured-learning bash "$repo/tests/structured-learning.sh"
     run runtime-recovery bash "$repo/tests/runtime-recovery.sh"
 fi
 # The full workspace run below already includes judge_database_recovery.

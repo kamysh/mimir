@@ -50,7 +50,7 @@ open import Mimir.Text using (Text)
 import Mimir.ItemOwnerBackfill as Historical
 import Mimir.ItemOwners as Owners
 open import Mimir.Migrations public
-  using (Migration; initial; searchPath; evidenceEdges; betaBeliefs; embeddingReceipts; searchProjection; requires)
+  using (Migration; initial; searchPath; evidenceEdges; betaBeliefs; embeddingReceipts; searchProjection; evidenceOnly; structuredLearning; requires)
   renaming (name to migrationName; beliefEmbeddings to embeddingTable; learningLedger to learning;
     reviewCandidates to candidates; assessments to assessment; itemOwners to owners;
     postgresItemAllocation to allocation; reviewWorkEvents to workEvents;
@@ -186,6 +186,7 @@ data DDL : Set where
   deriveVerifiedDimensions : String → DDL
   trackReviewRetirements : String → DDL
   projectBeliefVersions : String → DDL
+  normalizeEvidence stageProposals : DDL
 
 kappa alpha beta : Expr
 kappa = add (number "2.0" ∷ multiply (columnValue "confidence" ∷ number "198.0" ∷ []) ∷ [])
@@ -234,6 +235,8 @@ body embeddingReceipts =
   addNullableColumn "public.belief_embeddings" (optional "input_digest" text) ∷
   addNullableColumn "public.belief_embeddings" (optional "output_digest" text) ∷
   []
+body structuredLearning = stageProposals ∷ []
+body evidenceOnly = normalizeEvidence ∷ []
 body searchProjection =
   trackReviewRetirements "public.mimir_retirements" ∷
   deriveVerifiedDimensions "public.belief_embeddings" ∷
@@ -279,4 +282,25 @@ module Backfill (Scalar : Set) (evaluate : Expr → (String → Maybe Scalar) �
 
   existingPriorUntouched : ∀ row value → row "alpha0" ≡ just value → assignment row ≡ []
   existingPriorUntouched row value present rewrite present = refl
+```
+
+## Keep evidence in its original order
+
+A historical entry can contain a list of labels pointing to parallel records.
+Replace those labels by the corresponding text, keeping every position. When
+the evidence already contains text, leave it alone. Never delete an experience.
+Discard empty review rows while preserving the revision counters. Otherwise the
+watcher would repeatedly schedule the same work.
+
+```agda
+module EvidenceMigration (Text : Set) where
+  normalize : List Text → List Text → List Text
+  normalize evidence [] = evidence
+  normalize _ (first ∷ rest) = first ∷ rest
+
+  plainPreserved : ∀ evidence → normalize evidence [] ≡ evidence
+  plainPreserved _ = refl
+
+  orderPreserved : ∀ evidence first rest → normalize evidence (first ∷ rest) ≡ first ∷ rest
+  orderPreserved _ _ _ = refl
 ```

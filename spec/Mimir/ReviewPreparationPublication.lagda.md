@@ -70,8 +70,10 @@ module For (before : World) (current : Experience) (requested : Review)
 
   identity = Experience.identity current
   state = Ledger.World.cells (World.ledger before) identity
-  prior = mapMaybe Ledger.Version.applied
-    (Ledger.head (Ledger.World.histories (World.ledger before) identity))
+  -- A correction of a review must retain its extracted items. A new
+  -- observation revision can replace the evidence entirely. Requiring its
+  -- predecessor's quotations would force a false citation or block review.
+  prior = Ledger.activeApplied state (Ledger.World.histories (World.ledger before) identity)
   input : Preparation.Input
   input = Preparation.input current (Ledger.R.Cell.current state) prior
     (World.registry before) (World.owners before) (World.nodes before) unique
