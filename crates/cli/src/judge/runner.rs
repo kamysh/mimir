@@ -2115,15 +2115,16 @@ mod tests {
                         arguments: json!({"expected_review_revision": if matches!(self.mode, Mode::Stale) { 99 } else { selected.review_revision },
                             "review":{"experience_id":selected.experience.id,
                                 "experience_revision":selected.revision,"reviewer":"untrusted-model",
-                                "rationale":"deterministic review of test observation"}}),
+                                "rationale":"deterministic review of test observation","decision":"accept","evidence_index":0,"candidates":[{"kind":"pattern","key":"readback","situation":"A write may have committed","approach":"Read the stored revision before retrying"}]}}),
                     }),
                     Mode::FalseDone => Ok(Action::CompletionClaim {
                         explanation: String::new(),
                     }),
                     Mode::Crash => bail!("fake backend crashed"),
                     Mode::Correct => {
-                        let mut updated = selected.experience.clone();
-                        updated.action = "corrected action".into();
+                        let mut proposal = selected.experience.proposal.clone().unwrap();
+                        proposal.decision = "corrected action".into();
+                        let updated = proposal.into_experience(selected.experience.id)?;
                         self.service
                             .record_experience(&updated, selected.revision)
                             .await?;
@@ -2909,7 +2910,7 @@ mod tests {
                                 "expected_review_revision":selected.review_revision,
                                 "review":{"experience_id":selected.experience.id,
                                     "experience_revision":selected.revision,"reviewer":"fixture",
-                                    "rationale":"completed review after correcting graph scope"}
+                                    "rationale":"completed review after correcting graph scope","decision":"accept","evidence_index":0,"candidates":[{"kind":"pattern","key":"readback","situation":"A write may have committed","approach":"Read the stored revision before retrying"}]}
                             }),
                         )
                     }
@@ -3047,17 +3048,9 @@ mod tests {
             .root
             .join(format!("runner-state-{}", Uuid::new_v4()));
         let state = State::lock(state_path.clone()).unwrap().unwrap();
-        let make_experience = || Experience {
-            id: Uuid::new_v4(),
-            project: project.clone(),
-            context: "test incident".into(),
-            action: "checked result".into(),
-            outcome: Outcome::Success,
-            evidence: vec!["isolated test receipt".into()],
-            belief_ids: vec![],
-            pattern_id: None,
-            proposal: None,
-            learning_items: vec![],
+        let make_experience = || {
+            super::super::observed(&project, "Check the stored result")
+                .with_identity(Uuid::new_v4())
         };
         let e = make_experience();
         let e = service
@@ -3090,14 +3083,15 @@ mod tests {
             owned: owned.id,
         };
         let success = run(&settings, &state, &mut scope).await;
+        // Global beliefs affect every subsequent project in this shared fixture.
+        assert!(service.delete_belief(global.id).await.unwrap());
         assert_eq!(success.status, "complete");
         assert_eq!(success.confirmed, 1);
         assert_eq!(scope.calls, 5);
-        assert!(service.delete_belief(global.id).await.unwrap());
         let committed = service.get_experience(e.id).await.unwrap().unwrap();
         assert_eq!(committed.reviewed_revision, 1);
         let history = service.experience_history(e.id).await.unwrap();
-        assert_eq!(history["reviews"], json!([]));
+        assert_eq!(history["reviews"].as_array().unwrap().len(), 1);
         assert_eq!(committed.review_revision, 1);
         let mut fake = Fake {
             mode: Mode::Review,
@@ -3115,9 +3109,14 @@ mod tests {
             "idle"
         );
 
-        let mut corrected = e.clone();
-        corrected.outcome = Outcome::Failure;
-        corrected.evidence = vec!["user corrected the observed result".into()];
+        let mut correction = e.proposal.clone().unwrap();
+        correction.outcome = Outcome::Failure;
+        correction.observation = "The first read was stale".into();
+        correction.evidence = vec![mimir_core::proposal::Evidence::UserFeedback {
+            decision: "accept the first read".into(),
+            feedback: "the first read was stale".into(),
+        }];
+        let corrected = correction.into_experience(e.id).unwrap();
         service.record_experience(&corrected, 1).await.unwrap();
         fake.calls = 0;
         let correction = run(&settings, &state, &mut fake).await;
@@ -3165,7 +3164,7 @@ mod tests {
                 candidate_links: vec![],
                 assessments: vec![],
                 extracted_items: vec![],
-                decision: None,
+                decision: Some(mimir_core::proposal::Decision::Reject),
                 evidence_index: None,
                 unresolved_items: vec![],
             };
