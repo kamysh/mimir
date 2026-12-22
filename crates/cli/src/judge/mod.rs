@@ -837,6 +837,34 @@ async fn run_once(
 }
 
 #[cfg(test)]
+fn observed(project: &str, problem: &str) -> mimir_core::learning::Experience<()> {
+    use mimir_core::learning::Outcome;
+    use mimir_core::proposal::{Evidence, Proposal};
+    Proposal {
+        project: project.into(),
+        problem: problem.into(),
+        conditions: vec![format!("isolated run {}", uuid::Uuid::new_v4())],
+        decision: "inspect the stored result".into(),
+        reasoning: "verify a durable change".into(),
+        expectation: "one published result".into(),
+        observation: "one result found".into(),
+        outcome: Outcome::Success,
+        lesson: "read back after publication".into(),
+        applicability: "isolated watcher checks".into(),
+        evidence: vec![Evidence::Verification {
+            property: "stored result count".into(),
+            method: "query".into(),
+            expected: "1".into(),
+            actual: "1".into(),
+        }],
+        belief_ids: vec![],
+        pattern_id: None,
+    }
+    .into_experience(())
+    .unwrap()
+}
+
+#[cfg(test)]
 mod watch_tests {
     use super::*;
     use std::os::unix::fs::OpenOptionsExt;

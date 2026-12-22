@@ -1360,10 +1360,8 @@ mod tests {
         let core = mimir_core::config::Config::load_from_path(&settings.path).unwrap();
         database_fixture.assert_database(&core.database);
         let service = mimir_core::MimirService::connect(&core).await.unwrap();
-        let mut selected = selected();
-        selected.experience.project = project.clone();
-        selected = service
-            .create_experience(&selected.experience.clone().with_identity(()))
+        let selected = service
+            .create_experience(&super::super::observed(&project, "Verify the API receipt"))
             .await
             .unwrap();
         let state_path = database_fixture
@@ -1408,9 +1406,16 @@ mod tests {
 
         // A correction changes the source revision. The receipt below must
         // confirm that new revision rather than the earlier model claim.
-        let mut corrected = selected.experience.clone();
-        corrected.outcome = Outcome::Failure;
-        corrected.evidence = vec!["another caller corrected the observed result".into()];
+        let mut correction = selected.experience.proposal.clone().unwrap();
+        correction.outcome = Outcome::Failure;
+        correction.observation = "The read returned no row".into();
+        correction.evidence = vec![mimir_core::proposal::Evidence::Verification {
+            property: "stored result count".into(),
+            method: "query".into(),
+            expected: "1".into(),
+            actual: "0".into(),
+        }];
+        let corrected = correction.into_experience(selected.experience.id).unwrap();
         service.record_experience(&corrected, 1).await.unwrap();
         assert_eq!(
             service
@@ -1423,8 +1428,7 @@ mod tests {
             "the correction must bump the revision before the deferral drops"
         );
 
-        let review =
-            json!({"kind":"review","rationale":"local API fixture review","changes_json":"{}"});
+        let review = json!({"kind":"review","rationale":"local API fixture review","changes_json":json!({"decision":"accept","evidence_index":0,"candidates":[{"kind":"pattern","key":"readback","situation":"A write may have committed","approach":"Read the stored revision before retrying"}]}).to_string()});
         let (url, server) = fixture(vec![
             (200,json!({"status":"completed","output":[
                 {"type":"function_call","call_id":"call_read","name":"get_experience",

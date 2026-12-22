@@ -66,11 +66,16 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
   .experience as $selected |
   (any(.tools[]; .name == "prepare_review")) as $preparing |
   (if $preparing then "prepare_review" else "review_experience" end) as $review_tool |
-  (if $preparing then {kind:"call",name:$review_tool,arguments_json:({
+  (if $preparing and $selected.experience.proposal == null then
+    {kind:"call",name:$review_tool,arguments_json:({
       expected_review_revision:$selected.review_revision,
       review:{experience_id:$selected.experience.id,experience_revision:$selected.revision,
-        reviewer:"fixture",rationale:"Used the operator answer and original source.",candidates:[{kind:"pattern",key:"clarify",situation:"The record lacks a decision",approach:"Ask the operator before acting."}]}}|tojson)} else
-    {kind:"review",rationale:"Used the recorded evidence.",changes_json:"{}"} end) as $publication |
+        reviewer:"fixture",rationale:"The original evidence cannot support publication.",decision:"reject"}}|tojson)}
+   elif $preparing then {kind:"call",name:$review_tool,arguments_json:({
+      expected_review_revision:$selected.review_revision,
+      review:{experience_id:$selected.experience.id,experience_revision:$selected.revision,
+        reviewer:"fixture",rationale:"Used the operator answer and original source.",decision:"accept",evidence_index:0,candidates:[{kind:"pattern",key:"clarify",situation:"The record lacks a decision",approach:"Ask the operator before acting."}]}}|tojson)} else
+    {kind:"review",rationale:"Used the recorded evidence.",changes_json:({decision:"accept",evidence_index:0,candidates:[{kind:"pattern",key:"readback",situation:"A write was interrupted",approach:"Read the committed revision"}]}|tojson)} end) as $publication |
   if $selected.experience.context == "Premature completion with no draft" then
     if $preparing then
       if any(.tools[]; .name == "review_experience") or (.instructions | contains("review_experience")) then
@@ -86,7 +91,7 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
         .history[0].tool_results[0].result as $turn |
         $turn.conversation[-1][1] as $input |
         if $input == "Which lesson?" then
-          {message:{kind:"question",recipient:"user",need:"decision",question:"Which scope should I use?",context:"I can narrow the procedure."},following_messages:[]}
+          {message:($publication | .arguments_json |= (fromjson | .review.candidates[0].approach="Choose a scope before retrying" | tojson)),following_messages:[]}
         else
           (if $input == "Only this handler" then "Protect the newer retry"
            elif $input == "Focus on verification" and $turn.previous_proposal.candidates[0].approach == "Protect the newer retry"
@@ -120,13 +125,17 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
       {message:{kind:"obstacle",recipient:"host",reason:"Ready",requested_remedy:"Please submit"},following_messages:[]}
     else error("missing invalid batch feedback") end
   elif $selected.experience.context == "Ask after save" then
-    {message:$publication,following_messages:[{kind:"question",recipient:"user",need:"decision",question:"Would you like a source document indexed?",context:"The observation has already been reviewed."}]}
+    if (.history|length)==0 then
+      {message:$publication,following_messages:[{kind:"question",recipient:"user",need:"decision",question:"Would you like a source document indexed?",context:"The observation has already been reviewed."}]}
+    elif .history[-1].tool_results[0].result.error=="invalid_judge_reply" then
+      {message:{kind:"review",rationale:"The evidence cannot support this proposal.",changes_json:({decision:"reject"}|tojson)},following_messages:[]}
+    else error("expected refusal of the entire batch") end
   elif $selected.experience.context == "Explanation before submission" and (.history|length)==0 then
     {message:{kind:"explanation",reasoning:"Ready to save."},following_messages:[]}
   elif any(.history[]; .tool_results[0].result.error? == "invalid_judge_reply") then
     .response_schema.properties as $schema |
-    if ([$schema.following_messages.items.anyOf[].properties.kind.enum[]] | sort) != (if $preparing then ["call"] else ["call","question"] end) or
-       ([$schema.message.anyOf[].properties.kind.enum[]] | sort) != (if $preparing then ["call","question"] else ["call","question","review"] end) or
+    if ([$schema.following_messages.items.anyOf[].properties.kind.enum[]] | sort) != (if $preparing or $selected.experience.proposal != null then ["call"] else ["call","question"] end) or
+       ([$schema.message.anyOf[].properties.kind.enum[]] | sort) != (if $selected.experience.proposal != null then ["call","review"] elif $preparing then ["call","question"] else ["call","question","review"] end) or
        any($schema.message.anyOf[].properties; if .kind.enum[0]=="call" then (.name.enum | index("review_experience")) != null elif .kind.enum[0]=="review" then false else .recipient.enum != ["user"] end)
     then error("missing constrained recovery schema")
     else {message:$publication,following_messages:[]} end
@@ -169,6 +178,7 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
         proposal: None,
         learning_items: vec![],
     };
+    let historical = source.clone();
     let source = service.create_experience(&source).await.unwrap();
     let state = dir.join("state");
     let mut server = start_judge_server(&fixture.mimir, &config, &state);
@@ -273,28 +283,24 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("Your answer is saved"));
-    assert_reviewed(&service, source.experience.id).await;
-    let stored = service
+    // Answering a historical question cannot turn unstructured evidence into knowledge.
+    assert!(service
         .get_experience(source.experience.id)
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(stored.experience.context, "Observed application behavior");
+        .is_none());
 
-    let mut explained = stored.experience.clone().with_identity(());
-    explained.context = "Explanation before submission".into();
+    let explained = observed(&historical.project, "Explanation before submission");
     let explained = service.create_experience(&explained).await.unwrap();
     assert_reviewed(&service, explained.experience.id).await;
 
-    let mut twice = stored.experience.clone().with_identity(());
-    twice.context = "Two separate corrections".into();
+    let twice = observed(&historical.project, "Two separate corrections");
     let twice = service.create_experience(&twice).await.unwrap();
     assert_reviewed(&service, twice.experience.id).await;
 
     // Neither the apparently valid first message nor the invalid retry may
     // create a review, repair case, transcript or notification.
-    let mut malformed = stored.experience.clone().with_identity(());
-    malformed.context = "Invalid batch".into();
+    let malformed = observed(&historical.project, "Invalid batch");
     let bad = service
         .create_experience(&malformed)
         .await
@@ -339,50 +345,31 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
     if let Ok(outbox) = fs::read_to_string(state.join("notification-outbox.json")) {
         assert!(!outbox.contains(&bad.to_string()));
     }
-    // A saved review cannot discard a later question in the same response.
-    let mut followup = stored.experience.clone().with_identity(());
-    followup.context = "Ask after save".into();
-    let followup = service.create_experience(&followup).await.unwrap();
+    // A forbidden question invalidates even a batch that starts with a valid review.
+    let followup = observed(&historical.project, "Ask after save");
+    let followup = service
+        .create_experience(&followup)
+        .await
+        .unwrap()
+        .experience
+        .id;
     tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            if db.query_opt("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&followup.experience.id]).await.unwrap().is_some() {
-                break;
-            }
+        while service.get_experience(followup).await.unwrap().is_some() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-    }).await.expect("server did not save the follow-up question");
-    let case: Value = db.query_one("SELECT remedy FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&followup.experience.id]).await.unwrap().get(0);
-    assert_eq!(
-        case["dialogue"]["question"],
-        "Would you like a source document indexed?"
-    );
-    assert_reviewed(&service, followup.experience.id).await;
-    let output = answer_repair(
-        &fixture.mimir,
-        &config,
-        &state,
-        followup.experience.id,
-        "No, thank you.
-",
-    )
-    .await;
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Your answer is saved"));
-    assert_eq!(
-        service
-            .get_experience(followup.experience.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .review_revision,
-        1
-    );
-    let mut second_question = stored.experience.clone().with_identity(());
+    })
+    .await
+    .expect("the judge must be able to reject after the invalid batch");
+    assert!(db
+        .query_opt(
+            "SELECT 1 FROM mimir_review_repair_cases WHERE experience_id=$1",
+            &[&followup]
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+    let mut second_question = historical.clone();
     second_question.context = "Needs a follow-up".into();
     let second_question = service.create_experience(&second_question).await.unwrap();
     let id = second_question.experience.id;
@@ -437,27 +424,27 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
         "{}",
         String::from_utf8_lossy(&completed.stderr)
     );
-    assert_reviewed(&service, id).await;
+    assert!(service.get_experience(id).await.unwrap().is_none());
 
-    let mut no_draft = stored.experience.with_identity(());
-    no_draft.context = "Premature completion with no draft".into();
-    let id = service
-        .create_experience(&no_draft)
-        .await
-        .unwrap()
-        .experience
-        .id;
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            if db.query_opt("SELECT 1 FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&id]).await.unwrap().is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }).await.expect("watcher did not hold the failed submission");
-    // Simulate pre-upgrade repair cases, which must still support draft approval.
+    // Seed pre-existing repair cases before starting the watcher. Structured
+    // proposals cannot create new operator questions.
     let legacy = serde_json::json!({"remedy":"edit_review","explanation":"The judge finished a fresh attempt without submitting a review. Supply or correct the review.","detail":"","diagnostic_id":null});
-    db.execute("UPDATE mimir_review_repair_cases SET remedy=$2 WHERE experience_id=$1 AND source_revision=1", &[&id, &legacy]).await.unwrap();
+    let held_draft = async || {
+        let proposal = observed(&historical.project, "Premature completion with no draft");
+        let id = service
+            .create_experience(&proposal)
+            .await
+            .unwrap()
+            .experience
+            .id;
+        db.execute("INSERT INTO mimir_review_repair_cases(experience_id,source_revision,remedy) VALUES($1,1,$2)", &[&id,&legacy]).await.unwrap();
+        id
+    };
+    server.kill().await.unwrap();
+    fs::remove_file(state.join("judge-runtime.json")).unwrap();
+    let id = held_draft().await;
+    server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
 
     for (mode, reason) in [
         ("explain", "return a draft with prepare_review"),
@@ -600,18 +587,11 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
         history["reviews"][0]["payload"]["rationale"],
         "Used the operator answer and original source."
     );
-    let interactive = service
-        .create_experience(&no_draft)
-        .await
-        .unwrap()
-        .experience
-        .id;
-    tokio::time::timeout(Duration::from_secs(60),async{
-        while db.query_opt("SELECT 1 FROM mimir_review_repair_cases WHERE experience_id=$1 AND source_revision=1", &[&interactive]).await.unwrap().is_none() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }).await.expect("terminal incident was not held");
-    db.execute("UPDATE mimir_review_repair_cases SET remedy=$2 WHERE experience_id=$1 AND source_revision=1", &[&interactive, &legacy]).await.unwrap();
+    server.kill().await.unwrap();
+    fs::remove_file(state.join("judge-runtime.json")).unwrap();
+    let interactive = held_draft().await;
+    server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
     exercise_judge_terminal(
         &fixture.mimir,
         &config,
@@ -624,17 +604,11 @@ jq -c --rawfile draft_mode "$(dirname "$0")/draft-mode" '
 
     // Explicit preparation of a missing review still requires confirmation.
     // Actual host handoffs are exercised in the automatic recovery test.
-    let id = service
-        .create_experience(&no_draft)
-        .await
-        .unwrap()
-        .experience
-        .id;
-    tokio::time::timeout(Duration::from_secs(60),async{
-        while db.execute("UPDATE mimir_review_repair_cases SET remedy=$2 WHERE experience_id=$1 AND source_revision=1", &[&id,&legacy]).await.unwrap()==0 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }).await.expect("missing legacy case");
+    server.kill().await.unwrap();
+    fs::remove_file(state.join("judge-runtime.json")).unwrap();
+    let id = held_draft().await;
+    server = start_judge_server(&fixture.mimir, &config, &state);
+    wait_for_judge_server(&state).await;
     let retry = || {
         JudgeTerminal::launch(
             &fixture.mimir,
@@ -1419,6 +1393,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
   def call($name; $args):
     {message:{kind:"call",name:$name,arguments_json:($args|tojson)},following_messages:[]};
   def review($extra): .experience as $selected |
+    (if $selected.experience.proposal != null then {decision:"accept",evidence_index:0,candidates:[{kind:"pattern",key:"readback",situation:"A write was interrupted",approach:"Read the committed revision"}]} + $extra else $extra end) as $extra |
     (if any(.tools[]; .name == "prepare_review") then "prepare_review" else "review_experience" end) as $name |
     if $name=="review_experience" then {message:{kind:"review",rationale:"Verified fixture observation",changes_json:($extra|tojson)},following_messages:[]}
     else call($name; {expected_review_revision:$selected.review_revision,
@@ -1430,7 +1405,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
       evidence_indices:[],rationale:"Fixture assessment"}]};
   .experience.experience.context as $context |
   (.history[-1].tool_results[0].result // {}) as $reply |
-  if .experience.experience.id == $repaired then review({})
+  if .experience.experience.id == $repaired then review({decision:"reject"})
   elif $context == "reject this review" or $context == "correct the assessment" then
     if (.history|length) == 0 and $context == "reject this review" then
       call("get_experience"; {id:.experience.experience.id})
@@ -1477,7 +1452,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
     fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let experience = |context: &str| Experience {
+    let historical = |context: &str| Experience {
         id: (),
         project: project.into(),
         context: context.into(),
@@ -1489,8 +1464,9 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
         proposal: None,
         learning_items: vec![],
     };
+    let experience = |context: &str| observed(project, context);
     let rejected = service
-        .create_experience(&experience("reject this review"))
+        .create_experience(&historical("reject this review"))
         .await
         .unwrap()
         .experience
@@ -1671,7 +1647,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
     let file = dir.join("corrected-review.json");
     fs::write(&file, serde_json::json!({
         "experience_id":rejected, "experience_revision":1,
-        "reviewer":"operator", "rationale":"Reviewed the source and removed the unsupported reference.", "candidates":[{"kind":"pattern","key":"check-target","situation":"A target is unavailable","approach":"Resolve the reference before use."}]
+        "reviewer":"operator", "rationale":"The missing reference cannot be verified.", "decision":"reject"
     }).to_string()).unwrap();
     let stale = repair(rejected, "2")
         .arg("--review")
@@ -1707,20 +1683,11 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
     );
     let receipt: Value = serde_json::from_slice(&applied.stdout).unwrap();
     assert_eq!(receipt["status"], "confirmed");
-    assert_reviewed(&service, rejected).await;
-    let history = service.experience_history(rejected).await.unwrap();
-    assert_eq!(
-        history["reviews"][0]["payload"]["reviewer"],
-        "mimir-operator"
-    );
-    assert_eq!(
-        history["reviews"][0]["payload"]["rationale"],
-        "Reviewed the source and removed the unsupported reference."
-    );
+    assert!(service.get_experience(rejected).await.unwrap().is_none());
     drop(mail_connection);
 
     let retry_id = service
-        .create_experience(&experience("reject this review"))
+        .create_experience(&historical("reject this review"))
         .await
         .unwrap()
         .experience
@@ -1762,7 +1729,7 @@ jq -c --rawfile global "$(dirname "$0")/global-id" --rawfile repaired "$(dirname
         "{}",
         String::from_utf8_lossy(&approved.stderr)
     );
-    assert_reviewed(&service, retry_id).await;
+    assert!(service.get_experience(retry_id).await.unwrap().is_none());
 
     assert_eq!(
         unsafe { libc::kill(watcher.id().unwrap() as i32, libc::SIGTERM) },
@@ -2176,7 +2143,7 @@ async fn exercise_judge_terminal(
     term.see("requested publication").await;
     fs::write(mode, "").unwrap();
     term.send("\r");
-    term.see("Which scope should I use?").await;
+    term.see("Choose a scope before retrying").await;
     term.send("Only this handler\r");
     term.see("Protect the newer retry").await;
     term.send("Focus on verification\r");
@@ -2287,10 +2254,10 @@ jq -c '
       {message:{kind:"call",name:"prepare_review",arguments_json:({
         expected_review_revision:$e.review_revision,
         review:{experience_id:$e.experience.id,experience_revision:$e.revision,
-        reviewer:"fixture",rationale:"Prepared using the saved answer."}}|tojson)},following_messages:[]}
+        decision:"accept",evidence_index:0,candidates:[{kind:"pattern",key:"readback",situation:"A write was interrupted",approach:"Read the committed revision"}],reviewer:"fixture",rationale:"Prepared using the saved answer."}}|tojson)},following_messages:[]}
     end
   else
-    {message:{kind:"review",rationale:"Background review.",changes_json:"{}"},following_messages:[]}
+    {message:{kind:"review",rationale:"Background review.",changes_json:({decision:"accept",evidence_index:0,candidates:[{kind:"pattern",key:"readback",situation:"A write was interrupted",approach:"Read the committed revision"}]}|tojson)},following_messages:[]}
   end'
 "#).unwrap();
     fs::set_permissions(&model, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2305,18 +2272,7 @@ jq -c '
     settings["email"] = toml::Value::try_from(serde_json::json!({"enabled":false})).unwrap();
     fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-    let source = Experience {
-        id: (),
-        project,
-        context: "Observed application behavior".into(),
-        action: "Checked a stored result".into(),
-        outcome: Outcome::Success,
-        evidence: vec!["The check completed".into()],
-        belief_ids: vec![],
-        pattern_id: None,
-        proposal: None,
-        learning_items: vec![],
-    };
+    let source = observed(&project, "Observed application behavior");
     let source = service.create_experience(&source).await.unwrap();
     let state = dir.join("state");
     // Force a scan after the answer transaction and before the next CLI
@@ -2332,8 +2288,7 @@ jq -c '
     });
     let db = mimir_core::db::connect(&core.database).await.unwrap();
     db.execute("INSERT INTO mimir_review_repair_cases(experience_id,source_revision,remedy) VALUES($1,1,$2)", &[&id,&saved]).await.unwrap();
-    let mut other = source.experience.clone().with_identity(());
-    other.context = "Unrelated pending work".into();
+    let other = observed(&project, "Unrelated pending work");
     let other = service.create_experience(&other).await.unwrap();
     let mut server = start_judge_server(&fixture.mimir, &config, &state);
     wait_for_judge_server(&state).await;
@@ -2384,8 +2339,7 @@ jq -c '
     // The terminal path saves an answer and immediately shows a proposal.
     // Leaving it pending must expose a draft in diagnosis after a restart.
     fs::remove_file(state.join("judge-runtime.json")).unwrap();
-    let mut interactive = source.experience.with_identity(());
-    interactive.context = "Operator terminal answer".into();
+    let interactive = observed(&project, "Operator terminal answer");
     let interactive = service
         .create_experience(&interactive)
         .await
