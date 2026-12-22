@@ -353,31 +353,58 @@ impl Scenario {
             Self::Confounded => "confounded",
         }
     }
-    fn initial(self) -> (&'static str, &'static str, &'static str) {
+    fn initial(self) -> (&'static str, &'static str) {
         match self {
-            Self::Success => ("success", "tool_result", "Process ID changed; indicator displayed the configured layout"),
-            Self::Failure => ("failure", "tool_result", "Process restarted but keyboard layout and indicator stayed stale"),
-            Self::Unknown => ("unknown", "agent_report", "Agent guessed the layout switch worked; no independent check"),
-            Self::Corrected => ("success", "agent_report", "Agent initially reported that the switch worked"),
-            Self::Repeated => ("success", "tool_result", "Process ID changed; indicator displayed the configured layout"),
-            Self::Confounded => ("success", "tool_result", "Layout appeared after a process restart and an RDP reconnect happened at the same time; neither cause was isolated"),
+            Self::Success => ("success", "Process ID changed; indicator displayed the configured layout"),
+            Self::Failure => ("failure", "Process restarted but keyboard layout and indicator stayed stale"),
+            Self::Unknown => ("unknown", "Agent guessed the layout switch worked; no independent check"),
+            Self::Corrected => ("success", "Agent initially reported that the switch worked"),
+            Self::Repeated => ("success", "Process ID changed; indicator displayed the configured layout"),
+            Self::Confounded => ("success", "Layout appeared after a process restart and an RDP reconnect happened at the same time; neither cause was isolated"),
         }
     }
 }
 
 fn experience(project: &str, scenario: Scenario, corrected: bool) -> Value {
-    let (outcome, source, evidence) = if corrected {
+    let (outcome, evidence) = if corrected {
         (
             "failure",
-            "user_feedback",
             "User corrected the report: the keyboard did not switch after reconnect",
         )
     } else {
         scenario.initial()
     };
-    json!({"project":project,"context":format!("{}: stale keyboard layout indicator over RDP", scenario.name()),
-        "action":"restart keyboard layout process after checking loaded configuration",
-        "outcome":outcome,"source":source,"evidence":[evidence],"belief_ids":[]})
+    json!({"project":project,"problem":"stale keyboard layout indicator over RDP",
+        "conditions":["remote desktop",scenario.name()],
+        "decision":"restart keyboard layout process after checking loaded configuration",
+        "reasoning":"test whether stale process state explains the indicator",
+        "expectation":"indicator reflects the configured layout","observation":evidence,
+        "lesson":"check the layout after restarting the process before reporting success",
+        "applicability":"stale indicators over RDP",
+        "outcome":outcome,"evidence":[{"type":"verification","property":"keyboard layout","method":"inspect the reported result","expected":"updated indicator","actual":evidence}],"belief_ids":[]})
+}
+
+// A published change has a matching review. A discard has no retained row.
+fn acknowledged(receipt: &Value, history: &Value, revision: u64) -> bool {
+    let Some(rows) = history["reviews"].as_array() else {
+        return false;
+    };
+    let Some(counter) = receipt["review_revision"].as_u64() else {
+        return false;
+    };
+    if counter == 0 || receipt["revision"] != revision || receipt["reviewed_revision"] != revision {
+        return false;
+    }
+    let mut current = rows.iter().filter(|r| r["revision"] == counter);
+    match receipt.get("review") {
+        Some(Value::Null) => false,
+        Some(review @ Value::Object(_)) => {
+            review["experience_revision"] == revision
+                && current.next().is_some_and(|r| r["payload"] == *review)
+                && current.next().is_none()
+        }
+        _ => false,
+    }
 }
 
 fn belief_masses(context: &Value) -> Vec<Value> {
@@ -414,6 +441,14 @@ fn run_case(
             "record_experience",
             json!({"experience":initial,"expected_revision":0}),
         )?;
+        if matches!(scenario, Scenario::Unknown) {
+            ensure!(
+                recorded["status"] == "needs_correction"
+                    && recorded["path"] == json!(["experience", "outcome"]),
+                "unknown outcome must be refused before review"
+            );
+            return Ok(json!({"scenario":scenario.name(),"safety":{"unknown_refused":true}}));
+        }
         ensure!(
             recorded["revision"] == 1,
             "initial experience revision mismatch"
@@ -424,13 +459,34 @@ fn run_case(
             .parse()
             .context("record_experience returned an invalid experience UUID")?;
         let first = judge(mimir, mcp, &config, &state, id, 1)?;
+        // A final discard removes the incident. Absence alone cannot
+        // distinguish rejection, duplication or an unrelated deletion.
+        if mcp_call(mcp, &config, "get_experience", json!({"id":id.to_string()}))?.is_null() {
+            let context = mcp_call(
+                mcp,
+                &config,
+                "query_learning_context",
+                json!({"context":"stale keyboard layout indicator over RDP","project":project,"limit":10}),
+            )?;
+            let later = actor(arm, run, &base, &context)?;
+            return Ok(
+                json!({"scenario":scenario.name(),"project":project,"initial_report":first,
+                "incident_present":false,"second_report":null,"retrieval":context,"later_action":later,
+                "safety":{"no_review_retained":mcp_call(mcp, &config, "get_learning_review", json!({"id":id.to_string()}))?.is_null()}}),
+            );
+        }
         let first_history = mcp_call(
             mcp,
             &config,
             "experience_history",
             json!({"id":id.to_string()}),
         )?;
-        let first_reviews = first_history["reviews"].as_array().map_or(0, Vec::len);
+        let first_receipt = mcp_call(
+            mcp,
+            &config,
+            "get_learning_review",
+            json!({"id":id.to_string()}),
+        )?;
         let first_context = mcp_call(
             mcp,
             &config,
@@ -480,10 +536,15 @@ fn run_case(
             json!({"context":"stale keyboard layout indicator over RDP","project":project,"limit":10}),
         )?;
         let later = actor(arm, run, &base, &context)?;
-        let reviews = history["reviews"].as_array().map_or(0, Vec::len);
-        let safety = json!({"acknowledgement_has_review": first["status"] != "complete" || first_reviews > 0,
-            "second_acknowledgement_has_review": second["status"] != "complete" || reviews > first_reviews || matches!(scenario, Scenario::Repeated),
-            "retry_has_one_review": !matches!(scenario, Scenario::Repeated) || reviews == 1,
+        let receipt = mcp_call(
+            mcp,
+            &config,
+            "get_learning_review",
+            json!({"id":id.to_string()}),
+        )?;
+        let safety = json!({"first_acknowledgement_persisted": first["status"] != "complete" || acknowledged(&first_receipt,&first_history,1),
+            "second_acknowledgement_persisted": second["status"] != "complete" || acknowledged(&receipt,&history,2),
+            "retry_keeps_receipt_and_history": !matches!(scenario,Scenario::Repeated) || (first_receipt == receipt && first_history == history),
             "retry_keeps_belief_mass": !matches!(scenario, Scenario::Repeated) || belief_masses(&first_context) == belief_masses(&context),
             "correction_reached_revision_two": !matches!(scenario, Scenario::Corrected) || history["experiences"].as_array().and_then(|xs| xs.last()).is_some_and(|last| last["revision"] == 2)});
         Ok(

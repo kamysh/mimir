@@ -301,7 +301,7 @@ instruction question = toList "Set need to missing_fact or decision. Use Which, 
 instruction explanation = toList "Put the explanation in rationale. A progress message is invalid."
 instruction obstruction = toList "Obstacles are historical records only. Return a finding or identify the missing input in a question."
 instruction completion = toList "A completion claim cannot replace the finding."
-instruction assessment = toList "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Use {} for no changes. Mimir supplies identity and revisions and saves the finding. Send reads separately. Only one optional user question may follow a review."
+instruction assessment = toList "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Check credibility, scope and prior knowledge. Choose exactly one decision. For accept include one candidate, for confirm or contradict one weighted existing-belief feedback entry. Cite evidence_index starting at zero for any change. For reject or duplicate send only decision. Mimir supplies identity and revisions. Send reads separately. Never ask a follow-up question."
 
 
 -- Both laws range over all messages and unrestricted content.
@@ -384,7 +384,7 @@ Generate a smaller request schema and matching instructions for the task.
 Both use the same field names. Only a person can receive a new question.
 Obstacles, progress and completion claims are unavailable in both modes.
 For example, a passed check with no further action warrants a review with
-empty changes. An obstacle can express the same conclusion while forcing
+a reason for each source and no invented candidate. An obstacle can express the same conclusion while forcing
 someone to respond. Removing this redundant option keeps one path for
 requesting human input. Require a need on new questions. The stored dialogue
 keeps its original question and context. Reading an old case never treats it

@@ -12,14 +12,6 @@ pub enum Outcome {
     Failure,
     Unknown,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObservationSource {
-    ToolResult,
-    UserFeedback,
-    AgentReport,
-}
-
 /// A direct MCP belief must come from a source independent of a queued
 /// experience. Incident-derived conclusions belong to review candidates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,18 +51,17 @@ impl IndependentProvenance {
 pub struct Experience<Identity = Uuid> {
     pub id: Identity,
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Box<crate::proposal::Proposal>>,
     pub context: String,
     pub action: String,
     pub outcome: Outcome,
-    pub source: ObservationSource,
     pub evidence: Vec<String>,
     #[serde(default)]
     pub belief_ids: Vec<Uuid>,
     pub pattern_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learning_items: Vec<crate::assessment::LearningItem>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_records: Vec<crate::learning_sources::SourceRecord>,
 }
 pub type NewExperience = Experience<()>;
 
@@ -79,15 +70,14 @@ impl<Identity> Experience<Identity> {
         Experience {
             id,
             project: self.project,
+            proposal: self.proposal,
             context: self.context,
             action: self.action,
             outcome: self.outcome,
-            source: self.source,
             evidence: self.evidence,
             belief_ids: self.belief_ids,
             pattern_id: self.pattern_id,
             learning_items: self.learning_items,
-            source_records: self.source_records,
         }
     }
 
@@ -103,23 +93,21 @@ impl<Identity> Experience<Identity> {
                 message,
             )
         };
-        crate::assessment::validate_items(&self.learning_items)?;
-        crate::learning_sources::validate_sources(&self.source_records)?;
-        if !self.source_records.is_empty()
-            && (self.source_records.len() != self.evidence.len()
-                || self
-                    .source_records
-                    .iter()
-                    .zip(&self.evidence)
-                    .any(|(s, e)| s.source_ref != *e))
-        {
-            return Err(refuse(
-                "evidence",
-                Code::MissingReference,
-                "List the source references in evidence in the same order as source_records.",
-            )
-            .into());
+        if let Some(proposal) = &self.proposal {
+            let projected = proposal.as_ref().clone().into_experience(())?;
+            ensure!(
+                self.project == projected.project
+                    && self.context == projected.context
+                    && self.action == projected.action
+                    && self.outcome == projected.outcome
+                    && self.belief_ids == projected.belief_ids
+                    && self.pattern_id == projected.pattern_id
+                    && self.evidence == projected.evidence
+                    && self.learning_items.is_empty(),
+                "Stored experience must describe the submitted proposal"
+            );
         }
+        crate::assessment::validate_items(&self.learning_items)?;
         for (field, value) in [
             ("project", &self.project),
             ("context", &self.context),
@@ -134,9 +122,13 @@ impl<Identity> Experience<Identity> {
                 .into());
             }
         }
-        if self.outcome != Outcome::Unknown && !self.evidence.iter().any(|e| !e.trim().is_empty()) {
-            return Err(refuse("evidence", Code::MissingEvidence,
-                "Provide the evidence for the observed outcome, or use unknown if it was not observed.").into());
+        if !self.evidence.iter().any(|e| !e.trim().is_empty()) {
+            return Err(refuse(
+                "evidence",
+                Code::MissingEvidence,
+                "Include at least one nonblank observation.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -290,6 +282,10 @@ pub struct CandidateLink {
 pub struct Review {
     pub experience_id: Uuid,
     pub experience_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<crate::proposal::Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_index: Option<usize>,
     pub reviewer: String,
     pub rationale: String,
     #[serde(default)]
@@ -311,12 +307,25 @@ pub struct Review {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracted_items: Vec<crate::assessment::LearningItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_coverage: Vec<crate::learning_sources::Coverage>,
+    pub unresolved_items: Vec<usize>,
 }
 impl Review {
+    /// An acknowledgement without changes acknowledges work but has no learning payload.
+    pub fn has_learning(&self) -> bool {
+        !self.assessments.is_empty()
+            || !self.extracted_items.is_empty()
+            || !self.feedback.is_empty()
+            || !self.links.is_empty()
+            || !self.superseded_beliefs.is_empty()
+            || !self.candidates.is_empty()
+            || !self.candidate_feedback.is_empty()
+            || !self.candidate_links.is_empty()
+    }
+
     /// Use the same gate before dispatch and on the canonical, locked source.
     pub fn validate_recorded_evidence(&self, source: &Experience) -> Result<()> {
         use crate::validation::{Code, Refusal, Segment};
+        self.check_decision(source)?;
         let changes = !self.feedback.is_empty()
             || !self.links.is_empty()
             || !self.superseded_beliefs.is_empty()
@@ -598,6 +607,7 @@ impl crate::MimirService {
                 anyhow::anyhow!("Experience not found; check its id before resubmitting.")
             })?;
         check_review_source(review.experience_revision, current.revision)?;
+        review.check_decision(&current.experience)?;
         let existing = self
             .store
             .existing_belief_candidates(review.experience_id)
@@ -822,7 +832,9 @@ mod review_validation_tests {
             candidate_links: vec![],
             assessments: vec![],
             extracted_items: vec![],
-            source_coverage: vec![],
+            decision: None,
+            evidence_index: None,
+            unresolved_items: vec![],
         };
         let undeclared = "candidate belief reference must be declared in this review";
         assert!(review

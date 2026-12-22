@@ -52,7 +52,7 @@ open import Data.Integer using (ℤ; +_; ∣_∣)
 import Data.Integer.Properties as Integer
 open import Relation.Nullary using (does)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
-open import Mimir.ReviewSchema using (Review)
+open import Mimir.ReviewSchema using (Review; Storage; storage; dispositions; learning)
 open import Mimir.LearningCandidates using (Candidate)
 import Mimir.Validation as Validation
 import Mimir.LearningStore as Store
@@ -66,6 +66,29 @@ import Mimir.CandidateGraph as Graph
 import Mimir.CandidateRegistry as Registry
 import Mimir.CandidateReview as Candidates
 import Mimir.RevisionBounds as Bounds
+
+
+```
+
+## When processing ends without a review
+
+A routine successful check may add no knowledge. Require the same complete
+accounting of all items before acknowledging it. Advance the revision
+counters so a disconnected caller can verify completion. Keep only the
+unresolved item positions on the current experience.
+An equal retry compares those decisions on the same revision. A new source
+revision supersedes the marker. Never append a review or timestamp solely
+for an explanation. The upgrade applies the same distinction to older rows.
+For example, acknowledging a repeated observation should neither create a
+belief nor cause the watcher to select it again.
+
+```agda
+stamp : Storage → Store.ReviewTime → List Store.ReviewTime → List Store.ReviewTime
+stamp (dispositions _) _ times = times
+stamp (learning _) t times = t ∷ times
+
+noEmptyHistory : ∀ cs time history → stamp (dispositions cs) time history ≡ history
+noEmptyHistory cs time history = refl
 
 data Failure : Set where
   invalid : Validation.Fault → Failure
@@ -95,7 +118,7 @@ module For (calculation : Posterior.Calculation)
     (record before
       { publication = N.proposed d
       ; current = Store.reviewed (record result { candidateIDs = [] ; itemIDs = Observation.Snapshot.itemIDs old }) (Store.World.current before)
-      ; reviewTimes = Store.reviewTime (Review.experienceID requested) (suc expected) now ∷ Store.World.reviewTimes before }) result limit
+      ; reviewTimes = stamp (storage requested) (Store.reviewTime (Review.experienceID requested) (suc expected) now) (Store.World.reviewTimes before) }) result limit
     where
     result = record old
       { reviewRevision = + suc expected

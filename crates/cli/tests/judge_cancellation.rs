@@ -98,7 +98,7 @@ fn wait_for_exit(pid: u32) {
 async fn stop_signals_settle_watch_and_owned_children() {
     use mimir_core::{
         config::Config,
-        learning::{Experience, ObservationSource, Outcome},
+        learning::{Experience, Outcome},
         MimirService,
     };
     let fixture = isolation::fixture();
@@ -150,12 +150,11 @@ wait
                 context: "signal handling".into(),
                 action: "stop the watcher".into(),
                 outcome: Outcome::Success,
-                source: ObservationSource::ToolResult,
                 evidence: vec!["test fixture".into()],
                 belief_ids: vec![],
                 pattern_id: None,
+                proposal: None,
                 learning_items: vec![],
-                source_records: vec![],
             })
             .await
             .unwrap();

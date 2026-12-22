@@ -306,32 +306,17 @@ module ManualFrame (Manual Evidence : Set) where
 
 ```
 
-Even a well formed statement of success can be an assertion by the reporting agent.
-`counts` asks about its origin as well as its outcome. The two final laws protect
-against treating unknown as failure and treating an assertion as observed
-effectiveness.
+Count reported outcomes separately from judgments of credibility. An unknown result provides no measured success or failure.
 
 ```agda
 module Outcomes where
   open import Data.Product using (_×_; _,_)
   data Outcome : Set where success failure unknown : Outcome
-  data Source : Set where toolResult userFeedback agentReport : Source
+  counts : Outcome → ℕ × ℕ
+  counts success = 1 , 0
+  counts failure = 0 , 1
+  counts unknown = 0 , 0
 
-  -- These are caller-reported provenance classes, not authenticated evidence.
-  counts : Source → Outcome → ℕ × ℕ
-  counts agentReport _ = 0 , 0
-  counts toolResult success = 1 , 0
-  counts toolResult failure = 0 , 1
-  counts toolResult unknown = 0 , 0
-  counts userFeedback success = 1 , 0
-  counts userFeedback failure = 0 , 1
-  counts userFeedback unknown = 0 , 0
-
-  unknown-is-not-success-or-failure : ∀ source → counts source unknown ≡ (0 , 0)
-  unknown-is-not-success-or-failure toolResult = refl
-  unknown-is-not-success-or-failure userFeedback = refl
-  unknown-is-not-success-or-failure agentReport = refl
-
-  assertion-is-not-observation : ∀ outcome → counts agentReport outcome ≡ (0 , 0)
-  assertion-is-not-observation outcome = refl
+  unknown-neutral : ∀ result → result ≡ unknown → counts result ≡ (0 , 0)
+  unknown-neutral .unknown refl = refl
 ```

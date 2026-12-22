@@ -166,6 +166,7 @@ serialization.
   currentReview r = object (("experience_id" , uuid (Experience.Experience.identity (Observation.Snapshot.experience s))) ∷
     ("revision" , V.signed (Observation.Snapshot.revision s)) ∷ ("review_revision" , V.signed (Observation.Snapshot.reviewRevision s)) ∷
     ("reviewed_revision" , V.signed (Observation.Snapshot.reviewedRevision s)) ∷
+    ("unresolved_items" , optional (λ positions → V.array (map V.unsigned positions)) (History.CurrentReview.pending r)) ∷
     ("review" , optional review (History.CurrentReview.applied r)) ∷ [])
     where s = History.CurrentReview.state r
 

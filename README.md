@@ -9,11 +9,11 @@ and explain why it matters to today's task.
 - Store beliefs and connect support, defeat, contradiction and causal hypotheses.
 - Record observations separately from the conclusions drawn from them.
 - Correct an incident under the same identity, retain history, and retract the
-  prior review's contribution.
+  prior review's contribution once the correction is accepted.
 - Inspect provenance and the observations behind a belief.
 
-[How a team learns from experience (PDF)](docs/book/Mimir-4.0.0.pdf) follows a
-failed test through review and correction in Mimir 4.0.0. The twelve chapters
+[How a team learns from experience (PDF)](docs/book/Mimir-5.0.0.pdf) follows a
+failed test through review and correction in Mimir 5.0.0. The twelve chapters
 lead into the complete Agda specification, with a glossary and module index.
 
 Mimir uses PostgreSQL and Apache AGE. Its CLI and MCP server support clients
@@ -216,7 +216,7 @@ chmod 600 ~/.pgpass
 Run the setup script (creates the role, database, extensions, and grants):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v4.0.0/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.0.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container postgres-ai --host localhost --port 5432 --user mimir --db mimir
 ```
 
@@ -244,9 +244,9 @@ This step installs the two mimir binaries to `~/.local/bin`. It is one of three 
 If you use Codex, review [Mimir tool permissions](docs/claude-code-setup/INSTALL.md#codex-permissions-for-installations-and-upgrades)
 during the upgrade even when the MCP command stays the same.
 
-Install **4.0.0**. For an upgrade, stop the existing judge watcher first.
+Once published, install **5.0.0**. Until then, [build from source](#building-from-source). For an upgrade, stop the existing judge watcher first.
 The commands check the archive checksum and both versions before replacing
-the executables. Verify that both installed commands report 4.0.0.
+the executables. Verify that both installed commands report 5.0.0.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -259,9 +259,9 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
   *) echo "Use Building from source for this platform" >&2; exit 1 ;;
 esac
-work=$(mktemp -d "$HOME/.local/bin/.mimir-4.0.0.XXXXXXXX")
+work=$(mktemp -d "$HOME/.local/bin/.mimir-5.0.0.XXXXXXXX")
 cd "$work"
-base="https://github.com/kamysh/mimir/releases/download/v4.0.0"
+base="https://github.com/kamysh/mimir/releases/download/v5.0.0"
 curl -fsSL "$base/$TARBALL" -o "$TARBALL"
 curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
 case "$(uname -s)" in
@@ -271,7 +271,7 @@ esac
 tar -xzf "$TARBALL" mimir mimir-mcp
 chmod +x mimir mimir-mcp
 for name in mimir mimir-mcp; do
-  test "$("./$name" --version)" = "$name 4.0.0"
+  test "$("./$name" --version)" = "$name 5.0.0"
 done
 mv -f mimir "$HOME/.local/bin/mimir"
 mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
@@ -286,10 +286,9 @@ rmdir "$work"
 The release workflow builds Linux x86_64, Linux ARM64 and Apple Silicon.
 For Intel macOS, use [Building from source](#building-from-source).
 
-After installing both Mimir 4.0.0 binaries, update the installed Mimir skill
-and reconnect your MCP client to load the new tool schema. For a new experience,
-omit `experience.id` and keep the UUID returned by `record_experience` for later
-lookups and corrections.
+After replacing the binaries, [update the skill in each installed client](docs/claude-code-setup/INSTALL.md#update-and-verify-every-client)
+using files from the same build. Reconnect each session and verify the learning
+contract it actually serves. A running watcher cannot verify client capture.
 
 **macOS only — quarantine flag.** macOS adds a quarantine attribute to files downloaded via a *browser*, which blocks them from running. If you downloaded the archive with a browser, remove it:
 
@@ -300,6 +299,21 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 `curl` downloads do **not** set this attribute, so the command above is unnecessary if you used the `curl` snippet. (It will print "Permission denied" or "no such xattr" — that's expected, not a problem.)
 
 ### Updating an existing installation
+
+#### Upgrading to Mimir 5.0.0
+
+Read the [5.0.0 upgrade checklist](docs/releases/5.0.0.md#upgrade-from-4x)
+before connecting either new program. Stop the watcher and other writers,
+disconnect MCP clients and prepare a recovery point. Replace both binaries.
+Check the configuration and run `mimir stats` to apply migrations 017 and
+018. Update the judge instructions, reporting clients and installed skills
+together. Older requests with free-form evidence fail validation.
+
+[Reconnect and verify each client](docs/claude-code-setup/INSTALL.md#update-and-verify-every-client).
+Require learning contract 5 and item accounting. Verify an actual decision
+and retrieval using the [learning guide](docs/learning-assessments.md#evidence-and-review-completion).
+For a pre-release build, use matching files from this checkout. The v5.0.0
+downloads become available only after publication.
 
 **Upgrading from 3.3.4 to 4.0.0** adds two migrations and requires rebuilding
 legacy belief vectors for semantic search. Stop the watcher, pause clients
@@ -329,16 +343,6 @@ mimir config check
 Use `mimir config help upgrade` to review the [upgrade rules](docs/operations.md#upgrading-a-configuration-file).
 Omit `--log-directory` to keep the existing directory. The upgrade lists
 changed keys and preserves comments. An already current file is left untouched.
-
-Version 2.2.3 fixes judge reviews that extract new learning items. The judge
-now lets PostgreSQL assign their IDs before checking their source references.
-
-Version 2.2.2 moves learning-item UUID allocation into PostgreSQL. New items
-use experience-local `key` values and assessment `item_keys`; existing stored
-UUIDs remain valid for corrections. Back up the database before startup applies
-the additive ownership migration. Upgrade `mimir` and `mimir-mcp` together:
-the judge requires learning contract 3. See the
-[item identity contract](docs/learning-assessments.md#postgresql-owned-item-identities).
 
 Restart the existing
 judge process and reconnect MCP clients so they use the updated executable.
@@ -515,142 +519,19 @@ docker ps --filter name=postgres-ai
 
 ## Learning from experience
 
-Mimir supplies the durable learning operations; an LLM agent or experiential
-runner interprets observations and proposes hypotheses. `mimir judge watch`
-owns the judge queue for the machine and picks up pending work automatically.
-Start it before opening a repair.
-
-Run `mimir judge diagnose` in a terminal. Select a row with ↑ or ↓ and press
-Enter to inspect the cause. Tab opens the attempt history. Esc returns to the
-list. For a Handoff, press Enter again to retry from the original evidence.
-No answer is needed. The watcher prepares a fresh draft without the failed
-conversation. Inspect the draft and press Ctrl-S to save or R to leave it
-pending. If preparation fails, Enter retries and Esc returns to the list.
-The same workflow is available with `mimir judge repair --experience UUID
---revision N --retry` in a terminal.
-
-For other cases, press Enter on the detail screen to open the repair. For a held
-question or missing proposal, the judge shows the source and the reason it
-stopped. Type a question or correction and press Enter. Press Enter on an
-empty line to ask what is worth remembering. The watcher uses the configured
-model, the recorded evidence, and the conversation so far.
-
-- Press Ctrl-B to save an answer to the original question. If the review is
-  pending, Mimir prepares a draft. Inspect it before pressing Ctrl-S. If you
-  leave, reopen the Draft row in `mimir judge diagnose`. The watcher keeps
-  the answer across restarts and waits for your approval.
-- Tab switches between dialogue, evidence, and the current and previous proposals.
-  Use the arrow keys or Page Up and Page Down to scroll.
-- Escape cancels a pending model call. After a failure, Enter retries with the
-  same message and Escape allows editing. Ctrl-U clears the input.
-- F2 or Ctrl-D opens the decision screen. Ctrl-S submits the displayed changes.
-  R rejects the proposal and leaves the incident pending. Escape goes back.
-- Ctrl-Q leaves without submitting. Conversation turns stay provisional and
-  are lost on exit. Scripted input and explicit `--review` keep their existing
-  behavior. Account and configuration problems retain the setup prompt.
-
-The application loop is:
-
-1. `record_experience` records a project, situation, action, observed outcome,
-   evidence references, and optionally the beliefs/procedure used. For creation,
-   send `expected_revision: 0` and omit `experience.id`. PostgreSQL assigns the
-   returned `experience.id`. To correct the record, send that ID with its current
-   revision. Evidence references are supplied by the
-   caller; Mimir does not independently verify their contents.
-2. `pending_experiences` returns a bounded batch of new or changed experiences,
-   oldest first. The runner can run frequently and exit immediately on an empty
-   batch. A successful review removes that version from the pending set. There
-   is no collection-size cutoff or requirement to manufacture summary beliefs.
-3. The runner retrieves relevant beliefs and inspects evidence. A new
-   explanation or procedure is declared as a stable-key candidate inside
-   `review_experience`, so its identity and contribution belong to that incident.
-   Do not first create a standalone belief from the same report and count the
-   review as independent confirmation. The review contains a rationale,
-   support/defeat feedback, and optional `Supports`, `Defeats`, `Causes`, or
-   `Contradicts` relationships. All mutation targets must belong to the
-   experience's exact project; a project observation cannot implicitly revise
-   global or another project's knowledge.
-4. Mimir applies the review and acknowledges the reviewed version in one
-   transaction. The existing Beta engine recomputes affected beliefs and their
-   descendants. Reviewed causal links participate in `query_intervention`;
-   this is a projection under the recorded hypothesis, not proof that the
-   hypothesis identifies a real causal effect. Success alone does not establish
-   causation. The runner should compare predictions with later observations.
-5. Correcting an experience invalidates its earlier review and removes that
-   review's effects. Correcting a review replaces its entire contribution;
-   empty feedback, links and supersession lists retract it. Both operations
-   retain history and reject stale revision tokens. Concurrent reviewers do not
-   need a lease: the first valid revision wins, and the other must re-read.
-
-`get_experience` returns the current version and review tokens.
-`experience_history` exposes previous observations and judgments.
-`explain_belief` returns incoming reasoning edges and paged active reviews,
-linking an inferred probability back to the observations that influenced it.
-After a successful creation, keep the returned UUID. Corrections and reviews
-refer to the existing experience by that UUID and use the applicable revision.
-
-Reviews can explicitly mark `superseded_beliefs`. These leave normal retrieval
-even when their original prior is strong. This is separate from probabilistic
-counter-evidence; a single defeat does not automatically retire a belief.
-Replacing the review can restore a mistakenly superseded belief.
-
-MCP `insert_belief` now requires explicit independent `provenance` with a
-`user_instruction` or `document` basis and a nonempty source reference. The
-source is stored with the graph node and shown by `explain_belief`; untagged MCP
-writes are rejected. Supply `supporting_passage_id` using the existing passage
-ID returned by `query_document`. Select a passage that actually supports the
-claim; a similarity score alone does not establish support. Mimir prepares the
-embedding before atomically saving the belief, vector and source link. Failed
-preparation or publication leaves no belief to clean up. The source reference
-does not change the submitted probability. This is a provenance declaration by the caller, not proof
-that the cited source is authentic. Incident-derived conclusions still belong
-to atomic review candidates.
-
-`insert_pattern` now accepts `project`. `query_learning_context` returns relevant
-beliefs plus situation-matched patterns, with successes, failures, unresolved
-outcomes and an observed Beta(1,1) success estimate. Only current experience
-versions count. Agent reports remain visible as unresolved observations; they
-are not measured successes. The originally asserted pattern success rate stays
-separate for compatibility. Procedure matching is lexical, while beliefs retain
-hybrid retrieval. Retrieving a procedure never counts as successfully using it.
-
-Existing document evidence remains outside belief-to-belief and causal traversal.
-Its local positive evidence mass is retained when propagation or a review
-recomputes a posterior. Learned feedback is also retained by later propagation.
+Use the [contract 5 example](docs/claude-code-setup/skill/SKILL.md#record-an-experience-with-learning-contract-5)
+to submit one proposed lesson with a completed outcome and typed evidence.
+The reporting agent cannot approve it through the ordinary MCP session.
+Run `mimir judge watch` with the matching MCP executable and an independent
+judge. The watcher retains pending work across technical failures.
 
 ### Runner contract
 
-For each pending item, submit:
-
-```json
-{
-  "expected_review_revision": 0,
-  "review": {
-    "experience_id": "<experience UUID>",
-    "experience_revision": 1,
-    "reviewer": "experiential-runner",
-    "rationale": "Evidence and alternative explanations considered",
-    "feedback": [],
-    "links": [],
-    "superseded_beliefs": []
-  }
-}
-```
-
-Use the actual revision values returned by the pending item. An empty assessment
-acknowledges that the experience was considered without claiming a new lesson.
-A link has `from_id`, `to_id`, `relation` and `weight` in [0,1]; feedback has
-`belief_id`, `verdict` (`support` or `defeat`) and `weight` in [0,1]. Existing
-manually recorded edges are not removed when a review is replaced.
-
-The [Rust learning runtime](runtime/README.md) provides `mimir judge` commands
-and locally tested Claude Code, Codex, custom-command, OpenAI, Anthropic,
-OpenRouter, DeepSeek, Z.ai, Gemini, and explicit OpenAI-compatible adapters.
-It is included in `mimir` but is not scheduled automatically. A bounded Step 11
-Codex comparison exercised live model calls; other provider/account behavior
-has not been verified. The shared agent skill explains experience
-capture and correction. No performance gain is claimed merely from the existing
-learning infrastructure.
+The judge can accept a scoped belief or procedure, confirm or contradict
+existing knowledge, reject an unsupported claim or discard a duplicate.
+Only a cited change produces a review. Pending and rejected corrections
+leave previous learning in place. See [decisions and verification](docs/learning-assessments.md#evidence-and-review-completion).
+Use `mimir judge diagnose` for technical failures.
 
 ### Verification
 

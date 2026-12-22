@@ -190,7 +190,7 @@ compiler.
       (LearningDiscard.R.scriptStep q tx reason guidance) (LearningDiscard.R.unrestricted q tx reason guidance)
   Required capabilityPhase =
     Capability.Laws (operation capabilityPhase) tt
-      (Capability.E.done (capabilitiesResult (Capabilities.capabilities 3 1 true true true true)))
+      (Capability.E.done (capabilitiesResult (Capabilities.capabilities 5 1 true true true true)))
       Capability.scriptStep Capability.unrestricted
   Required (defeatPhase from to weight) =
     DefeatRecovery.Proof.Laws from to weight (operation (defeatPhase from to weight)) tt

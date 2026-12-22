@@ -156,9 +156,9 @@ module Contract (contractVersion assessmentModelVersion : ℕ) where
   incompatibleCapabilitiesStop catalogue wire failure rejected =
     rejectedCapabilitiesFinish catalogue wire _ refl failure rejected
 
-  sourceCoverageRequired : ∀ (permission : Ready) →
-    Capabilities.Capabilities.sourceCoverage (Ready.capabilities permission) ≡ Data.Bool.true
-  sourceCoverageRequired permission = Capabilities.acceptedSupportsCoverage contractVersion assessmentModelVersion
+  itemAccountingRequired : ∀ (permission : Ready) →
+    Capabilities.Capabilities.itemAccounting (Ready.capabilities permission) ≡ Data.Bool.true
+  itemAccountingRequired permission = Capabilities.acceptedSupportsCoverage contractVersion assessmentModelVersion
     (Ready.capabilities permission) (Ready.compatible permission)
 
   originalCatalogueDefinitions : ∀ (permission : Ready) →

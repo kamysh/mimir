@@ -16,6 +16,15 @@ of three values in field order risks changing meaning when fields move.
 `readArray` keeps the failing index. This applies before a proposed
 review can write anything, including during local judge validation.
 
+The state readers `experience` and `review` project stored rows onto the
+common history fields. For example, an accepted row can contain a nested
+`proposal` and its review carries a `decision` and `evidence_index`.
+Older rows lack these fields. Rejecting additional contract 5 fields on
+read would make successful submissions unreadable. Allowing this projection
+on write would admit empty decisions. Only `experienceInput` and
+`reviewInput` decode new submissions. The decision rules are in
+[Structured learning](StructuredLearning.lagda.md).
+
 The wire format can name an existing target directly or refer to a proposed
 candidate. Converting every name to a UUID during JSON parsing would reject a
 perfectly valid forward reference. `target` and the feedback and link readers
@@ -35,7 +44,12 @@ open import Data.List using (List; []; _∷_; map)
 open import Data.Maybe using (just; nothing)
 open import Data.Unit using (⊤; tt)
 open import Data.Nat using (ℕ)
-open import Data.Product using (_,_)
+open import Data.Product using (_,_; _×_; proj₁; proj₂)
+open import Relation.Nullary using (yes; no)
+import Mimir.Text as T
+import Mimir.StructuredLearning as S
+import Mimir.Binary64 as B
+open import Data.Rational using (ℚ)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.String using (String; toList)
 open import Mimir.Validation using (Fault; fault; key; unsupportedCombination)
@@ -49,8 +63,6 @@ import Mimir.ReviewSchema as R
 import Mimir.LearningSchema as L
 import Mimir.LearningCandidates as C
 import Mimir.NumericValidation as N
-import Mimir.SourceReview as Coverage
-import Mimir.SourceWire as Source
 import Mimir.CandidateWire as Candidate
 import Mimir.IndependentProvenance as Origin
 import Mimir.LearningInput as Input
@@ -76,12 +88,6 @@ verdict = enum (("support" , R.support) ∷ ("defeat" , R.defeat) ∷ [])
 relation : V.Value → Fault ⊎ R.Relation
 relation = enum (("Supports" , R.supports) ∷ ("Defeats" , R.defeats) ∷
   ("Causes" , R.causes) ∷ ("Contradicts" , R.contradicts) ∷ [])
-
-coverage : V.Value → Fault ⊎ Coverage.Coverage
-coverage = recordOf ("source_ref" ∷ "status" ∷ "reason" ∷ []) (λ fields →
-  required "source_ref" V.asString fields >>= λ reference →
-  required "status" (enum (("complete" , Coverage.complete) ∷ ("unresolved" , Coverage.unresolved) ∷ [])) fields >>= λ status →
-  required "reason" V.asString fields >>= λ reason → inj₂ (Coverage.sourceCoverage reference status reason))
 
 origin : V.Value → Fault ⊎ Origin.Provenance
 origin = recordOf ("basis" ∷ "reference" ∷ []) (λ fields →
@@ -126,22 +132,22 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
 
   item : V.Value → Fault ⊎ L.LearningItem
   -- Stored responses require the assigned ID and retain the optional key.
-  item = recordOf ("id" ∷ "key" ∷ "kind" ∷ "source_ref" ∷ "actor" ∷ "statement" ∷ "conditions" ∷ "predictions" ∷ [])
+  item = recordOf ("id" ∷ "key" ∷ "kind" ∷ "actor" ∷ "statement" ∷ "conditions" ∷ "predictions" ∷ [])
     (λ fields → required "id" uuid fields >>= λ id → optional "key" V.asString fields >>= λ localKey →
     required "kind" kind fields >>= λ kind →
-    required "source_ref" V.asString fields >>= λ reference → required "actor" V.asString fields >>= λ actor →
+    required "actor" V.asString fields >>= λ actor →
     required "statement" V.asString fields >>= λ statement → required "conditions" V.asString fields >>= λ conditions →
     defaulted "predictions" [] (readArray prediction) fields >>= λ predictions →
-    inj₂ (L.learningItem id localKey kind reference actor statement conditions predictions))
+    inj₂ (L.learningItem id localKey kind actor statement conditions predictions))
 
   itemInput : V.Value → Fault ⊎ Input.Item
-  itemInput = recordOf ("id" ∷ "key" ∷ "kind" ∷ "source_ref" ∷ "actor" ∷ "statement" ∷ "conditions" ∷ "predictions" ∷ [])
+  itemInput = recordOf ("id" ∷ "key" ∷ "kind" ∷ "actor" ∷ "statement" ∷ "conditions" ∷ "predictions" ∷ [])
     (λ fields → optional "id" uuid fields >>= λ id → optional "key" V.asString fields >>= λ localKey →
     required "kind" kind fields >>= λ kind →
-    required "source_ref" V.asString fields >>= λ reference → required "actor" V.asString fields >>= λ actor →
+    required "actor" V.asString fields >>= λ actor →
     required "statement" V.asString fields >>= λ statement → required "conditions" V.asString fields >>= λ conditions →
     defaulted "predictions" [] (readArray prediction) fields >>= λ predictions →
-    inj₂ (Input.item id localKey kind reference actor statement conditions predictions))
+    inj₂ (Input.item id localKey kind actor statement conditions predictions))
 
   axis : V.Value → Fault ⊎ N.Axis
   axis = recordOf ("value" ∷ "weight" ∷ []) (λ fields →
@@ -170,33 +176,109 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     inj₂ (Input.assessment (L.assessment target scope rubric rationale correctness usefulness evidence items) names))
 
   experience : V.Value → Fault ⊎ X.Experience
-  experience = recordOf ("id" ∷ "project" ∷ "context" ∷ "action" ∷ "outcome" ∷ "source" ∷ "evidence" ∷
-    "belief_ids" ∷ "pattern_id" ∷ "learning_items" ∷ "source_records" ∷ []) (λ fields →
+  experience = recordOf ("proposal" ∷ "id" ∷ "project" ∷ "context" ∷ "action" ∷ "outcome" ∷ "evidence" ∷
+    "belief_ids" ∷ "pattern_id" ∷ "learning_items" ∷ []) (λ fields →
     required "id" uuid fields >>= λ id → required "project" V.asString fields >>= λ project →
     required "context" V.asString fields >>= λ context → required "action" V.asString fields >>= λ action →
-    required "outcome" outcome fields >>= λ outcome → required "source" Source.readProvenance fields >>= λ provenance →
+    required "outcome" outcome fields >>= λ outcome →
     required "evidence" (readArray V.asString) fields >>= λ evidence →
     defaulted "belief_ids" [] (readArray uuid) fields >>= λ beliefs → optional "pattern_id" uuid fields >>= λ patternID →
     defaulted "learning_items" [] (readArray item) fields >>= λ items →
-    defaulted "source_records" [] (readArray (Source.decode Objects.rejectKnownRepeated)) fields >>= λ sources →
-    inj₂ (X.experience id project context action outcome provenance evidence beliefs patternID items sources))
+    inj₂ (X.experience id project context action outcome evidence beliefs patternID items))
 
   newExperienceIdentity : V.Object.View → Fault ⊎ ⊤
   newExperienceIdentity fields with fields (toList "id")
   ... | nothing = inj₂ tt
   ... | just _ = inj₁ (fault (key "id" ∷ []) unsupportedCombination "Remove experience.id to create an experience. PostgreSQL assigns the UUID in the response.")
 
+  nonempty : ∀ {A : Set} → List A → Fault ⊎ (A × List A)
+  nonempty [] = inj₁ (fault [] unsupportedCombination "Supply a nonempty array.")
+  nonempty (x ∷ xs) = inj₂ (x , xs)
+
+  content : V.Value → Fault ⊎ S.Field
+  content raw = V.asString raw >>= checked
+    where
+    checked : T.Text → Fault ⊎ S.Field
+    checked text with T.nonblank? text
+    ... | no _ = inj₁ (fault [] unsupportedCombination "Supply nonblank text.")
+    ... | yes proof = inj₂ (text , proof)
+
+  measured : V.Value → Fault ⊎ ℚ
+  measured raw = number raw >>= finiteValue
+    where
+    finiteValue : B.Number → Fault ⊎ ℚ
+    finiteValue (B.finite n) = inj₂ (B.value n)
+    finiteValue _ = inj₁ (fault [] unsupportedCombination "Supply a finite measurement.")
+
+  data Tag : Set where metric delta check failed response exception : Tag
+
+  typed : V.Value → Tag → Fault ⊎ S.Evidence
+  typed raw metric = recordOf ("type" ∷ "metric" ∷ "value" ∷ "unit" ∷ "conditions" ∷ []) (λ fields →
+    required "metric" content fields >>= λ f0 →
+    required "value" measured fields >>= λ f1 →
+    required "unit" content fields >>= λ f2 →
+    required "conditions" content fields >>= λ f3 →
+    inj₂ (S.measurement f0 f1 f2 f3)) raw
+  typed raw delta = recordOf ("type" ∷ "metric" ∷ "baseline" ∷ "result" ∷ "unit" ∷ "conditions" ∷ []) (λ fields →
+    required "metric" content fields >>= λ f0 →
+    required "baseline" measured fields >>= λ f1 →
+    required "result" measured fields >>= λ f2 →
+    required "unit" content fields >>= λ f3 →
+    required "conditions" content fields >>= λ f4 →
+    inj₂ (S.comparison f0 f1 f2 f3 f4)) raw
+  typed raw check = recordOf ("type" ∷ "property" ∷ "method" ∷ "expected" ∷ "actual" ∷ []) (λ fields →
+    required "property" content fields >>= λ f0 →
+    required "method" content fields >>= λ f1 →
+    required "expected" content fields >>= λ f2 →
+    required "actual" content fields >>= λ f3 →
+    inj₂ (S.verification f0 f1 f2 f3)) raw
+  typed raw failed = recordOf ("type" ∷ "operation" ∷ "error" ∷ "diagnostic" ∷ []) (λ fields →
+    required "operation" content fields >>= λ f0 →
+    required "error" content fields >>= λ f1 →
+    required "diagnostic" content fields >>= λ f2 →
+    inj₂ (S.fault f0 f1 f2)) raw
+  typed raw response = recordOf ("type" ∷ "decision" ∷ "feedback" ∷ []) (λ fields →
+    required "decision" content fields >>= λ f0 →
+    required "feedback" content fields >>= λ f1 →
+    inj₂ (S.userFeedback f0 f1)) raw
+  typed raw exception = recordOf ("type" ∷ "claim" ∷ "conditions" ∷ "observation" ∷ []) (λ fields →
+    required "claim" content fields >>= λ f0 →
+    required "conditions" content fields >>= λ f1 →
+    required "observation" content fields >>= λ f2 →
+    inj₂ (S.counterexample f0 f1 f2)) raw
+
+  evidenceEntry : V.Value → Fault ⊎ S.Evidence
+  evidenceEntry raw = V.asObject raw >>= λ fields →
+    required "type" (enum (("measurement" , metric) ∷ ("comparison" , delta) ∷ ("verification" , check) ∷ ("failure" , failed) ∷ ("user_feedback" , response) ∷ ("counterexample" , exception) ∷ []))
+      (V.Object.normalize fields) >>= typed raw
+
+  observed : S.Outcome → X.Outcome
+  observed S.success = X.success
+  observed S.failure = X.failure
+
   experienceInput : ∀ {I : Set} → (V.Object.View → Fault ⊎ I) → V.Value → Fault ⊎ Input.ExperienceOf I
-  experienceInput readIdentity = recordOf ("id" ∷ "project" ∷ "context" ∷ "action" ∷ "outcome" ∷ "source" ∷ "evidence" ∷
-    "belief_ids" ∷ "pattern_id" ∷ "learning_items" ∷ "source_records" ∷ []) (λ fields →
-    readIdentity fields >>= λ id → required "project" V.asString fields >>= λ project →
-    required "context" V.asString fields >>= λ context → required "action" V.asString fields >>= λ action →
-    required "outcome" outcome fields >>= λ outcome → required "source" Source.readProvenance fields >>= λ provenance →
-    required "evidence" (readArray V.asString) fields >>= λ evidence →
+  experienceInput readIdentity = recordOf ("id" ∷ "project" ∷ "problem" ∷ "conditions" ∷ "decision" ∷ "reasoning" ∷
+    "expectation" ∷ "observation" ∷ "outcome" ∷ "lesson" ∷ "applicability" ∷ "evidence" ∷ "belief_ids" ∷ "pattern_id" ∷ []) (λ fields →
+    readIdentity fields >>= λ id → required "project" content fields >>= λ project →
+    required "problem" content fields >>= λ problem →
+    required "conditions" (readArray content) fields >>= nonempty >>= λ conditions →
+    required "decision" content fields >>= λ decision → required "reasoning" content fields >>= λ reasoning →
+    required "expectation" content fields >>= λ expectation → required "observation" content fields >>= λ observation →
+    required "outcome" (enum (("success" , S.success) ∷ ("failure" , S.failure) ∷ [])) fields >>= λ result →
+    required "lesson" content fields >>= λ lesson → required "applicability" content fields >>= λ scope →
+    required "evidence" (readArray evidenceEntry) fields >>= nonempty >>= λ evidence →
     defaulted "belief_ids" [] (readArray uuid) fields >>= λ beliefs → optional "pattern_id" uuid fields >>= λ patternID →
-    defaulted "learning_items" [] (readArray itemInput) fields >>= λ items →
-    defaulted "source_records" [] (readArray (Source.decode Objects.rejectKnownRepeated)) fields >>= λ sources →
-    inj₂ (Input.experience id project context action outcome provenance evidence beliefs patternID items sources))
+    inj₂ (Input.experience (S.proposal project problem conditions decision reasoning expectation observation result lesson scope
+      (proj₁ evidence) (proj₂ evidence)) id (proj₁ project) (proj₁ problem) (proj₁ decision) (observed result)
+      (map summary (proj₁ evidence ∷ proj₂ evidence)) beliefs patternID []))
+    where
+    summary : S.Evidence → T.Text
+    summary (S.measurement m _ _ _) = proj₁ m
+    summary (S.comparison m _ _ _ _) = proj₁ m
+    summary (S.verification _ _ _ actual) = proj₁ actual
+    summary (S.fault _ _ diagnostic) = proj₁ diagnostic
+    summary (S.userFeedback _ feedbackText) = proj₁ feedbackText
+    summary (S.counterexample _ _ observation) = proj₁ observation
 
   feedback : V.Value → Fault ⊎ R.Feedback
   feedback = recordOf ("belief_id" ∷ "verdict" ∷ "weight" ∷ []) (λ fields →
@@ -221,9 +303,9 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     inj₂ (R.candidateLink from to relation weight))
 
   review : V.Value → Fault ⊎ R.Review
-  review = recordOf ("experience_id" ∷ "experience_revision" ∷ "reviewer" ∷ "rationale" ∷ "feedback" ∷ "links" ∷
+  review = recordOf ("decision" ∷ "evidence_index" ∷ "experience_id" ∷ "experience_revision" ∷ "reviewer" ∷ "rationale" ∷ "feedback" ∷ "links" ∷
     "superseded_beliefs" ∷ "candidates" ∷ "candidate_feedback" ∷ "candidate_links" ∷ "assessments" ∷
-    "extracted_items" ∷ "source_coverage" ∷ []) (λ fields →
+    "extracted_items" ∷ "unresolved_items" ∷ []) (λ fields →
     required "experience_id" uuid fields >>= λ id → required "experience_revision" i64 fields >>= λ revision →
     required "reviewer" V.asString fields >>= λ reviewer → required "rationale" V.asString fields >>= λ rationale →
     defaulted "feedback" [] (readArray feedback) fields >>= λ feedbacks →
@@ -234,25 +316,19 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     defaulted "candidate_links" [] (readArray candidateLink) fields >>= λ candidateLinks →
     defaulted "assessments" [] (readArray assessment) fields >>= λ assessments →
     defaulted "extracted_items" [] (readArray item) fields >>= λ extracted →
-    defaulted "source_coverage" [] (readArray coverage) fields >>= λ coverage →
+    defaulted "unresolved_items" [] (readArray (unsigned sizeMaximum)) fields >>= λ coverage →
     inj₂ (R.review id revision reviewer rationale feedbacks links superseded candidates
       candidateFeedbacks candidateLinks assessments extracted coverage))
 
   reviewInput : V.Value → Fault ⊎ Input.Review
-  reviewInput = recordOf ("experience_id" ∷ "experience_revision" ∷ "reviewer" ∷ "rationale" ∷ "feedback" ∷ "links" ∷
-    "superseded_beliefs" ∷ "candidates" ∷ "candidate_feedback" ∷ "candidate_links" ∷ "assessments" ∷
-    "extracted_items" ∷ "source_coverage" ∷ []) (λ fields →
+  reviewInput = recordOf ("experience_id" ∷ "experience_revision" ∷ "reviewer" ∷ "rationale" ∷ "decision" ∷
+    "evidence_index" ∷ "feedback" ∷ "candidates" ∷ []) (λ fields →
     required "experience_id" uuid fields >>= λ id → required "experience_revision" i64 fields >>= λ revision →
     required "reviewer" V.asString fields >>= λ reviewer → required "rationale" V.asString fields >>= λ rationale →
+    required "decision" (enum (("accept" , S.accept) ∷ ("confirm" , S.support) ∷ ("contradict" , S.defeat) ∷
+      ("reject" , S.unsupported) ∷ ("duplicate" , S.redundant) ∷ [])) fields >>= λ choice →
+    optional "evidence_index" (unsigned sizeMaximum) fields >>= λ citation →
     defaulted "feedback" [] (readArray feedback) fields >>= λ feedbacks →
-    defaulted "links" [] (readArray link) fields >>= λ links →
-    defaulted "superseded_beliefs" [] (readArray uuid) fields >>= λ superseded →
     defaulted "candidates" [] (readArray (Candidate.decode conversion Objects.rejectKnownRepeated)) fields >>= λ candidates →
-    defaulted "candidate_feedback" [] (readArray candidateFeedback) fields >>= λ candidateFeedbacks →
-    defaulted "candidate_links" [] (readArray candidateLink) fields >>= λ candidateLinks →
-    defaulted "assessments" [] (readArray assessmentInput) fields >>= λ assessments →
-    defaulted "extracted_items" [] (readArray itemInput) fields >>= λ extracted →
-    defaulted "source_coverage" [] (readArray coverage) fields >>= λ coverage →
-    inj₂ (Input.review id revision reviewer rationale feedbacks links superseded candidates
-      candidateFeedbacks candidateLinks assessments extracted coverage))
+    inj₂ (Input.review choice citation id revision reviewer rationale feedbacks [] [] candidates [] [] [] [] []))
 ```

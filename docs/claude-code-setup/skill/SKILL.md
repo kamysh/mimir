@@ -61,48 +61,71 @@ similarity only ranks suggestions. If no supporting passage is available or
 embedding preparation fails, open a user dialogue instead of storing the belief.
 The belief, embedding and source link are saved together after preparation;
 recording the source does not change the supplied probability.
-New belief candidates in `review_experience` require the same
-`supporting_passage_id` inside each belief candidate. Use `query_document` to
-select and read a supporting passage before submission. Missing support or a
-failed embedding leaves the review pending with no new belief; explain the
-problem to the user, correct it, and resubmit the original review.
-`explain_belief` exposes this provenance. Older untagged MCP insertion calls
-are rejected; capture their incident as an experience instead.
 User requirements are authoritative constraints for the task, not statistical
 hypotheses for the judge to approve or disprove. If both kinds of information
 arrive together, keep the requirement direct and the observed incident in its
-experience; state their different provenance. Do not turn a user report into
-`tool_result` merely because it passed through an MCP tool.
+experience; state their different provenance.
 
-Use `expected_revision: 0` on first submission and omit `experience.id`. Keep
-the returned PostgreSQL UUID and revision with the task's receipt. To correct an
-observation, retrieve it and use its UUID and current revision. Retry creation
-after a reported rollback. After success, use the returned UUID to refer to
-the existing observation. Include relevant belief
-IDs and a pattern ID when an approach actually used them. State provenance honestly:
-`tool_result` for observed tool receipts, `user_feedback` for the user's report,
-`agent_report` for your own assessment. Use `unknown` when success is unverified.
-When a user describes tests they ran, the source is still `user_feedback`.
-Choose `tool_result` only when you actually observed the relevant tool output;
-writing the user's report through an MCP tool does not turn it into tool evidence.
-Never store credentials or sensitive raw logs.
+## Record an experience with learning contract 5
 
-After a retrieved lesson influences a later action, record that later action and
-its *observed* outcome as a new experience with the used
-`belief_ids`, and the used `pattern_id` when applicable. Record `unknown` if
-the result was not verified. Correct this later experience under the same UUID
-if the outcome changes. The act of retrieval or choosing an action is not a
-success observation and must not increment pattern success counts.
+Call `learning_capabilities` after connecting. Require `contract_version` 5
+before submitting. If the connected server is older, report the mismatch.
+Do not fall back to free text, create a standalone belief, or invent evidence.
 
-The judge owns the causal assessment of queued observations. Do not add direct
-support/defeat edges for that same evidence. If a standalone belief was already
-inserted from this incident, disclose its ID as possible overlap to the judge;
-the server cannot remove its independent prior merely from similar wording.
-Do not present the belief and the experience as two independent confirmations.
-If the installed server lacks learning tools, say that experience capture is
-unavailable; ordinary belief retrieval/writeback remains usable. Do not claim the
-learning loop ran merely because a belief was inserted. Use persistent writes
-only within the user's authorized scope.
+Act as the reporter. Submit one lesson only after observing a completed
+action and a result that would change a future decision. Skip routine work,
+plans, unknown outcomes and claims you cannot support. State what you
+expected before the action, what actually happened, why you chose it and
+the conditions limiting the conclusion. Keep secrets and transcripts out.
+For example, after verifying that a test filter accidentally ran zero tests,
+send this shape to `record_experience` using your own observations.
+
+```json
+{
+  "expected_revision": 0,
+  "experience": {
+    "project": "test-runner",
+    "problem": "A passing CI job missed a required test",
+    "conditions": ["Exact name filter", "Runner allows zero matches"],
+    "decision": "Inspect the number of tests executed",
+    "reasoning": "Exit status alone cannot distinguish an empty run",
+    "expectation": "The selected test ran once",
+    "observation": "The command exited successfully with zero tests",
+    "outcome": "failure",
+    "lesson": "Check the executed count before accepting a filtered run",
+    "applicability": "Test runners that allow empty selections",
+    "evidence": [
+      {"type":"verification","property":"executed count","method":"read the run summary","expected":"1","actual":"0"}
+    ]
+  }
+}
+```
+
+Use nonblank text, at least one condition and one distinct evidence object.
+Choose the appropriate `type` and include every field in its row.
+
+| Type | Fields |
+|---|---|
+| measurement | metric, value, unit, conditions |
+| comparison | metric, baseline, result, unit, conditions |
+| verification | property, method, expected, actual |
+| failure | operation, error, diagnostic |
+| user_feedback | decision, feedback |
+| counterexample | claim, conditions, observation |
+
+Use finite numbers for value, baseline and result. All other evidence fields
+are strings. Compare the same workload in the same unit. Use `success` or
+`failure` for the observed outcome. Include optional `belief_ids` and
+`pattern_id` only for knowledge actually used. Retrieval alone proves nothing.
+
+Omit the ID on creation. Keep the returned `experience.id`. For a correction
+read `get_experience`, edit its `experience.proposal`, add the same `id`
+inside that object and submit it as `experience` with the current positive
+`expected_revision`. Retry an uncertain submission unchanged.
+A receipt confirms capture only. Never call `review_experience` yourself.
+The independent judge checks credibility, scope and overlap. Only an accepted
+change appears in `get_learning_review` and learning queries. A rejected or
+redundant proposal disappears. Never resubmit it to force a lesson.
 
 ## Preserve findings that will save future work
 

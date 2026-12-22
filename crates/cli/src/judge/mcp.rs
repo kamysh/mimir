@@ -69,6 +69,7 @@ impl Client {
         process
             .args(args)
             .env("MIMIR_CONFIG", config)
+            .env("MIMIR_JUDGE_SESSION", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -360,15 +361,10 @@ fn checked_tools(result: &Value) -> Result<Vec<Value>> {
                 ("experience_revision", "integer"),
                 ("reviewer", "string"),
                 ("rationale", "string"),
-                ("assessments", "array"),
-                ("extracted_items", "array"),
-                ("source_coverage", "array"),
+                ("decision", "string"),
+                ("evidence_index", "integer"),
                 ("feedback", "array"),
-                ("links", "array"),
-                ("superseded_beliefs", "array"),
                 ("candidates", "array"),
-                ("candidate_feedback", "array"),
-                ("candidate_links", "array"),
             ] {
                 ensure!(
                     schema["properties"]["review"]["properties"][key]["type"] == kind,
@@ -421,7 +417,7 @@ fn validate_learning_capabilities(capabilities: &Value) -> Result<()> {
     let contract = integer("contract_version")?;
     let model = integer("assessment_model_version")?;
     let requirements = [
-        ("source_coverage", "source coverage is unavailable"),
+        ("item_accounting", "item accounting is unavailable"),
         (
             "typed_learning_items",
             "typed learning items are unavailable",
@@ -445,7 +441,7 @@ fn validate_learning_capabilities(capabilities: &Value) -> Result<()> {
             .as_bool()
             .ok_or_else(|| anyhow!("expected a boolean: {key}"))?;
     }
-    ensure!(contract == 3, "unsupported learning contract version");
+    ensure!(contract == 5, "unsupported learning contract version");
     ensure!(model == 1, "unsupported assessment model version");
     for (supported, (_, message)) in flags.into_iter().zip(requirements) {
         ensure!(supported, "{message}");

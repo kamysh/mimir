@@ -142,9 +142,6 @@ impl Screen {
         for (i, text) in e.evidence.iter().enumerate() {
             evidence.push((format!("Evidence {i}"), text.clone()));
         }
-        for source in &e.source_records {
-            evidence.push((source.source_ref.clone(), source.text.clone()));
-        }
         for item in &e.learning_items {
             evidence.push((item.actor.clone(), item.statement.clone()));
         }

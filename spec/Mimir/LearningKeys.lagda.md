@@ -29,13 +29,11 @@ open import Mimir.SemanticKey using (Key; natural; uuid; integer; text; real; fi
 open import Mimir.Binary64 using (Number; finite; nonfinite; FiniteNumber; value;
   Word; Sign; positive; negative)
 open import Mimir.NumericValidation using (Axis)
-open import Mimir.SourceSchema using (Source; Provenance; userFeedback; agentReport; toolResult)
-open import Mimir.SourceReview using (Coverage; Status; complete; unresolved)
 open import Mimir.LearningSchema using (Prediction; LearningItem; Kind; estimate; decision; suggestion;
   Assessment; Target; existing; candidate)
 open import Mimir.LearningCandidates using (Candidate; belief; patternCandidate; Memory; fact; experiential; working)
 open import Mimir.ExperienceSchema using (Experience; Outcome; success; failure; unknown)
-open import Mimir.ReviewSchema using (Review; Feedback; Link; CandidateFeedback; CandidateLink;
+open import Mimir.ReviewSchema using (Review; storage; learning; dispositions; Feedback; Link; CandidateFeedback; CandidateLink;
   Verdict; support; defeat; relationCode)
 
 optional : ∀ {A : Set} → (A → Key) → Maybe A → Key
@@ -63,15 +61,6 @@ number (nonfinite w proof) = fields
 axis : Axis → Key
 axis a = fields (optional number (Axis.estimate a) ∷ number (Axis.weight a) ∷ [])
 
-provenance : Provenance → Key
-provenance userFeedback = natural 0
-provenance agentReport = natural 1
-provenance toolResult = natural 2
-
-source : Source → Key
-source s = fields (text (Source.reference s) ∷ text (Source.actor s) ∷
-  provenance (Source.provenance s) ∷ text (Source.text s) ∷ optional text (Source.recordedAt s) ∷ [])
-
 kind : Kind → Key
 kind estimate = natural 0
 kind decision = natural 1
@@ -85,7 +74,7 @@ prediction p = fields (text (Prediction.quantity p) ∷ number (Prediction.point
 
 item : LearningItem → Key
 item i = fields (uuid (LearningItem.identity i) ∷ optional text (LearningItem.localKey i) ∷ kind (LearningItem.kind i) ∷
-  text (LearningItem.reference i) ∷ text (LearningItem.actor i) ∷ text (LearningItem.statement i) ∷
+  text (LearningItem.actor i) ∷ text (LearningItem.statement i) ∷
   text (LearningItem.conditions i) ∷ many prediction (LearningItem.predictions i) ∷ [])
 
 target : Target → Key
@@ -106,9 +95,9 @@ outcome unknown = natural 2
 experience : Experience → Key
 experience e = fields (uuid (Experience.identity e) ∷ text (Experience.project e) ∷
   text (Experience.context e) ∷ text (Experience.action e) ∷ outcome (Experience.outcome e) ∷
-  provenance (Experience.provenance e) ∷ many text (Experience.evidence e) ∷
+  many text (Experience.evidence e) ∷
   many uuid (Experience.beliefIDs e) ∷ optional uuid (Experience.patternID e) ∷
-  many item (Experience.items e) ∷ many source (Experience.sources e) ∷ [])
+  many item (Experience.items e) ∷ [])
 
 memory : Memory → Key
 memory fact = natural 0
@@ -140,26 +129,13 @@ candidateLink : CandidateLink → Key
 candidateLink l = fields (target (CandidateLink.from l) ∷ target (CandidateLink.to l) ∷
   natural (relationCode (CandidateLink.relation l)) ∷ number (CandidateLink.weight l) ∷ [])
 
-status : Status → Key
-status complete = natural 0
-status unresolved = natural 1
-
-coverage : Coverage → Key
-coverage c = fields (text (Coverage.reference c) ∷ status (Coverage.status c) ∷ text (Coverage.reason c) ∷ [])
-
-```
-
-Read the final composition as a checklist when adding a field. Omitting a field that
-changes an assessment could cause a genuine correction to be classified as a replay.
-Including transport-only metadata would instead make a retry look like a new
-decision. The components above define the distinctions the comparison actually sees.
-
-```agda
 review : Review → Key
-review r = fields (uuid (Review.experienceID r) ∷ integer (Review.experienceRevision r) ∷
+review r with storage r
+... | dispositions pending = fields (uuid (Review.experienceID r) ∷ integer (Review.experienceRevision r) ∷ many natural pending ∷ [])
+... | learning _ = fields (uuid (Review.experienceID r) ∷ integer (Review.experienceRevision r) ∷
   text (Review.reviewer r) ∷ text (Review.rationale r) ∷ many feedback (Review.feedbacks r) ∷
   many link (Review.links r) ∷ many uuid (Review.superseded r) ∷
   many candidateValue (Review.candidates r) ∷ many candidateFeedback (Review.candidateFeedbacks r) ∷
   many candidateLink (Review.candidateLinks r) ∷ many assessment (Review.assessments r) ∷
-  many item (Review.extracted r) ∷ many coverage (Review.coverage r) ∷ [])
+  many item (Review.extracted r) ∷ many natural (Review.unresolved r) ∷ [])
 ```

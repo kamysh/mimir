@@ -106,8 +106,7 @@ records and carry no ranking information.
 
 Outcome counts and estimates are inputs supplied by the store. They
 describe recorded uses in the requested project, using the current
-revision of each experience. An agent report is counted as an unknown
-outcome. This module constrains how the reported values affect selection
+revision of each experience. An unknown result contributes to neither success nor failure. This module constrains how the reported values affect selection
 and leaves their statistical computation to the existing store.
 
 ```agda

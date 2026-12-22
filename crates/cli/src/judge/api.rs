@@ -163,17 +163,17 @@ impl<'a> ApiBackend<'a> {
     }
 
     fn instructions(selected: &ExperienceState, tools: &[Value]) -> String {
-        format!("Review only this pinned experience. Use read functions for evidence. Return a review or question via mimir_interaction. Text replies must be one JSON message matching its schema. {}", super::review_guidance(selected, tools))
+        format!("Review only this pinned experience. Use read functions for evidence. Return your decision via mimir_interaction. Text replies must be one JSON message matching its schema. {}", super::review_guidance(selected, tools))
     }
 
-    fn definitions(&self, tools: &[Value]) -> Result<Vec<Value>> {
-        let schema = interaction::response_schema(tools);
+    fn definitions(&self, tools: &[Value], structured: bool) -> Result<Vec<Value>> {
+        let schema = interaction::response_schema(tools, structured);
         let mut tools: Vec<_> = super::contract::visible(tools)
             .into_iter()
             .cloned()
             .collect();
         tools.push(json!({"name":interaction::FUNCTION,
-            "description":"Return the review or ask the user for a missing fact.",
+            "description":"Return one final judgment on the submitted evidence.",
             "inputSchema":schema["properties"]["message"]}));
         tools
             .iter()
@@ -213,7 +213,7 @@ impl<'a> ApiBackend<'a> {
     }
 
     fn request(&self, selected: &ExperienceState, tools: &[Value]) -> Result<Value> {
-        let definitions = self.definitions(tools)?;
+        let definitions = self.definitions(tools, selected.experience.proposal.is_some())?;
         let request = match self.wire {
             Wire::OpenAi => json!({
                 "model":self.config.model,
@@ -622,7 +622,7 @@ impl<'a> ApiBackend<'a> {
         } else {
             Ok(Action::RejectedMessage { source: SourceFailure::input(
                 "invalid agent message", &[],
-                "The provider returned no message. Use mimir_interaction to return a finding or a specific question.") })
+                "The provider returned no message. Use mimir_interaction to return a final decision.") })
         }
     }
 }
@@ -698,7 +698,7 @@ mod tests {
         ));
     }
     use super::*;
-    use mimir_core::learning::{Experience, ObservationSource, Outcome};
+    use mimir_core::learning::{Experience, Outcome};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -789,12 +789,11 @@ mod tests {
                 context: "test incident".into(),
                 action: "inspect".into(),
                 outcome: Outcome::Success,
-                source: ObservationSource::ToolResult,
                 evidence: vec!["local fixture".into()],
                 belief_ids: Vec::new(),
                 pattern_id: None,
+                proposal: None,
                 learning_items: vec![],
-                source_records: vec![],
             },
             revision: 1,
             review_revision: 0,
@@ -818,7 +817,7 @@ mod tests {
         for provider in [Provider::Openai, Provider::Anthropic, Provider::Openrouter] {
             let config = config(provider, "http://127.0.0.1:1".into());
             let mut backend = ApiBackend::new(&config).unwrap().unwrap();
-            let definitions = backend.definitions(&tools()).unwrap();
+            let definitions = backend.definitions(&tools(), false).unwrap();
             assert!(definitions
                 .iter()
                 .any(|definition| definition["name"] == interaction::FUNCTION

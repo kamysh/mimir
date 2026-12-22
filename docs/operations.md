@@ -1,5 +1,11 @@
 # Operating and troubleshooting Mimir
 
+For Mimir 5.0.0, follow the [coordinated upgrade](releases/5.0.0.md#upgrade-from-4x)
+before starting the watcher. A rejected or duplicate proposal is final.
+A first submission can disappear without a review, and a discarded correction
+leaves the accepted revision unchanged. Use diagnostics for technical
+failures. Do not open a repair to supply missing evidence for a rejection.
+
 After **every binary update**, run `mimir config check`. The source installer
 does this automatically for an existing configuration. Every new CLI/MCP
 connection and every judge batch also checks compatibility before contacting
@@ -208,7 +214,7 @@ Common cases:
 | Missing/incompatible configuration | Run `mimir config check`; upgrade missing operational settings as above. |
 | PostgreSQL unavailable | The running watcher retries automatically. Check database availability if the condition persists. |
 | Invalid model reply | Mimir returns the error to the model. If correction fails, the source stays pending. No user answer is needed. See `mimir judge status --json` for the local error. Custom adapters should follow the [review format](../runtime/README.md). |
-| Source quotation rejected | Mimir returns the failed field and expected correction to the model. A second invalid review stays pending without creating an operator case. |
+| Evidence index rejected | Mimir returns the failed field and expected correction to the model. A second invalid review stays pending without creating an operator case. |
 | Historical deadline/request-budget failure | This can appear in retained reports from an older binary. The current judge imposes neither limit. Run `mimir config upgrade`, check configuration, restart the existing application, and inspect a fresh attempt. |
 | Tool/database error | Run `mimir judge diagnose` for the cause and next action. Mimir reads the review back to determine what committed. |
 

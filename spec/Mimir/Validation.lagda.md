@@ -41,7 +41,7 @@ key : String → Segment
 key name = fieldKey (toList name)
 
 data Code : Set where
-  emptyText textTooLong tooMany duplicate missingReference wrongActor
+  emptyText textTooLong tooMany duplicate missingReference
     quotationMismatch staleRevision wrongIdentity invalidNumber invalidInterval
     missingEvidence unsupportedCombination malformedInput : Code
 

@@ -42,7 +42,6 @@ codeName textTooLong = toList "text_too_long"
 codeName tooMany = toList "too_many"
 codeName duplicate = toList "duplicate"
 codeName missingReference = toList "missing_reference"
-codeName wrongActor = toList "wrong_actor"
 codeName quotationMismatch = toList "quotation_mismatch"
 codeName staleRevision = toList "stale_revision"
 codeName wrongIdentity = toList "wrong_identity"
@@ -53,7 +52,7 @@ codeName unsupportedCombination = toList "unsupported_combination"
 codeName malformedInput = toList "malformed_input"
 
 codes : List Code
-codes = emptyText ∷ textTooLong ∷ tooMany ∷ duplicate ∷ missingReference ∷ wrongActor ∷
+codes = emptyText ∷ textTooLong ∷ tooMany ∷ duplicate ∷ missingReference ∷
   quotationMismatch ∷ staleRevision ∷ wrongIdentity ∷ invalidNumber ∷ invalidInterval ∷
   missingEvidence ∷ unsupportedCombination ∷ malformedInput ∷ []
 
@@ -69,7 +68,6 @@ findComplete textTooLong = refl
 findComplete tooMany = refl
 findComplete duplicate = refl
 findComplete missingReference = refl
-findComplete wrongActor = refl
 findComplete quotationMismatch = refl
 findComplete staleRevision = refl
 findComplete wrongIdentity = refl

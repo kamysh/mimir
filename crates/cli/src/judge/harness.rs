@@ -301,7 +301,7 @@ impl<'a> Harness<'a> {
         }
         let work = RunDir::new()?;
         self.check_capabilities(&work).await?;
-        let schema = interaction::response_schema(tools);
+        let schema = interaction::response_schema(tools, selected.experience.proposal.is_some());
         let payload = json!({
             "instructions":super::review_guidance(selected,tools),
             "experience":selected,
@@ -310,9 +310,9 @@ impl<'a> Harness<'a> {
             "response_schema":schema,
             "protocol":"Return exactly one object matching response_schema. Put the first message in message. Use following_messages: [] unless you have more messages. For calls, arguments_json is an object encoded as a string.",
             "example":if super::contract::automatic(tools) {
-                json!({"message":{"kind":"review","rationale":"The check passed according to the recorded result.","changes_json":"{}"},"following_messages":[]})
+                json!({"message":{"kind":"review","rationale":"The test filter matched zero tests despite exit 0.","changes_json":json!({"decision":"accept","evidence_index":0,"candidates":[{"key":"check-selection","kind":"pattern","situation":"Focused test command exits successfully","approach":"Confirm the intended tests actually ran before reporting success."}]}).to_string()},"following_messages":[]})
             } else {
-                json!({"message":{"kind":"question","recipient":"user","need":"missing_fact","question":"Which check passed?","context":"Two checks were recorded without results."},"following_messages":[]})
+                json!({"message":{"kind":"call","name":"prepare_review","arguments_json":json!({"expected_review_revision":selected.review_revision,"review":{"experience_id":selected.experience.id,"experience_revision":selected.revision,"reviewer":"judge","rationale":"The observation does not establish the proposed claim.","decision":"reject"}}).to_string()},"following_messages":[]})
             }
         });
         let bytes = serde_json::to_vec(&payload)?;
@@ -544,7 +544,7 @@ esac
             "experience": {
                 "id": Uuid::new_v4(), "project": "adapter-regression",
                 "context": "large history", "action": "review",
-                "outcome": "unknown", "source": "agent_report", "evidence": [],
+                "outcome": "unknown", "evidence": [],
                 "pattern_id": null
             },
             "revision": 1, "review_revision": 0, "reviewed_revision": 0
@@ -656,7 +656,7 @@ esac
             );
             assert_eq!(
                 delivered["response_schema"],
-                interaction::response_schema(&tools)
+                interaction::response_schema(&tools, false)
             );
             assert_eq!(
                 delivered["experience"]["experience"]["id"],

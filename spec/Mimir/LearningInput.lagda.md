@@ -22,6 +22,7 @@ laws describe what the converted review must still say about those assignments.
 -- Request and stored-response types are deliberately separate: an omitted ID
 -- remains omitted until the locked allocation operation observes PostgreSQL.
 module Mimir.LearningInput where
+open import Data.Nat using (ℕ)
 
 open import Data.List using (List; _++_)
 open import Data.Maybe using (Maybe)
@@ -30,11 +31,10 @@ open import Mimir.UUIDGroups using (UUID)
 open import Data.Integer using (ℤ)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text using (Text)
+import Mimir.StructuredLearning as S
 import Mimir.LearningSchema as L
 import Mimir.ExperienceSchema as X
 import Mimir.ReviewSchema as R
-import Mimir.SourceSchema as Source
-import Mimir.SourceReview as Coverage
 import Mimir.LearningCandidates as Candidates
 
 record Item : Set where
@@ -43,12 +43,12 @@ record Item : Set where
     identity : Maybe UUID
     localKey : Maybe Text
     kind : L.Kind
-    reference actor statement conditions : Text
+    actor statement conditions : Text
     predictions : List L.Prediction
 
 canonicalItem : UUID → Item → L.LearningItem
 canonicalItem assigned input = L.learningItem assigned (Item.localKey input)
-  (Item.kind input) (Item.reference input) (Item.actor input)
+  (Item.kind input) (Item.actor input)
   (Item.statement input) (Item.conditions input) (Item.predictions input)
 
 record Assessment : Set where
@@ -62,15 +62,14 @@ canonicalAssessment input resolved = record (Assessment.value input)
 record ExperienceOf (Identity : Set) : Set where
   constructor experience
   field
+    proposal : S.Proposal
     identity : Identity
     project context action : Text
     outcome : X.Outcome
-    provenance : Source.Provenance
     evidence : List Text
     beliefIDs : List UUID
     patternID : Maybe UUID
     items : List Item
-    sources : List Source.Source
 
 Experience : Set
 Experience = ExperienceOf UUID
@@ -81,18 +80,20 @@ NewExperience : Set
 NewExperience = ExperienceOf ⊤
 
 assignExperience : UUID → NewExperience → Experience
-assignExperience id (experience _ project context action outcome provenance evidence beliefs patternID items sources) =
-  experience id project context action outcome provenance evidence beliefs patternID items sources
+assignExperience id (experience p _ project context action outcome evidence beliefs patternID items) =
+  experience p id project context action outcome evidence beliefs patternID items
 
 canonicalExperience : Experience → List L.LearningItem → X.Experience
 canonicalExperience input assigned = X.experience (Experience.identity input)
   (Experience.project input) (Experience.context input) (Experience.action input)
-  (Experience.outcome input) (Experience.provenance input) (Experience.evidence input)
-  (Experience.beliefIDs input) (Experience.patternID input) assigned (Experience.sources input)
+  (Experience.outcome input) (Experience.evidence input)
+  (Experience.beliefIDs input) (Experience.patternID input) assigned
 
 record Review : Set where
   constructor review
   field
+    choice : S.Choice
+    citation : Maybe ℕ
     experienceID : UUID
     experienceRevision : ℤ
     reviewer rationale : Text
@@ -104,14 +105,14 @@ record Review : Set where
     candidateLinks : List R.CandidateLink
     assessments : List Assessment
     extracted : List Item
-    coverage : List Coverage.Coverage
+    unresolved : List ℕ
 
 canonicalReview : Review → List L.LearningItem → List L.Assessment → R.Review
 canonicalReview input assigned resolved = R.review (Review.experienceID input)
   (Review.experienceRevision input) (Review.reviewer input) (Review.rationale input)
   (Review.feedbacks input) (Review.links input) (Review.superseded input)
   (Review.candidates input) (Review.candidateFeedbacks input) (Review.candidateLinks input)
-  resolved assigned (Review.coverage input)
+  resolved assigned (Review.unresolved input)
 
 canonicalItemKeepsKey : ∀ assigned input →
   L.LearningItem.localKey (canonicalItem assigned input) ≡ Item.localKey input

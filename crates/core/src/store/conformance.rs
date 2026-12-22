@@ -729,7 +729,7 @@ mod tests {
         )
         .await?;
         tx.execute("INSERT INTO mimir_review_versions(experience_id,revision,experience_revision,payload)
-                    VALUES($1,1,1,'{\"experience_revision\":1,\"legacy_review\":{\"note\":\"first\"}}'::jsonb)", &[&id]).await?;
+                    VALUES($1,1,1,'{\"experience_revision\":1,\"candidates\":[{\"kind\":\"pattern\"}],\"legacy_review\":{\"note\":\"first\"}}'::jsonb)", &[&id]).await?;
         tx.commit().await?;
 
         let before = store.experience_history(id).await?;
@@ -739,11 +739,11 @@ mod tests {
         let current_source = json!({
             "id": id, "project": "history-fixture", "context": "test history concurrency",
             "action": "correct the observed event", "outcome": "unknown",
-            "source": "agent_report", "evidence": []
+            "evidence": ["process exited"]
         });
         let current_review = json!({
             "experience_id": id, "experience_revision": 2, "reviewer": "fixture",
-            "rationale": "review the corrected observation"
+            "rationale": "review the corrected observation", "candidates":[{"kind":"pattern","key":"restart","situation":"old process","approach":"restart"}]
         });
         // Leave valid current payloads for subsequent tests that read the
         // live ledger. The old rows still exercise schema-independent history.
@@ -801,7 +801,7 @@ mod tests {
         );
         ensure!(
             after["reviews"][0]["payload"]
-                == json!({"experience_revision": 1, "legacy_review": {"note": "first"}})
+                == json!({"experience_revision": 1, "candidates":[{"kind":"pattern"}],"legacy_review": {"note": "first"}})
         );
         ensure!(after["reviews"][1]["payload"] == current_review);
 
@@ -1392,8 +1392,7 @@ mod tests {
         // Review-created beliefs obey the same prepare-then-publish rule.
         let experience: crate::learning::Experience = serde_json::from_value(serde_json::json!({
             "id":Uuid::new_v4(), "project":project, "context":"backup retention",
-            "action":"check retention documentation", "outcome":"success", "source":"tool_result",
-            "evidence":["document read"], "pattern_id":null
+            "action":"check retention documentation", "outcome":"success", "evidence":["document read"], "pattern_id":null
         }))
         .unwrap();
         let experience = service
@@ -1674,12 +1673,11 @@ mod tests {
             context: "deletion rollback".into(),
             action: "verify evidence".into(),
             outcome: crate::learning::Outcome::Unknown,
-            source: crate::learning::ObservationSource::AgentReport,
             evidence: vec!["isolated fixture".into()],
             belief_ids: vec![],
             pattern_id: None,
+            proposal: None,
             learning_items: vec![],
-            source_records: vec![],
         };
         store.create_experience(&experience).await.unwrap();
         let vectors_exist = || async {

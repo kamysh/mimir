@@ -1,4 +1,4 @@
-# Which source and item identities may appear together?
+# Which learning items and citations may appear together?
 
 Check identity sets, including repetitions and references. An item cited twice
 cannot masquerade as two independent pieces of evidence.
@@ -35,8 +35,7 @@ open import Mimir.UUIDGroups using (UUID)
 open import Mimir.Binary64
 open import Mimir.NumericValidation
 open import Mimir.Validation
-open import Mimir.SourceSchema using (Source; Provenance; userFeedback; agentReport; toolResult;
-  NamedText; checkNamed)
+open import Mimir.SourceSchema using (NamedText; checkNamed)
 open import Mimir.SourceReview using (Item; item; Fresh; fresh?; idPresent; false?; boolTrue?)
 
 data Kind : Set where estimate decision suggestion : Kind
@@ -82,27 +81,24 @@ record LearningItem : Set where
     identity : UUID
     localKey : Maybe Text
     kind : Kind
-    reference actor statement conditions : Text
+    actor statement conditions : Text
     predictions : List Prediction
 
 sourceProjection : LearningItem → Item
-sourceProjection i = item (LearningItem.identity i) (LearningItem.reference i)
-  (LearningItem.actor i) (LearningItem.statement i)
+sourceProjection i = item (LearningItem.identity i) (LearningItem.statement i)
 
 ItemValid : LearningItem → Set
-ItemValid i = NamedText (LearningItem.reference i) ×
-  (NamedText (LearningItem.actor i) ×
+ItemValid i = NamedText (LearningItem.actor i) ×
   (NamedText (LearningItem.statement i) ×
   (NamedText (LearningItem.conditions i) ×
-  All PredictionValid (LearningItem.predictions i))))
+  All PredictionValid (LearningItem.predictions i)))
 
 validateItem : ∀ i → Checked (ItemValid i)
 validateItem i = combine
-  (at (key "source_ref") (checkNamed (LearningItem.reference i)))
-  (combine (at (key "actor") (checkNamed (LearningItem.actor i)))
+  (at (key "actor") (checkNamed (LearningItem.actor i)))
   (combine (at (key "statement") (checkNamed (LearningItem.statement i)))
   (combine (at (key "conditions") (checkNamed (LearningItem.conditions i)))
-  (at (key "predictions") (allChecked validatePrediction (LearningItem.predictions i))))))
+  (at (key "predictions") (allChecked validatePrediction (LearningItem.predictions i)))))
 
 ItemsValid : List LearningItem → Set
 ItemsValid items = Fresh [] (map sourceProjection items) × All ItemValid items
@@ -211,63 +207,17 @@ checkEvidence evidence id with lookup id evidence
 ... | nothing = rejected (fault [] missingReference "assessment evidence index is out of range") (λ p → p)
 ... | just text = check (fault [] missingEvidence "assessment evidence is blank") (nonblank? text)
 
-observed : Provenance → Bool
-observed agentReport = false
-observed userFeedback = true
-observed toolResult = true
-
-sourceObserved : List Source → ℕ → Bool
-sourceObserved sources id with lookup id sources
-... | nothing = false
-... | just s = observed (Source.provenance s)
-
-anyObserved : List Source → List ℕ → Bool
-anyObserved sources [] = false
-anyObserved sources (id ∷ ids) = sourceObserved sources id ∨ anyObserved sources ids
-
-observedEvidence : Provenance → List Source → List ℕ → Bool
-observedEvidence legacy [] ids = observed legacy
-observedEvidence legacy sources@(_ ∷ _) ids = anyObserved sources ids
-
-ZeroWeights : Assessment → Set
-ZeroWeights a = IsZero (Axis.weight (Assessment.correctness a)) ×
-  IsZero (Axis.weight (Assessment.usefulness a))
-
-```
-
-An unobserved item may remain in the account with zero influence. `checkObserved`
-asks whether there is actual evidence or the required inert weighting.
-`unobservedCannotContribute` captures the restriction on what reaches the
-assessment. The check assumes truthful classification of what was observed.
-
-```agda
-ObservationRequired : Bool → Assessment → Set
-ObservationRequired true a = ⊤
-ObservationRequired false a = ZeroWeights a
-
-checkObserved : ∀ observed a → Checked (ObservationRequired observed a)
-checkObserved true a = accepted tt
-checkObserved false a = combine
-  (at (key "correctness") (checkZero (Axis.weight (Assessment.correctness a))))
-  (at (key "usefulness") (checkZero (Axis.weight (Assessment.usefulness a))))
-
-SourceValid : Provenance → List Source → List Text → List UUID → Assessment → Set
-SourceValid legacy sources evidence itemIDs a = AssessmentValid a ×
+EvidenceValid : List Text → List UUID → Assessment → Set
+EvidenceValid evidence itemIDs a = AssessmentValid a ×
   (All (EvidenceExists evidence) (Assessment.evidenceIndices a) ×
-  (All (λ id → idPresent id itemIDs ≡ true) (Assessment.itemIDs a) ×
-    ObservationRequired (observedEvidence legacy sources (Assessment.evidenceIndices a)) a))
+   All (λ id → idPresent id itemIDs ≡ true) (Assessment.itemIDs a))
 
-validateSource : ∀ legacy sources evidence itemIDs a →
-  Checked (SourceValid legacy sources evidence itemIDs a)
-validateSource legacy sources evidence itemIDs a = combine (validateAssessment a)
+validateEvidence : ∀ evidence itemIDs a → Checked (EvidenceValid evidence itemIDs a)
+validateEvidence evidence itemIDs a = combine (validateAssessment a)
   (combine (at (key "evidence_indices") (allChecked (checkEvidence evidence) (Assessment.evidenceIndices a)))
-  (combine (at (key "item_ids") (allChecked
-    (λ id → check (fault [] missingReference "assessment item ID is not in this experience revision")
-      (boolTrue? (idPresent id itemIDs))) (Assessment.itemIDs a)))
-    (checkObserved (observedEvidence legacy sources (Assessment.evidenceIndices a)) a)))
-
-unobservedCannotContribute : ∀ a → ObservationRequired false a → ZeroWeights a
-unobservedCannotContribute a proof = proof
+    (at (key "item_ids") (allChecked
+      (λ id → check (fault [] missingReference "assessment item ID is not in this experience revision")
+        (boolTrue? (idPresent id itemIDs))) (Assessment.itemIDs a))))
 
 validAssessmentNeverRejected : ∀ a → AssessmentValid a → reported (validateAssessment a) ≡ []
 validAssessmentNeverRejected a proof = noFalseRejection (validateAssessment a) proof

@@ -940,7 +940,6 @@
         "spec/Mimir/SourceReview.lagda.md",
         "spec/Mimir/SourceSchema.lagda.md",
         "spec/Mimir/SourceText.lagda.md",
-        "spec/Mimir/SourceWire.lagda.md",
         "spec/Mimir/ItemAllocation.lagda.md",
         "spec/Mimir/ItemOwners.lagda.md",
         "spec/Mimir/ItemOwnerBatch.lagda.md",
@@ -4685,6 +4684,32 @@
       "specification_status": "behavior-defined"
     },
     {
+      "path": "crates/core/migrations/018_structured_learning.sql",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "database_effects",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/StructuredLearning.lagda.md",
+        "spec/Mimir/MigrationSchema.lagda.md",
+        "spec/Mimir/MigrationScriptBinding.lagda.md"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
+      "path": "crates/core/migrations/017_evidence_only.sql",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "database_effects",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/MigrationSchema.lagda.md",
+        "spec/Mimir/MigrationScriptBinding.lagda.md",
+        "spec/Mimir/ReviewRecord.lagda.md"
+      ],
+      "specification_status": "behavior-defined"
+    },
+    {
       "path": "crates/core/migrations/016_search_projection.sql",
       "definitions": [],
       "status": "unmapped",
@@ -7201,26 +7226,6 @@
         },
         {
           "kind": "enum",
-          "name": "ObservationSource",
-          "line": 17,
-          "specification": [
-            "Mimir.SourceSchema.Provenance"
-          ],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/LearningOperations.lagda.md",
-            "spec/Mimir/LearningSchema.lagda.md",
-            "spec/Mimir/LearningWire.lagda.md",
-            "spec/Mimir/LearningQueryProtocol.lagda.md",
-            "spec/Mimir/LearningHistoryWire.lagda.md",
-            "spec/Mimir/LearningAssessmentQueries.lagda.md",
-            "spec/Mimir/LearningContextProtocol.lagda.md",
-            "spec/Mimir/LearningPublication.lagda.md"
-          ],
-          "mapping_boundary": "Area navigation, not a per-function refinement theorem. Existing specific specification references are retained."
-        },
-        {
-          "kind": "enum",
           "name": "IndependentBasis",
           "line": 27,
           "specification": [],
@@ -7910,72 +7915,26 @@
       "specification_status": "behavior-defined-and-aggregate-checked"
     },
     {
-      "path": "crates/core/src/learning_sources.rs",
+      "path": "crates/core/src/proposal.rs",
+      "definitions": [],
+      "status": "unmapped",
+      "proof_boundary_category": "application_semantics",
+      "classification": "production-behavior",
+      "behavioral_specification": [
+        "spec/Mimir/StructuredLearning.lagda.md",
+        "spec/Mimir/LearningWire.lagda.md"
+      ],
+      "specification_status": "behavior-defined-and-aggregate-checked"
+    },
+    {
+      "path": "crates/core/src/item_review.rs",
       "definitions": [
-        {
-          "kind": "struct",
-          "name": "SourceRecord",
-          "line": 12,
-          "specification": [
-            "Mimir.SourceWire"
-          ],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/SourceSchema.lagda.md",
-            "spec/Mimir/SourceReview.lagda.md",
-            "spec/Mimir/ReviewAdmission.lagda.md"
-          ],
-          "mapping_boundary": "Area navigation, not a per-function refinement theorem. Existing specific specification references are retained."
-        },
-        {
-          "kind": "enum",
-          "name": "CoverageStatus",
-          "line": 22,
-          "specification": [],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/SourceSchema.lagda.md",
-            "spec/Mimir/SourceReview.lagda.md",
-            "spec/Mimir/ReviewAdmission.lagda.md"
-          ],
-          "mapping_boundary": "Area navigation, not a per-function refinement theorem. Existing specific specification references are retained."
-        },
-        {
-          "kind": "struct",
-          "name": "Coverage",
-          "line": 28,
-          "specification": [],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/SourceSchema.lagda.md",
-            "spec/Mimir/SourceReview.lagda.md",
-            "spec/Mimir/ReviewAdmission.lagda.md"
-          ],
-          "mapping_boundary": "Area navigation, not a per-function refinement theorem. Existing specific specification references are retained."
-        },
-        {
-          "kind": "fn",
-          "name": "validate_sources",
-          "line": 33,
-          "specification": [
-            "Mimir.SourceSchema.validateSources",
-            "Mimir.SourceSchema.validSourcesNeverRejected"
-          ],
-          "status": "behavioral-area-mapped-rust-correspondence-open",
-          "behavioral_area": [
-            "spec/Mimir/SourceSchema.lagda.md",
-            "spec/Mimir/SourceReview.lagda.md",
-            "spec/Mimir/ReviewAdmission.lagda.md"
-          ],
-          "mapping_boundary": "Area navigation, not a per-function refinement theorem. Existing specific specification references are retained."
-        },
         {
           "kind": "fn",
           "name": "validate_review",
-          "line": 56,
+          "line": 9,
           "specification": [
-            "Mimir.SourceReview.validateReviewIntegrity",
-            "Mimir.SourceReview.validReviewNeverRejected",
+            "Mimir.SourceReview.checkQuoted",
             "Mimir.LearningSchema.validateItems",
             "Mimir.ExperienceSchema.validateReviewSources"
           ],
@@ -11667,7 +11626,7 @@
         },
         {
           "kind": "fn",
-          "name": "source_coverage_is_atomic_revision_owned_and_preserves_unresolved_items",
+          "name": "supplied_items_cannot_be_ignored_and_no_change_is_not_a_review",
           "line": 1441,
           "specification": [],
           "status": "verification-or-example-not-production-behavior"
@@ -14927,7 +14886,7 @@
         "id": "experience_and_review",
         "rust_files": [
           "crates/core/src/learning.rs",
-          "crates/core/src/learning_sources.rs",
+          "crates/core/src/item_review.rs",
           "crates/core/src/store/learning.rs"
         ],
         "formal_modules": [

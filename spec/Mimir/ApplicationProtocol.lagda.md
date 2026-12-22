@@ -12,8 +12,8 @@ without a defined outcome.
 
 ## Learning handshake
 
-The service and its client speak contract version 3 and assessment model 1.
-The contract includes assigned item identities. Advertising version 2 would
+The service and its client speak contract version 4 and assessment model 1.
+The contract includes assigned item identities. Advertising version 3 would
 cause a client expecting this contract to refuse startup. Keeping the model
 version separate allows a protocol change without changing old scores.
 
@@ -100,7 +100,6 @@ import Mimir.PublicEncoding as Encoding
 import Mimir.LearningHistoryWire as Raw
 import Mimir.LearningHistory as History
 import Mimir.ExperienceSchema as X
-import Mimir.SourceSchema as Sources
 import Mimir.ReviewLedger as Ledger
 import Mimir.CandidateProvenance as Provenance
 import Data.Integer as Int
@@ -310,12 +309,12 @@ sibling. Concurrent commits belong to separate steps.
   -- Capability discovery is a pure operation: no store effect is issued and
   -- its retry leaves the observable world unchanged.
   capabilitySucceeded : Result → Set
-  capabilitySucceeded result = result ≡ capabilitiesResult (Capabilities.capabilities 3 1 true true true true)
+  capabilitySucceeded result = result ≡ capabilitiesResult (Capabilities.capabilities 5 1 true true true true)
   module Capability = Recovery Store.World ⊥ Result (λ _ → ⊤)
     (λ ()) (λ _ ()) (λ before after → before ≡ after)
     (λ _ _ → Store.World) (λ _ _ world → world) (λ _ world → world) capabilitySucceeded (λ _ → ⊤)
   module CapabilityProof = Capability.Pure
-    (λ (_ : ⊤) → capabilitiesResult (Capabilities.capabilities 3 1 true true true true))
+    (λ (_ : ⊤) → capabilitiesResult (Capabilities.capabilities 5 1 true true true true))
   capabilityOperation : Capability.Recoverable ⊤
   capabilityOperation = CapabilityProof.pure
 
@@ -521,9 +520,7 @@ requested project, then add one virtual success and one virtual failure.
     ... | nothing = false
     ... | just key = does (id ≟UUID key) B.∧ does (project ≟Text X.Experience.project e)
     classify : X.Experience → X.Outcome
-    classify e with X.Experience.provenance e
-    ... | Sources.agentReport = X.unknown
-    ... | _ = X.Experience.outcome e
+    classify = X.Experience.outcome
     outcomes = map classify (filterᵇ selected (map
       (λ r → Observation.Snapshot.experience (ExperienceRead.Row.snapshot r)) (LearningStore.World.current view)))
     good = Data.List.length (filterᵇ (λ { X.success → true ; _ → false }) outcomes)

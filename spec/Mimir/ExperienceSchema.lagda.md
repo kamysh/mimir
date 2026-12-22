@@ -33,7 +33,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Mimir.Text
 open import Mimir.Validation
 open import Mimir.Collections
-open import Mimir.SourceSchema using (Source; Provenance; SourcesValid; validateSources)
+open import Data.Nat using (ℕ; suc; _≟_)
 open import Mimir.SourceReview using (_≟Text_)
 open import Mimir.LearningCandidates using (checkNonblank)
 import Mimir.LearningSchema as Items
@@ -48,96 +48,80 @@ record Experience : Set where
     identity : UUID
     project context action : Text
     outcome : Outcome
-    provenance : Provenance
     evidence : List Text
     beliefIDs : List UUID
     patternID : Maybe UUID
     items : List Items.LearningItem
-    sources : List Source
-
-EvidenceReferences : List Source → List Text → Set
-EvidenceReferences [] evidence = ⊤
-EvidenceReferences sources@(_ ∷ _) evidence = map Source.reference sources ≡ evidence
-
-checkEvidenceReferences : ∀ sources evidence → Checked (EvidenceReferences sources evidence)
-checkEvidenceReferences [] evidence = accepted tt
-checkEvidenceReferences sources@(_ ∷ _) evidence = check
-  (fault [] missingReference "source evidence indices must correspond to source references")
-  (≡-dec _≟Text_ (map Source.reference sources) evidence)
 
 HasEvidence : List Text → Set
 HasEvidence = Any Nonblank
 
-OutcomeEvidence : Outcome → List Text → Set
-OutcomeEvidence unknown evidence = ⊤
-OutcomeEvidence success evidence = HasEvidence evidence
-OutcomeEvidence failure evidence = HasEvidence evidence
-
 checkHasEvidence : ∀ evidence → Checked (HasEvidence evidence)
-checkHasEvidence evidence = check (fault [] missingEvidence "a known outcome requires evidence")
+checkHasEvidence evidence = check (fault [] missingEvidence "provide evidence")
   (any? nonblank? evidence)
-
-checkOutcomeEvidence : ∀ outcome evidence → Checked (OutcomeEvidence outcome evidence)
-checkOutcomeEvidence unknown evidence = accepted tt
-checkOutcomeEvidence success evidence = checkHasEvidence evidence
-checkOutcomeEvidence failure evidence = checkHasEvidence evidence
 
 Valid : Experience → Set
 Valid e = Items.ItemsValid (Experience.items e) ×
-  (SourcesValid (Experience.sources e) ×
-  (EvidenceReferences (Experience.sources e) (Experience.evidence e) ×
   (Nonblank (Experience.project e) ×
   (Nonblank (Experience.context e) ×
   (Nonblank (Experience.action e) ×
-    OutcomeEvidence (Experience.outcome e) (Experience.evidence e))))))
+  Any Nonblank (Experience.evidence e))))
 
 validate : ∀ e → Checked (Valid e)
 validate e = combine (at (key "learning_items") (Items.validateItems (Experience.items e)))
-  (combine (validateSources (Experience.sources e))
-  (combine (checkEvidenceReferences (Experience.sources e) (Experience.evidence e))
   (combine (at (key "project") (checkNonblank (Experience.project e)))
   (combine (at (key "context") (checkNonblank (Experience.context e)))
   (combine (at (key "action") (checkNonblank (Experience.action e)))
-    (checkOutcomeEvidence (Experience.outcome e) (Experience.evidence e)))))))
-
-hasLegacy : Reviews.Review → Bool
-hasLegacy r with Reviews.Review.feedbacks r | Reviews.Review.links r |
-  Reviews.Review.candidateFeedbacks r | Reviews.Review.candidateLinks r
-... | [] | [] | [] | [] = false
-... | _ | _ | _ | _ = true
-
-sourceReview : Reviews.Review → Sources.Review
-sourceReview r = Sources.review (Reviews.Review.coverage r)
-  (map Items.sourceProjection (Reviews.Review.extracted r))
-  (concatMap Items.Assessment.itemIDs (Reviews.Review.assessments r)) (hasLegacy r)
-
-itemIDs : Experience → List UUID
-itemIDs e = map Items.LearningItem.identity (Experience.items e)
-
-allItemIDs : Experience → Reviews.Review → List UUID
-allItemIDs e r = itemIDs e ++ map Items.LearningItem.identity (Reviews.Review.extracted r)
-
-ReviewSourcesValid : Experience → Reviews.Review → Set
-ReviewSourcesValid e r = Items.ItemsValid (Reviews.Review.extracted r) ×
-  (Sources.ReviewIntegrity (Experience.sources e) (itemIDs e) (sourceReview r) ×
-    All (Items.SourceValid (Experience.provenance e) (Experience.sources e)
-      (Experience.evidence e) (allItemIDs e r)) (Reviews.Review.assessments r))
+    (at (key "evidence") (check (fault [] missingEvidence "describe the observation")
+      (any? nonblank? (Experience.evidence e)))))))
 
 ```
 
-When the source and the review both name extracted items, checking each list in
-isolation can miss a collision across lists. Follow `allItemIDs` into the combined
-source check. The final acceptance results establish what the validators owe inputs
-satisfying their predicates. The authenticity of a report is a separate question.
+## A decision for every item
+
+Each experience carries observations as plain text. For example, a process can
+exit successfully after running zero tests. Keep both facts in evidence. The
+judge weighs the evidence and cites its indices. A caller-selected provenance
+label cannot establish whether the test actually ran.
+
+Number supplied items first and extracted items second, starting at zero.
+The reviewer must explicitly list **exactly** the positions still unresolved
+in ascending order and explain the uncertainty in the rationale. A generic
+success message cannot silently skip a suggestion. Requiring a positive
+assessment instead would force invented support when a suggestion is untried.
 
 ```agda
+outstanding : ℕ → List UUID → List UUID → List ℕ
+outstanding n assessed [] = []
+outstanding n assessed (i ∷ rest) with Sources.idPresent i assessed
+... | true = outstanding (suc n) assessed rest
+... | false = n ∷ outstanding (suc n) assessed rest
+
+
+allItemIDs : Experience → Reviews.Review → List UUID
+allItemIDs e r = map Items.LearningItem.identity (Experience.items e ++ Reviews.Review.extracted r)
+
+expected : Experience → Reviews.Review → List ℕ
+expected e r = outstanding 0 (concatMap Items.Assessment.itemIDs (Reviews.Review.assessments r))
+  (allItemIDs e r)
+
+ReviewSourcesValid : Experience → Reviews.Review → Set
+ReviewSourcesValid e r = Reviews.Review.unresolved r ≡ expected e r ×
+  (Items.ItemsValid (Experience.items e ++ Reviews.Review.extracted r) ×
+  (All (Sources.Quoted (Experience.evidence e)) (map Items.sourceProjection (Reviews.Review.extracted r)) ×
+   All (Items.EvidenceValid (Experience.evidence e) (allItemIDs e r)) (Reviews.Review.assessments r)))
+
 validateReviewSources : ∀ e r → Checked (ReviewSourcesValid e r)
 validateReviewSources e r = combine
-  (at (key "extracted_items") (Items.validateItems (Reviews.Review.extracted r)))
-  (combine (Sources.validateReviewIntegrity (Experience.sources e) (itemIDs e) (sourceReview r))
-    (at (key "assessments") (allChecked
-      (Items.validateSource (Experience.provenance e) (Experience.sources e)
-        (Experience.evidence e) (allItemIDs e r)) (Reviews.Review.assessments r))))
+  (at (key "unresolved_items") (check (fault [] missingEvidence "account for every lesson")
+    (≡-dec _≟_ (Reviews.Review.unresolved r) (expected e r))))
+  (combine (at (key "extracted_items") (Items.validateItems (Experience.items e ++ Reviews.Review.extracted r)))
+  (combine (allChecked (Sources.checkQuoted (Experience.evidence e)) (map Items.sourceProjection (Reviews.Review.extracted r)))
+    (at (key "assessments") (allChecked (Items.validateEvidence (Experience.evidence e) (allItemIDs e r))
+      (Reviews.Review.assessments r)))))
+
+everyItemDecided : ∀ e r → ReviewSourcesValid e r → Reviews.Review.unresolved r ≡ expected e r
+everyItemDecided e r (decisions , _) = decisions
 
 validExperienceNeverRejected : ∀ e → Valid e → reported (validate e) ≡ []
 validExperienceNeverRejected e = noFalseRejection (validate e)

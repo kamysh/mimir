@@ -737,10 +737,7 @@ fn task_check(dir: &Path) -> Result<()> {
     let _cleanup = Cleanup(parent.clone());
     let pristine = parent.join("pristine");
     fs::create_dir(&pristine)?;
-    let out = run_script(
-        &dir.join("setup.sh"),
-        &[pristine.to_str().unwrap()],
-    )?;
+    let out = run_script(&dir.join("setup.sh"), &[pristine.to_str().unwrap()])?;
     if !out.status.success() {
         bail!("setup.sh failed")
     }
@@ -764,41 +761,26 @@ fn task_check(dir: &Path) -> Result<()> {
         let naive = meta["naive_fails"]
             .as_str()
             .ok_or_else(|| anyhow!("trap_avoidance requires naive_fails"))?;
-        let o = run_script(
-            &dir.join(naive),
-            &[pristine.to_str().unwrap()],
-        )?;
+        let o = run_script(&dir.join(naive), &[pristine.to_str().unwrap()])?;
         if !o.status.success() {
             bail!("naive state materialization failed")
         }
     }
-    let verify = run_script(
-        &dir.join("verify.sh"),
-        &[pristine.to_str().unwrap()],
-    )?;
+    let verify = run_script(&dir.join("verify.sh"), &[pristine.to_str().unwrap()])?;
     if verify.status.success() {
         bail!("control-fails contract violated: pristine task solves")
     }
     let fixed = parent.join("fixed");
     fs::create_dir(&fixed)?;
-    let out = run_script(
-        &dir.join("setup.sh"),
-        &[fixed.to_str().unwrap()],
-    )?;
+    let out = run_script(&dir.join("setup.sh"), &[fixed.to_str().unwrap()])?;
     if !out.status.success() {
         bail!("setup.sh failed for solution fixture")
     }
-    let out = run_script(
-        &dir.join("solution.sh"),
-        &[fixed.to_str().unwrap()],
-    )?;
+    let out = run_script(&dir.join("solution.sh"), &[fixed.to_str().unwrap()])?;
     if !out.status.success() {
         bail!("solution.sh failed")
     }
-    let out = run_script(
-        &dir.join("verify.sh"),
-        &[fixed.to_str().unwrap()],
-    )?;
+    let out = run_script(&dir.join("verify.sh"), &[fixed.to_str().unwrap()])?;
     if !out.status.success() {
         bail!("solution does not satisfy verify.sh")
     }
@@ -1376,11 +1358,7 @@ fn tripwire(paths: &[PathBuf]) -> Result<()> {
                     && Regex::new(r"p=\d").unwrap().is_match(line));
             if data {
                 found += 1;
-                println!(
-                    "{}: {}",
-                    p.display(),
-                    line.to_string()
-                )
+                println!("{}: {}", p.display(), line.to_string())
             }
         }
     }

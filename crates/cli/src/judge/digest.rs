@@ -205,7 +205,7 @@ async fn content(
     }
     let backlog: i64 = client
         .query_one(
-            "SELECT count(*) FROM mimir_experiences WHERE reviewed_revision < revision",
+            "SELECT count(*) FROM mimir_experiences WHERE reviewed_revision < COALESCE(queued_revision,revision)",
             &[],
         )
         .await?

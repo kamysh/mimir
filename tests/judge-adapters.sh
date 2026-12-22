@@ -49,11 +49,16 @@ if jq -e 'any(.tools[]; .name=="prepare_review")' <<<"$payload" >/dev/null; then
         {message:{kind:"call",name:"prepare_review",arguments_json:({
           expected_review_revision:$row.review_revision,
           review:{experience_id:$row.experience.id,experience_revision:$row.revision,
-           reviewer:"fixture",rationale:"Prepared for operator approval"}}|tojson)},following_messages:[]}' <<<"$payload")"
+           reviewer:"fixture",rationale:"Prepared for operator approval",decision:"accept",evidence_index:0,candidates:[{kind:"pattern",key:"restored",situation:"adapter check",approach:"verify after recovery"}]}}|tojson)},following_messages:[]}' <<<"$payload")"
 else
     jq -e '(.instructions|contains("changes_json")) and
+        all(.response_schema.properties.message.anyOf[]; .properties.kind.enum!=["question"]) and
+        (.example.message.changes_json|fromjson|.decision=="accept" and .evidence_index==0) and
         any(.response_schema.properties.message.anyOf[]; .properties.kind.enum==["review"])' <<<"$payload" >/dev/null
-    reply='{"message":{"kind":"review","rationale":"Fixture review of isolated observation","changes_json":"{}"},"following_messages":[]}'
+    reply='{"message":{"kind":"review","rationale":"Fixture review of isolated observation","changes_json":"{\"decision\":\"accept\",\"evidence_index\":0,\"candidates\":[{\"kind\":\"pattern\",\"key\":\"adapter\",\"situation\":\"adapter check\",\"approach\":\"verify the result\"}]}"},"following_messages":[]}'
+fi
+if [[ ${MIMIR_JUDGE_FIXTURE_MODE:-} == discard ]]; then
+    reply='{"message":{"kind":"review","rationale":"No independent observation","changes_json":"{\"decision\":\"reject\"}"},"following_messages":[]}'
 fi
 if [[ "$kind" == claude ]]; then
     jq -cn --argjson reply "$reply" '{is_error:false,structured_output:$reply}'
@@ -117,7 +122,7 @@ trap cleanup_current EXIT
 seed() {
     local config="$1" project="$2"
     local args
-    args="$(jq -cn --arg project "$project" '{expected_revision:0,experience:{project:$project,context:"adapter fixture",action:"inspect result",outcome:"success",source:"tool_result",evidence:["disposable test observation"]}}')"
+    args="$(jq -cn --arg case "$(uuidgen)" --arg project "$project" '{expected_revision:0,experience:{project:$project,problem:"adapter fixture",conditions:[$case],decision:"inspect result",reasoning:"detect empty runs",expectation:"one result",observation:"one result",outcome:"success",lesson:"verify the result",applicability:"adapter check",evidence:[{type:"verification",property:"result count",method:"inspect output",expected:"1",actual:"1"}]}}')"
     call_tool "$config" record_experience "$args" | jq -er 'select(.revision == 1) | .experience.id'
 }
 
@@ -152,8 +157,8 @@ for kind in claude-code codex command; do
     start_server "$kind" "$config"
     args=$(jq -nc --arg id "$id" '{id:$id}')
     for ((i=0; i<1200; i++)); do
-        history=$(call_tool "$config" experience_history "$args")
-        if jq -e '.reviews[0].payload.reviewer == "mimir-judge"' <<< "$history" >/dev/null; then
+        history=$(call_tool "$config" get_learning_review "$args")
+        if jq -e '.reviewed_revision == .revision and .review_revision == 1 and .review.decision == "accept" and .review.candidates[0].approach == "verify the result"' <<< "$history" >/dev/null; then
             break
         fi
         kill -0 "$server_pid"
@@ -164,6 +169,20 @@ for kind in claude-code codex command; do
     call_tool "$config" delete_project "$(jq -nc --arg project "$project" '{project:$project}')" >/dev/null
     current_project=
 done
+
+project="discard-$(uuidgen)"
+config="$base/discard.toml"
+current_config="$config"
+current_project="$project"
+make_config command "$project" "$config" "$base/bin/custom"
+id=$(seed "$config" "$project")
+export MIMIR_JUDGE_FIXTURE_MODE=discard
+start_server discard "$config"
+wait_for_report discard '.status == "complete" and .confirmed == 1 and .unavailable == 0'
+stop_server
+unset MIMIR_JUDGE_FIXTURE_MODE
+call_tool "$config" pending_experiences "$(jq -nc --arg project "$project" '{project:$project}')" | jq -e 'length == 0'
+current_project=
 
 for mode in crash malformed oversized slow fork 'done'; do
     project="step6-${mode}-$(uuidgen)"

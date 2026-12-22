@@ -44,7 +44,7 @@ def inspect(doc):
         text.close()
         check(lines, f"Blank page {n}")
         if n > 1:
-            check(lines[0].startswith("MIMIR / 4.0.0"), f"Header on page {n}")
+            check(lines[0].startswith("MIMIR / 5.0.0"), f"Header on page {n}")
             check(lines[-1].endswith(f"INDEX {n}"), f"Footer on page {n}")
             pages[n] = "\n".join(lines[1:-1])
         for obj in page.get_objects(filter=[pdf.raw.FPDF_PAGEOBJ_TEXT]):

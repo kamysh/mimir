@@ -260,7 +260,8 @@ async fn scoped_tool(
             // Source validation needs PostgreSQL-assigned item IDs and resolved
             // assessment keys. The service performs it after allocation, inside
             // the review transaction; the judge forwards the raw keyed input.
-            args["review"] = serde_json::to_value(model_review(selected, &args, "mimir-judge")?)?;
+            let checked = model_review(selected, &args, "mimir-judge")?;
+            args["review"]["reviewer"] = json!(checked.reviewer);
         }
         "query_relevant" | "query_learning_context" | "query_document" | "get_contradictions" => {
             input_ensure!(
@@ -972,6 +973,7 @@ async fn run_inner<B: Backend + ?Sized>(
         });
     }
     let mut any_failed = false;
+    let mut discarded = std::collections::HashSet::new();
     for selected in &batch {
         backend.restart();
         let mut failed = false;
@@ -1519,6 +1521,14 @@ async fn run_inner<B: Backend + ?Sized>(
                                 repair_explanation = message.to_owned();
                                 last_rejection = Some((name.clone(), detail, None));
                             }
+                            if name == "review_experience"
+                                && !correction
+                                && value["discarded"] == true
+                            {
+                                discarded.insert(selected.experience.id);
+                                confirmed_review = true;
+                                break;
+                            }
                             last = Some(if !super::window::evidence(&name, &value) {
                                 value
                             } else {
@@ -1631,8 +1641,11 @@ async fn run_inner<B: Backend + ?Sized>(
                             if let (true, Some(arguments), Some(fault)) =
                                 (is_undeclared, submitted_review.as_ref(), fault)
                             {
-                                corrected_draft =
-                                    repair::correct_pattern_assessments(arguments, fault);
+                                corrected_draft = repair::correct_pattern_assessments(
+                                    &selected.experience.learning_items,
+                                    arguments,
+                                    fault,
+                                );
                             }
                             let is_graph_scope =
                                 matches!(name.as_str(), "explain_belief" | "query_intervention")
@@ -1879,6 +1892,13 @@ async fn run_inner<B: Backend + ?Sized>(
         }
     }
     for selected in &batch {
+        // Deletion is the intended final state. Only a positive transaction
+        // receipt confirms it. An arbitrary missing row is never confirmation.
+        if discarded.contains(&selected.experience.id) {
+            attempts.remove(&selected.experience.id);
+            report.confirmed += 1;
+            continue;
+        }
         match observe(&mut client, selected).await {
             Ok(outcome @ ("confirmed" | "corrected")) => {
                 let awaiting_answer = outcome == "confirmed"
@@ -2047,7 +2067,7 @@ mod tests {
     use isolation::SeedLegacyBeliefs;
     use mimir_core::{
         config::Config,
-        learning::{Experience, ObservationSource, Outcome},
+        learning::{Experience, Outcome},
         MimirService,
     };
     use mimir_notifications::config::{Auth, EmailConfig, Tls};
@@ -2473,13 +2493,7 @@ mod tests {
         let selected: ExperienceState = serde_json::from_value(json!({
             "experience": {
                 "id": id, "project": "judge-retry-fixture", "context": "fixture observation",
-                "action": "review the suggestion", "outcome": "unknown", "source": "user_feedback",
-                "evidence": ["fixture-source"],
-                "source_records": [{
-                    "source_ref": "fixture-source", "actor": "user", "provenance": "user_feedback",
-                    "text": "Try a smaller batch."
-                }]
-            },
+                "evidence":["Try a smaller batch."],"action": "review the suggestion", "outcome": "unknown", },
             "revision": 1, "review_revision": 0, "reviewed_revision": 0
         }))
         .unwrap();
@@ -2490,8 +2504,7 @@ mod tests {
                 "rationale": "review the recorded suggestion",
                 "candidates": [{"kind": "belief", "key": "lesson", "content": "A smaller batch may help."}],
                 "extracted_items": [{
-                    "key": "smaller-batch", "kind": "suggestion", "source_ref": "fixture-source",
-                    "actor": "user", "statement": "Try a smaller batch.", "conditions": "fixture observation"
+                    "key": "smaller-batch", "kind": "suggestion", "actor": "user", "statement": "Try a smaller batch.", "conditions": "fixture observation"
                 }],
                 "assessments": [{
                     "target": {"candidate_key": "lesson"}, "scope": "fixture", "rubric": "fixture",
@@ -2499,7 +2512,7 @@ mod tests {
                     "usefulness": {"value": null, "weight": 0},
                     "evidence_indices": [0], "item_keys": ["smaller-batch"], "rationale": "not tried yet"
                 }],
-                "source_coverage": [{"source_ref": "fixture-source", "status": "complete", "reason": "suggestion extracted"}]
+
             }
         });
         let mut client = Client::start(
@@ -2933,12 +2946,11 @@ mod tests {
                 context: "test incident".into(),
                 action: "checked result".into(),
                 outcome: Outcome::Success,
-                source: ObservationSource::ToolResult,
                 evidence: vec!["isolated test receipt".into()],
                 belief_ids: vec![],
                 pattern_id: None,
+                proposal: None,
                 learning_items: vec![],
-                source_records: vec![],
             };
             let id = service
                 .create_experience(&experience.with_identity(()))
@@ -3041,12 +3053,11 @@ mod tests {
             context: "test incident".into(),
             action: "checked result".into(),
             outcome: Outcome::Success,
-            source: ObservationSource::ToolResult,
             evidence: vec!["isolated test receipt".into()],
             belief_ids: vec![],
             pattern_id: None,
+            proposal: None,
             learning_items: vec![],
-            source_records: vec![],
         };
         let e = make_experience();
         let e = service
@@ -3086,7 +3097,8 @@ mod tests {
         let committed = service.get_experience(e.id).await.unwrap().unwrap();
         assert_eq!(committed.reviewed_revision, 1);
         let history = service.experience_history(e.id).await.unwrap();
-        assert_eq!(history["reviews"][0]["payload"]["reviewer"], "mimir-judge");
+        assert_eq!(history["reviews"], json!([]));
+        assert_eq!(committed.review_revision, 1);
         let mut fake = Fake {
             mode: Mode::Review,
             calls: 0,
@@ -3153,7 +3165,9 @@ mod tests {
                 candidate_links: vec![],
                 assessments: vec![],
                 extracted_items: vec![],
-                source_coverage: vec![],
+                decision: None,
+                evidence_index: None,
+                unresolved_items: vec![],
             };
             service
                 .review_experience(&review, latest.review_revision)

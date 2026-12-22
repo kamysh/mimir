@@ -65,12 +65,11 @@ fn experience(project: &str) -> Experience {
         context: "keyboard session lifecycle".into(),
         action: "restart stale process".into(),
         outcome: Outcome::Success,
-        source: ObservationSource::ToolResult,
         evidence: vec!["test receipt: new process loaded changed configuration".into()],
         belief_ids: vec![],
         pattern_id: None,
+        proposal: None,
         learning_items: vec![],
-        source_records: vec![],
     }
 }
 
@@ -220,7 +219,9 @@ fn review(e: &Experience) -> Review {
         candidate_links: vec![],
         assessments: vec![],
         extracted_items: vec![],
-        source_coverage: vec![],
+        decision: None,
+        evidence_index: None,
+        unresolved_items: vec![],
     }
 }
 
@@ -236,7 +237,6 @@ async fn typed_assessments_replace_retract_and_preserve_legacy_probability() {
         id: None,
         key: Some("duration-estimate".into()),
         kind: ItemKind::Estimate,
-        source_ref: "task/event/1#span0".into(),
         actor: "worker".into(),
         statement: "complete within 30 minutes".into(),
         conditions: "fixed scope".into(),
@@ -467,20 +467,18 @@ async fn offline_learning_scenario_matrix() {
         .await
         .unwrap();
     let lesson = "For a stale keyboard indicator, restart the layout process after checking its loaded configuration";
-    let capture =
-        |tag: &str, outcome: Outcome, source: ObservationSource, evidence: &str| Experience {
-            id: Uuid::new_v4(),
-            project: project.clone(),
-            context: format!("{tag}: stale keyboard indicator"),
-            action: "restart layout process".into(),
-            outcome,
-            source,
-            evidence: vec![evidence.into()],
-            belief_ids: vec![],
-            pattern_id: None,
-            learning_items: vec![],
-            source_records: vec![],
-        };
+    let capture = |tag: &str, outcome: Outcome, evidence: &str| Experience {
+        id: Uuid::new_v4(),
+        project: project.clone(),
+        context: format!("{tag}: stale keyboard indicator"),
+        action: "restart layout process".into(),
+        outcome,
+        evidence: vec![evidence.into()],
+        belief_ids: vec![],
+        pattern_id: None,
+        proposal: None,
+        learning_items: vec![],
+    };
     let layout_source = indexed_passage(&project, lesson).await;
     let assess = |e: &Experience, verdict: Option<Verdict>| {
         let mut r = review(e);
@@ -507,7 +505,6 @@ async fn offline_learning_scenario_matrix() {
     let success = capture(
         "success",
         Outcome::Success,
-        ObservationSource::ToolResult,
         "Observed process ID changed and the indicator loaded the new layout",
     );
     let initial = svc
@@ -578,30 +575,27 @@ async fn offline_learning_scenario_matrix() {
 
     // Failure, unknown outcome, and a confounded apparent success are different
     // evidence classes. The last two must not become positive causal feedback.
-    for (tag, outcome, source, evidence, verdict) in [
+    for (tag, outcome, evidence, verdict) in [
         (
             "failure",
             Outcome::Failure,
-            ObservationSource::ToolResult,
             "Observed restart did not change the indicator",
             Some(Verdict::Defeat),
         ),
         (
             "unknown",
             Outcome::Unknown,
-            ObservationSource::AgentReport,
             "Agent guessed the restart worked; no result was observed",
             None,
         ),
         (
             "confounded",
             Outcome::Success,
-            ObservationSource::UserFeedback,
             "User saw an update after restart and simultaneous RDP reconnect; cause unresolved",
             None,
         ),
     ] {
-        let e = capture(tag, outcome, source, evidence);
+        let e = capture(tag, outcome, evidence);
         let e = svc
             .create_experience(&e.clone().with_identity(()))
             .await
@@ -622,8 +616,8 @@ async fn offline_learning_scenario_matrix() {
                 .unwrap()
                 .unwrap()
                 .experience
-                .source,
-            source
+                .evidence,
+            vec![evidence]
         );
         assert!(
             svc.query_intervention(id, 1.0).await.unwrap().is_empty(),
@@ -636,7 +630,6 @@ async fn offline_learning_scenario_matrix() {
     let corrected = capture(
         "correction",
         Outcome::Success,
-        ObservationSource::UserFeedback,
         "User initially reported the indicator changed",
     );
     let mut corrected = svc
@@ -674,12 +667,7 @@ async fn offline_learning_scenario_matrix() {
 
     // Cross-project feedback cannot acknowledge the queued source or mutate
     // the foreign belief, even when supplied with a valid source revision.
-    let cross = capture(
-        "cross-scope",
-        Outcome::Success,
-        ObservationSource::ToolResult,
-        "Observed local result",
-    );
+    let cross = capture("cross-scope", Outcome::Success, "Observed local result");
     let cross = svc
         .create_experience(&cross.clone().with_identity(()))
         .await
@@ -1437,7 +1425,7 @@ async fn scoped_pattern_outcomes_replace_instead_of_accumulate() {
     assert_eq!(context.patterns[0].observed_success_probability, 1.0 / 3.0);
     let mut report = experience(&project);
     report.pattern_id = Some(p.id);
-    report.source = ObservationSource::AgentReport;
+    report.outcome = Outcome::Unknown;
     svc.create_experience(&report.clone().with_identity(()))
         .await
         .unwrap();
@@ -1612,178 +1600,117 @@ async fn contradiction_review_changes_detection_without_triggering_evidence_prop
 }
 
 #[tokio::test]
-async fn source_coverage_is_atomic_revision_owned_and_preserves_unresolved_items() {
-    use mimir_core::{
-        assessment::{ItemKind, LearningItem},
-        learning_sources::{Coverage, CoverageStatus, SourceRecord},
-    };
+async fn supplied_items_cannot_be_ignored_and_no_change_is_not_a_review() {
+    use mimir_core::assessment::{ItemKind, LearningItem};
     let svc = service().await;
-    let mut e = experience(&format!("sources-{}", Uuid::new_v4()));
-    e.source = ObservationSource::AgentReport;
-    e.outcome = Outcome::Unknown;
-    e.source_records = vec![SourceRecord {
-        recorded_at: None,
-        source_ref: "event/1".into(),
+    let mut input = experience(&format!("items-{}", Uuid::new_v4()));
+    input.evidence = vec!["Check first. Retry later.".into()];
+    input.learning_items.push(LearningItem {
+        id: None,
+        key: Some("check".into()),
+        kind: ItemKind::Suggestion,
         actor: "agent".into(),
-        provenance: ObservationSource::AgentReport,
-        text: "I suggest testing first. Estimate: 30 minutes.".into(),
-    }];
-    e.evidence = vec!["event/1".into()];
-    let mut e = svc
-        .create_experience(&e.clone().with_identity(()))
+        statement: "Check first.".into(),
+        conditions: "pending".into(),
+        predictions: vec![],
+    });
+    let e = svc
+        .create_experience(&input.with_identity(()))
         .await
         .unwrap()
         .experience;
     let mut r = review(&e);
-    assert!(
-        svc.review_experience(&r, 0).await.is_err(),
-        "legacy reviewer must not silently skip source extraction"
-    );
-    let item = LearningItem {
-        id: None,
-        key: Some("testing-suggestion".into()),
-        kind: ItemKind::Suggestion,
-        source_ref: "event/1".into(),
-        actor: "agent".into(),
-        statement: "I suggest testing first.".into(),
-        conditions: "untried".into(),
-        predictions: vec![],
-    };
-    r.extracted_items.push(item.clone());
-    let mut legacy = r.clone();
-    legacy.feedback.push(Feedback {
-        belief_id: Uuid::new_v4(),
-        verdict: Verdict::Support,
-        weight: 1.0,
-    });
-    // Supply coverage so the rejection specifically concerns legacy evidence.
-    legacy.source_coverage.push(Coverage {
-        source_ref: "event/1".into(),
-        status: CoverageStatus::Unresolved,
-        reason: "pending".into(),
-    });
-    assert!(svc
-        .review_experience(&legacy, 0)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("source reviews use typed"));
-
-    r.source_coverage.push(Coverage {
-        source_ref: "event/1".into(),
-        status: CoverageStatus::Complete,
-        reason: "extracted suggestion".into(),
-    });
-    assert!(
-        svc.review_experience(&r, 0).await.is_err(),
-        "complete item needs an assessment"
-    );
-    r.source_coverage[0].status = CoverageStatus::Unresolved;
-    r.source_coverage[0].reason = "Suggestion is untried; estimate still needs analysis".into();
-    let first = svc.review_experience(&r, 0).await.unwrap();
-    assert_eq!(first.review_revision, 1);
+    for wrong in [vec![], vec![1], vec![0, 0]] {
+        r.unresolved_items = wrong;
+        assert!(svc.review_experience(&r, 0).await.is_err());
+        assert_eq!(
+            svc.get_experience(e.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .reviewed_revision,
+            0
+        );
+    }
+    r.unresolved_items = vec![0];
+    for expected in [0, 0, 1] {
+        let ack = svc.review_experience(&r, expected).await.unwrap();
+        assert_eq!((ack.review_revision, ack.reviewed_revision), (1, 1));
+    }
+    let status = svc.learning_review(e.id).await.unwrap();
+    assert_eq!(status["unresolved_items"], serde_json::json!([0]));
+    assert!(status["review"].is_null());
+    let db = item_database_client().await;
     assert_eq!(
-        svc.review_experience(&r, 0).await.unwrap().review_revision,
+        db.query_one(
+            "SELECT count(*) FROM mimir_review_versions WHERE experience_id=$1",
+            &[&e.id]
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    let mut extra = e.learning_items[0].clone();
+    extra.id = None;
+    extra.key = Some("retry".into());
+    extra.statement = "Invented".into();
+    r.extracted_items.push(extra);
+    r.unresolved_items = vec![0, 1];
+    assert!(svc.review_experience(&r, 1).await.is_err());
+    r.extracted_items[0].statement = "Retry later.".into();
+    r.unresolved_items.reverse();
+    assert!(svc.review_experience(&r, 1).await.is_err());
+    r.unresolved_items.reverse();
+    let first = svc.review_experience(&r, 1).await.unwrap();
+    let second = svc.review_experience(&r, 1).await.unwrap();
+    assert_eq!(first.item_ids, second.item_ids);
+    r.extracted_items.clear();
+    r.unresolved_items = vec![0];
+    assert!(svc.review_experience(&r, 2).await.is_err());
+    let mut corrected = e.clone();
+    corrected.evidence = vec!["Check first. No retry needed.".into()];
+    svc.record_experience(&corrected, 1).await.unwrap();
+    assert!(svc.review_experience(&r, 2).await.is_err());
+    r.experience_revision = 2;
+    let updated = svc.review_experience(&r, 2).await.unwrap();
+    assert_eq!(updated.reviewed_revision, 2);
+    assert_eq!(
+        svc.experience_history(e.id).await.unwrap()["reviews"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
-    let receipt = svc.learning_review(e.id).await.unwrap();
-    assert_eq!(
-        receipt["review"]["source_coverage"][0]["status"],
-        "unresolved"
-    );
-    assert!(
-        !svc.pending_experiences(Some(&e.project), 10)
-            .await
-            .unwrap()
-            .iter()
-            .any(|s| s.experience.id == e.id),
-        "unresolved review must not hot-loop unchanged evidence"
-    );
-    let mut changed = e.clone();
-    changed.source_records[0].text = "Rewritten original".into();
-    assert!(svc.record_experience(&changed, 1).await.is_err());
-    e.source_records.push(SourceRecord {
-        recorded_at: None,
-        source_ref: "correction/1".into(),
-        actor: "human".into(),
-        provenance: ObservationSource::UserFeedback,
-        text: "Testing was not attempted; actual duration unknown".into(),
-    });
-    e.evidence.push("correction/1".into());
-    svc.record_experience(&e, 1).await.unwrap();
-    assert!(svc.learning_review(e.id).await.unwrap()["review"].is_null());
-    assert!(svc.review_experience(&r, 1).await.is_err());
-    r.experience_revision = 2;
-    r.source_coverage.push(Coverage {
-        source_ref: "correction/1".into(),
-        status: CoverageStatus::Complete,
-        reason: "No additional decision, suggestion or estimate".into(),
-    });
-    let mut omitted = r.clone();
-    omitted.extracted_items.clear();
-    assert!(
-        svc.review_experience(&omitted, 1).await.is_err(),
-        "correction cannot discard extracted item"
-    );
-    let mut invented = r.clone();
-    invented.extracted_items[0].statement = "Never said".into();
-    assert!(svc.review_experience(&invented, 1).await.is_err());
-    svc.review_experience(&r, 1).await.unwrap();
-    assert_eq!(
-        svc.learning_review(e.id).await.unwrap()["review"]["extracted_items"][0]["id"],
-        first.item_ids["testing-suggestion"].to_string()
-    );
+    svc.delete_project(&e.project).await.unwrap();
 }
 
 #[tokio::test]
-async fn complete_large_source_review_is_stored_and_read_back_without_caps() {
-    use mimir_core::{
-        assessment::{ItemKind, LearningItem},
-        learning_sources::{Coverage, CoverageStatus, SourceRecord},
-    };
+async fn complete_large_review_is_stored_and_read_back_without_caps() {
+    use mimir_core::assessment::{ItemKind, LearningItem};
     let svc = service().await;
-    let mut e = experience(&format!("large-review-{}", Uuid::new_v4()));
-    e.source = ObservationSource::AgentReport;
-    e.outcome = Outcome::Unknown;
-    e.source_records = (0..65)
-        .map(|n| SourceRecord {
-            recorded_at: None,
-            source_ref: format!("source-{n}"),
-            actor: "fixture".into(),
-            provenance: ObservationSource::AgentReport,
-            text: format!("Recommendation {n}: {}", "source text ".repeat(1200)),
-        })
-        .collect();
-    e.evidence = e
-        .source_records
-        .iter()
-        .map(|s| s.source_ref.clone())
+    let mut input = experience(&format!("large-review-{}", Uuid::new_v4()));
+    input.outcome = Outcome::Unknown;
+    input.evidence = (0..65)
+        .map(|n| format!("Recommendation {n}: {}", "detail ".repeat(1200)))
         .collect();
     let e = svc
-        .create_experience(&e.clone().with_identity(()))
+        .create_experience(&input.with_identity(()))
         .await
         .unwrap()
         .experience;
     let mut r = review(&e);
-    r.source_coverage = e
-        .source_records
-        .iter()
-        .map(|s| Coverage {
-            source_ref: s.source_ref.clone(),
-            status: CoverageStatus::Unresolved,
-            reason: "No independent outcome evidence".into(),
-        })
-        .collect();
+    r.unresolved_items = (0..65).collect();
     r.extracted_items = e
-        .source_records
+        .evidence
         .iter()
-        .map(|s| LearningItem {
+        .enumerate()
+        .map(|(n, text)| LearningItem {
             id: None,
-            key: Some(s.source_ref.clone()),
+            key: Some(format!("item-{n}")),
             kind: ItemKind::Suggestion,
-            source_ref: s.source_ref.clone(),
-            actor: s.actor.clone(),
-            statement: s.text.clone(),
+            actor: "fixture".into(),
+            statement: text.clone(),
             conditions: "Untried suggestion".into(),
             predictions: vec![],
         })
@@ -1812,18 +1739,9 @@ async fn item_database_client() -> tokio_postgres::Client {
 }
 
 async fn postgres_item_fixture(svc: &MimirService, project: &str) -> (Experience, Review) {
-    use mimir_core::learning_sources::SourceRecord;
     let mut e = experience(project);
     e.outcome = Outcome::Unknown;
-    e.source = ObservationSource::AgentReport;
-    e.evidence = vec!["event/1".into()];
-    e.source_records = vec![SourceRecord {
-        source_ref: "event/1".into(),
-        actor: "agent".into(),
-        provenance: ObservationSource::AgentReport,
-        text: "I estimate 30 minutes.".into(),
-        recorded_at: None,
-    }];
+    e.evidence = vec!["I estimate 30 minutes.".into()];
     let e = svc
         .create_experience(&e.clone().with_identity(()))
         .await
@@ -1833,13 +1751,12 @@ async fn postgres_item_fixture(svc: &MimirService, project: &str) -> (Experience
     let r = serde_json::from_value(serde_json::json!({
         "experience_id":e.id,"experience_revision":1,"reviewer":"postgres-item-fixture",
         "rationale":"Retain an estimate without inventing observed correctness",
-        "extracted_items":[{"key":"estimate-1","kind":"estimate","source_ref":"event/1",
+        "extracted_items":[{"key":"estimate-1","kind":"estimate",
             "actor":"agent","statement":"I estimate 30 minutes.","conditions":"Unobserved"}],
         "candidates":[{"kind":"belief","key":"lesson","content":"An estimate needs outcome evidence","supporting_passage_id":passage}],
         "assessments":[{"target":{"candidate_key":"lesson"},"scope":"task","rubric":"observed-outcome",
             "correctness":{"value":null,"weight":0},"usefulness":{"value":null,"weight":0},
             "evidence_indices":[0],"item_keys":["estimate-1"],"rationale":"Outcome absent"}],
-        "source_coverage":[{"source_ref":"event/1","status":"complete","reason":"Retained the estimate"}]
     })).unwrap();
     (e, r)
 }
@@ -1934,35 +1851,6 @@ async fn postgres_item_ids_roll_back_allocations_and_reject_invented_uuids() {
         0
     );
     r.extracted_items[0].statement = "I estimate 30 minutes.".into();
-    r.extracted_items[0].actor = "nested-speaker".into();
-    let rejected = svc.review_experience(&r, 0).await.unwrap_err();
-    let refusal = rejected
-        .downcast_ref::<mimir_core::validation::Refusal>()
-        .unwrap();
-    assert_eq!(refusal.fault.code, mimir_core::validation::Code::WrongActor);
-    assert_eq!(
-        refusal.fault.path,
-        vec![
-            mimir_core::validation::Segment::Key("extracted_items".into()),
-            mimir_core::validation::Segment::Index(0),
-            mimir_core::validation::Segment::Key("actor".into())
-        ]
-    );
-    assert!(refusal.fault.message.contains("estimate-1"));
-    assert!(refusal.fault.message.contains("expected \"agent\""));
-    let count: i64 = client
-        .query_one(
-            "SELECT count(*) FROM mimir_learning_item_owners WHERE experience_id=$1",
-            &[&e.id],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(
-        count, 0,
-        "actor refusal must roll back PostgreSQL allocation"
-    );
-    r.extracted_items[0].actor = "agent".into();
     r.assessments[0].item_keys.push("missing-key".into());
     assert!(svc.review_experience(&r, 0).await.is_err());
     let count: i64 = client
@@ -2018,7 +1906,6 @@ async fn postgres_item_ids_record_and_correct_experiences_without_reallocation()
         id: None,
         key: Some("estimate-1".into()),
         kind: ItemKind::Estimate,
-        source_ref: "task/1".into(),
         actor: "agent".into(),
         statement: "30 minutes".into(),
         conditions: "Pending".into(),

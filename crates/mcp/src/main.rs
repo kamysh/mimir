@@ -231,21 +231,118 @@ mod admission_tests {
     const ID: &str = "41727370-8047-4e99-91dd-7955a1485bf0";
 
     fn review_args() -> Value {
-        json!({"review":{"experience_id":ID,"experience_revision":1,"reviewer":"reader","rationale":"observed"},
+        json!({"review":{"experience_id":ID,"experience_revision":1,"reviewer":"reader","decision":"accept","evidence_index":0,"rationale":"observed"},
             "expected_review_revision":0})
+    }
+
+    fn proposal() -> Value {
+        json!({"project":"p","problem":"empty runs","conditions":["filter"],"decision":"inspect","reasoning":"check coverage","expectation":"one","observation":"none","outcome":"failure","lesson":"check count","applicability":"CI","evidence":[{"type":"verification","property":"count","method":"log","expected":"1","actual":"0"}]})
+    }
+
+    #[test]
+    fn all_six_evidence_shapes_require_each_named_field() {
+        let examples = [
+            json!({"type":"measurement","metric":"latency","unit":"ms","value":0.25,"conditions":"warm"}),
+            json!({"type":"comparison","metric":"latency","unit":"ms","baseline":20,"result":14,"conditions":"warm"}),
+            json!({"type":"verification","property":"population","method":"count","expected":"3","actual":"3"}),
+            json!({"type":"failure","operation":"open","error":"not found","diagnostic":"missing file"}),
+            json!({"type":"user_feedback","decision":"show output","feedback":"suppress it"}),
+            json!({"type":"counterexample","claim":"always ordered","conditions":"ties","observation":"shuffled"}),
+        ];
+        let mut args = json!({"experience":proposal(),"expected_revision":0});
+        for example in examples {
+            args["experience"]["evidence"] = json!([example]);
+            admit_tool_arguments("record_experience", &args).unwrap();
+            for field in example.as_object().unwrap().keys() {
+                let mut missing = args.clone();
+                missing["experience"]["evidence"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                assert!(
+                    admit_tool_arguments("record_experience", &missing).is_err(),
+                    "accepted missing {field}"
+                );
+                let mut blank = args.clone();
+                blank["experience"]["evidence"][0][field] = json!("   ");
+                assert!(
+                    admit_tool_arguments("record_experience", &blank).is_err(),
+                    "accepted blank {field}"
+                );
+            }
+            args["experience"]["evidence"] = json!([example, example]);
+            assert!(admit_tool_arguments("record_experience", &args).is_err());
+        }
+    }
+
+    #[test]
+    fn a_final_decision_cannot_hide_an_empty_or_conflicting_action() {
+        let mut args = review_args();
+        for decision in ["accept", "confirm", "contradict", "reject", "duplicate"] {
+            args["review"]["decision"] = json!(decision);
+            assert!(admit_tool_arguments("review_experience", &args).is_err());
+        }
+        args["review"]
+            .as_object_mut()
+            .unwrap()
+            .remove("evidence_index");
+        admit_tool_arguments("review_experience", &args).unwrap();
+        args["review"]["feedback"] = json!([{"belief_id":ID,"weight":0.5,"verdict":"support"}]);
+        assert!(admit_tool_arguments("review_experience", &args).is_err());
+        args["review"]["decision"] = json!("contradict");
+        args["review"]["evidence_index"] = json!(0);
+        assert!(admit_tool_arguments("review_experience", &args).is_err());
+        args["review"]["feedback"][0]["verdict"] = json!("defeat");
+        admit_tool_arguments("review_experience", &args).unwrap();
+    }
+
+    #[test]
+    fn structured_contract_rejects_superseded_fields() {
+        let args = json!({"expected_revision":0,"experience":proposal()});
+        admit_tool_arguments("record_experience", &args).unwrap();
+        for (name, value) in [
+            ("source", json!("agent_report")),
+            ("outcome", json!("unknown")),
+            ("lesson", json!(" ")),
+            ("conditions", json!([])),
+            (
+                "evidence",
+                json!([{"type":"verification","property":"count"}]),
+            ),
+            (
+                "evidence",
+                json!([{"type":"measurement","value":"1","metric":"time","unit":"ms","conditions":"idle"}]),
+            ),
+            ("source_records", json!([])),
+            ("evidence", json!([])),
+            ("evidence", json!([" "])),
+        ] {
+            let mut bad = args.clone();
+            bad["experience"][name] = value;
+            assert!(
+                admit_tool_arguments("record_experience", &bad).is_err(),
+                "{name} accepted"
+            );
+        }
+        let mut review = review_args();
+        review["review"]["source_coverage"] = json!([]);
+        assert!(admit_tool_arguments("review_experience", &review).is_err());
+        let mut bad = args;
+        bad["experience"]["learning_items"] = json!([{"kind":"decision","key":"one","actor":"user","statement":"run","conditions":"now","source_ref":"unused"}]);
+        assert!(admit_tool_arguments("record_experience", &bad).is_err());
     }
 
     #[test]
     fn revisions_must_fit_and_leave_room_to_advance_before_dispatch() {
         use mimir_core::validation::{Code, Segment};
-        let experience = json!({"id": ID,"project":"p","context":"c","action":"a","outcome":"success",
-            "source":"tool_result","evidence":["e"]});
+        let mut experience = proposal();
+        experience["id"] = json!(ID);
         for (tool, field, mut args) in [
-            (
-                "review_experience",
-                "expected_review_revision",
-                review_args(),
-            ),
+            ("review_experience", "expected_review_revision", {
+                let mut valid = review_args();
+                valid["review"]["candidates"] = json!([{"kind":"pattern","key":"filter","situation":"CI","approach":"verify the count"}]);
+                valid
+            }),
             (
                 "record_experience",
                 "expected_revision",
@@ -344,6 +441,14 @@ mod admission_tests {
             {"kind":"belief","key":"lesson","content":"claim","memory_type":"Fact"}
         ]);
         // Only the service can distinguish a new belief from an existing key.
+        assert!(
+            admit_tool_arguments("review_experience", &args).is_err(),
+            "two candidates are never one decision"
+        );
+        args["review"]["candidates"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
         admit_tool_arguments("review_experience", &args).unwrap();
         args.as_object_mut()
             .unwrap()
@@ -354,7 +459,7 @@ mod admission_tests {
             [Segment::Key("expected_review_revision".into())]
         );
         for value in [Value::Null, json!("invalid")] {
-            args["review"]["candidates"][1]["supporting_passage_id"] = value;
+            args["review"]["candidates"][0]["supporting_passage_id"] = value;
             let invalid = refusal("review_experience", args.clone());
             assert_eq!(invalid.code, Code::MalformedInput);
             assert_eq!(
@@ -362,7 +467,7 @@ mod admission_tests {
                 [
                     Segment::Key("review".into()),
                     Segment::Key("candidates".into()),
-                    Segment::Index(1),
+                    Segment::Index(0),
                     Segment::Key("supporting_passage_id".into())
                 ]
             );
@@ -446,7 +551,7 @@ mod admission_tests {
         use mimir_core::validation::{Refusal, Segment};
         let id = "00000000-0000-4000-8000-000000000001";
         let args = json!({"expected_review_revision":0, "review":{
-            "experience_id":id,"experience_revision":1,"reviewer":"reader","rationale":"observed",
+            "experience_id":id,"experience_revision":1,"reviewer":"reader","decision":"accept","evidence_index":0,"rationale":"observed",
             "feedback":[{"belief_id":id,"verdict":"support","weight":1.0},[id,"support",1.0]]
         }});
         let error = admit_tool_arguments("review_experience", &args).unwrap_err();
@@ -634,26 +739,21 @@ mod admission_tests {
     }
 
     #[test]
-    fn assessment_reads_rationale_before_item_keys() {
-        use mimir_core::validation::Segment::{Index, Key};
-        let id = "41727370-8047-4e99-91dd-7955a1485bf0";
-        let mut args = json!({"review":{
-            "experience_id":id,"experience_revision":1,"reviewer":"reader","rationale":"reason",
-            "assessments":[{"target":{"belief_id":id},"scope":"s","rubric":"r",
-            "correctness":{"weight":0},"usefulness":{"weight":0},"evidence_indices":[],"item_keys":false}]
-        },"expected_review_revision":0});
-        for field in ["rationale", "item_keys"] {
-            let err = super::admit_tool_arguments("review_experience", &args).unwrap_err();
+    fn historical_assessments_are_not_public_review_actions() {
+        use mimir_core::validation::Segment::Key;
+        for field in [
+            "assessments",
+            "unresolved_items",
+            "extracted_items",
+            "candidate_feedback",
+            "links",
+        ] {
+            let mut args = review_args();
+            args["review"][field] = json!([]);
             assert_eq!(
-                err.downcast_ref::<Refusal>().unwrap().fault.path,
-                [
-                    Key("review".into()),
-                    Key("assessments".into()),
-                    Index(0),
-                    Key(field.into())
-                ]
+                refusal("review_experience", args).path,
+                [Key("review".into()), Key(field.into())]
             );
-            args["review"]["assessments"][0]["rationale"] = json!("checked");
         }
     }
 
@@ -720,7 +820,7 @@ mod admission_tests {
             (
                 "record_experience",
                 r#"{"expected_revision":0,"experience":{"project":"test"}}"#,
-                vec![k("experience"), k("context")],
+                vec![k("experience"), k("problem")],
                 malformed,
             ),
             (
@@ -731,7 +831,7 @@ mod admission_tests {
             ),
             (
                 "review_experience",
-                r#"{"review":{"experience_id":"41727370-8047-4e99-91dd-7955a1485bf0","experience_revision":1,"reviewer":"reviewer","rationale":"reason","feedback":[{"belief_id":"41727370-8047-4e99-91dd-7955a1485bf0","verdict":"support","weight":1},{}]}}"#,
+                r#"{"review":{"experience_id":"41727370-8047-4e99-91dd-7955a1485bf0","experience_revision":1,"reviewer":"reviewer","decision":"confirm","rationale":"reason","feedback":[{"belief_id":"41727370-8047-4e99-91dd-7955a1485bf0","verdict":"support","weight":1},{}]}}"#,
                 vec![
                     k("review"),
                     k("feedback"),
@@ -1261,7 +1361,7 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
     if let Some(field) = unknown {
         return Err(reject(field, format!("Unknown field '{field}' for '{name}'. Remove it or use a field advertised by tools/list.")).into());
     }
-    use mimir_core::learning::{Experience, NewExperience, Review};
+    use mimir_core::learning::Review;
     let checked = |field: &str, result: Result<()>| {
         result.map_err(|error| {
             if error.is::<Refusal>() {
@@ -1428,25 +1528,20 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
                     args["expected_revision"] == 0,
                 )?;
                 let mut raw = args["experience"].clone();
-                if args["expected_revision"] == 0 {
-                    raw["id"] = Value::Null;
-                    let source: NewExperience = serde_json::from_value(raw)
-                        .map_err(|e| reject("experience", e.to_string()))?;
-                    checked("experience", source.validate())?;
-                } else {
-                    let source: Experience = serde_json::from_value(raw)
-                        .map_err(|e| reject("experience", e.to_string()))?;
-                    if !args["expected_revision"]
+                raw.as_object_mut().unwrap().remove("id");
+                let proposal: mimir_core::proposal::Proposal =
+                    serde_json::from_value(raw).map_err(|e| reject("experience", e.to_string()))?;
+                checked("experience", proposal.into_experience(()).map(|_| ()))?;
+                if args["expected_revision"] != 0
+                    && !args["expected_revision"]
                         .as_i64()
                         .is_some_and(|n| (1..i64::MAX).contains(&n))
-                    {
-                        return Err(Refusal::invalid(
+                {
+                    return Err(Refusal::invalid(
                             Code::InvalidNumber, vec![Segment::Key("expected_revision".into())],
                             "A correction requires the current positive revision with room to advance. Read it with get_experience.",
                         )
                         .into());
-                    }
-                    checked("experience", source.validate())?;
                 }
             }
             ("insert_belief", "provenance") => {
@@ -1479,6 +1574,7 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
         let review: Review = serde_json::from_value(args["review"].clone())
             .map_err(|e| reject("review", e.to_string()))?;
         checked("review", review.validate())?;
+        checked("review", review.check_action())?;
     }
     Ok(())
 }
@@ -1487,6 +1583,12 @@ fn admit_ordered(name: &str, args: &Value, order: Option<&FieldOrder>) -> Result
 async fn handle_tool_call(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {
     admit_tool_arguments(name, args)?;
     dispatch_admitted(svc, name, args).await
+}
+
+#[cfg(test)]
+async fn judge_call(svc: &MimirService, args: &Value) -> Result<Value> {
+    admit_tool_arguments("review_experience", args)?;
+    learning::call_in_session(svc, "review_experience", args, true).await
 }
 
 async fn dispatch_admitted(svc: &MimirService, name: &str, args: &Value) -> Result<Value> {

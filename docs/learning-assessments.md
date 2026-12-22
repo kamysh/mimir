@@ -1,62 +1,46 @@
-# Numeric learning assessments
-
-Mimir stores typed estimates, decisions and suggestions on experience versions,
-and separate correctness and usefulness contributions on review versions.
-`learning_capabilities` advertises contract version 3 and assessment model 1.
-These APIs support the harness learning extension; this checkout does not install
-the harness capture loop or activate a judge.
+# Learning from observed actions
 
 ## Recording and reviewing
 
-`record_experience` accepts an optional `learning_items` array. Each item has a
-local `key` for PostgreSQL UUID allocation, kind (`estimate`, `decision`, `suggestion`), `source_ref`, `actor`, original
-`statement`, `conditions`, and optional `predictions`. A prediction contains
-`quantity`, numeric `value`, `unit`, `horizon`, `recorded_at`, and `inferred`.
-Optional `probability`, `lower`, and `upper` preserve the stated uncertainty.
-Intervals require both finite bounds and must contain the point estimate.
-Dates and references are caller-provided provenance, not independently verified
-facts. An inferred numeric interpretation must not be used as an original
-forecast when evaluating calibration.
+Contract 5 separates reporting from judgment. The [shared skill](claude-code-setup/skill/SKILL.md#record-an-experience-with-learning-contract-5)
+gives a complete request and all six evidence shapes. Use a matching reporter,
+MCP server and watcher. Older free-text submissions fail validation.
+Mimir validates structure. The configured external judge evaluates the
+argument. An accurate description of a test run might still fail to support
+a claim about production workloads.
 
-The experience ID identifies one incident. A learning item ID belongs to exactly
-one incident, source reference and actor; corrections cannot move that identity
-to a different source. Several items can describe one incident. The caller must
-reuse incident IDs when a summary and a test receipt concern the same outcome;
-different IDs cannot automatically be recognized as the same real event.
+## Evidence and review completion
 
-`review_experience` accepts optional `assessments`:
+The watcher loads the pinned proposal, compares existing project knowledge
+and returns a nonblank rationale and one decision in `changes_json`. Mimir
+supplies the reviewer and both revision tokens. Index evidence from zero.
 
-```json
-{
-  "target": {"candidate_key": "responsive-cleanup"},
-  "scope": "large-task-records-v1",
-  "rubric": "net-task-benefit-v1",
-  "correctness": {"value": 1.0, "weight": 1.0},
-  "usefulness": {"value": 1.0, "weight": 1.0},
-  "evidence_indices": [0],
-  "item_ids": [],
-  "rationale": "The referenced comparison resolved the scoped claim and showed a net benefit."
-}
-```
+| Decision | Required change |
+|---|---|
+| accept | One pattern with situation and approach, or one belief with a verified supporting passage |
+| confirm | One support entry for an existing belief with positive weight |
+| contradict | One defeat entry for an existing belief with positive weight |
+| reject | Discard unsupported input |
+| duplicate | Discard redundant evidence |
 
-A target is an existing `belief_id` or a belief candidate declared in that same
-review. A procedure can be represented by an explicit belief about its behavior
-and benefit; standalone Pattern records retain their existing success-count
-semantics. Scope and rubric keys are required, at most 200 bytes, and participate
-in aggregation identity. Different keys never pool evidence automatically.
+For example, a procedure can be submitted as
+`{"decision":"accept","evidence_index":0,"candidates":[{"kind":"pattern","key":"check-count","situation":"A filter can select zero tests","approach":"Verify the executed count"}]}`.
+Every publication needs an in-range citation. A discard has only a decision.
+The reviewer explains why in the separate rationale. No follow-up question,
+unresolved item or empty review completes a proposal.
 
-Correctness values are in [0,1], usefulness values in [-1,1], and weights in
-[0,1]. A null value means unresolved and requires zero weight. Positive weight
-requires at least one valid index into that exact experience version's evidence.
-Item references must exist in that version. An `agent_report` alone cannot carry
-observed evidence weight. `tool_result` and `user_feedback` remain caller-reported
-provenance: the reviewer must still judge relevance and reliability. An unknown
-overall task outcome can coexist with a resolved narrow claim.
+The database keeps a pending revision across outages. Only publication
+changes the active review, ranking and procedure outcome counts. Check
+`reviewed_revision` against the submitted revision and inspect the resulting
+knowledge with `query_learning_context`. Discard deletes the pending evidence
+and leaves the previous accepted version intact. A first submission that is
+discarded has no remaining experience. An absent ID alone cannot explain why
+an input was discarded. Identical retries while pending or accepted reuse
+the current identity. After deletion no record remains to deduplicate against.
 
-There is at most one contribution per incident, belief, scope and rubric. Typed
-contributions cannot overlap legacy feedback or graph links for that target in
-the same review. Candidate aliases are resolved before checking this restriction.
-Typed assessments do not modify generic graph probability or pattern counts.
+## Historical assessments
+
+Earlier assessment rows remain readable. The following scoring rules describe those rows.
 
 ## Scores and history
 
@@ -97,85 +81,3 @@ Revising a review replaces its contributions atomically. Retrying an acknowledge
 or ambiguously acknowledged request reuses the same IDs, expected revision and
 payload. Conflicting or stale payloads fail. Historical rows remain immutable;
 queries join the active revision pointers so obsolete evidence cannot contribute.
-
-## Compatibility and formal contract
-
-### PostgreSQL-owned item identities
-
-New learning items and review-extracted items declare an experience-local
-`key`, such as `estimate-1`, and omit `id`. PostgreSQL generates their persistent
-UUID with the ownership ledger's `gen_random_uuid()` default. Neither the model
-nor Rust allocates these UUIDs. The same key can be used by different experiences
-without sharing an item identity.
-
-An assessment can use `item_keys` for these local references. Allocation resolves
-them to `item_ids` before source validation and persistence. Stored items and
-review readbacks include both the key and the allocated UUID. Review receipts
-include the extracted key-to-UUID mapping in `item_ids`.
-
-The reservation and the enclosing experience/review share one transaction.
-Repeated keys reuse their committed allocation and immutable source/actor;
-conflicting provenance, stale revisions, invalid references and failed reviews
-cannot publish partial reservations. Corrections retain extracted UUIDs, kinds
-and exact original quotations. Existing UUID-only items remain valid for
-corrections when their ownership is already recorded. A supplied UUID cannot
-create a new ownership row; new declarations must use a key and omit `id`.
-
-An extracted item's `actor` must exactly match its cited `source_records`
-entry's actor. Speakers named inside that source's text or embedded JSON belong
-in `conditions`; they do not replace the recorded actor. A `wrong_actor`
-refusal reports the exact `extracted_items[index].actor` path, stable item key,
-source reference, expected actor and received actor. Identity conflicts are
-reported separately, and rejection rolls back any tentative allocation.
-
-The additive migration preserves historical payloads and UUIDs, imports missing
-ownership reservations from existing history, adds nullable local keys, and
-sets the PostgreSQL UUID default. Old clients that invent new item UUIDs need
-to adopt local keys; existing no-item requests retain their prior shape. Server
-and judge deployment must be coordinated because older binaries cannot read
-the new keyed payloads. This change does not modify any live installation.
-
-`Mimir.ItemAllocation` specifies the allocation boundary before the canonical
-learning/source validators. Its general laws cover database-originated new
-identities, stable key retries, refusal of unreserved caller UUIDs, isolation of
-experience-local keys and rollback of reservations. UUID freshness is checked;
-random generation is not assumed infallible. Existing ownership and item
-retention laws continue to govern the allocated canonical items.
-
-Requests without new item declarations need no new fields. Learning contract
-version 3 requires PostgreSQL-owned IDs; the judge refuses a version 2 peer
-before reviewing. Empty optional fields are omitted from
-serialized experiences and reviews, preserving legacy payload shape for retries.
-The judge discovers the two new assessment read tools optionally, so older MCP
-peers still work. Its review guidance supports typed assessment fields when the
-advertised schema contains them.
-
-Migrations 008 and 009 add only assessment contributions and item-identity
-reservations. They preserve existing graph probabilities and records. They have
-been exercised only in disposable test data for this stage. Deployment must
-coordinate server and judge versions and back up the live database first. A
-binary rollback cannot make older code understand typed reviews already stored;
-rollback after live writes requires coordinated recovery, not just executable
-replacement.
-
-`Mimir.Assessment` proves bounds on rational aggregates, positive denominators,
-unknown-evidence invariance, retry idempotence, correction replacement, stale
-review exclusion, unrelated-group isolation and preservation of an arbitrary
-control state. It uses the existing versioned-contribution laws. Runtime uses
-finite f64 values with range checks and retains unrounded scores; displays can
-round to two decimals. No runtime refinement, semantic extraction completeness,
-evidence honesty or statistical calibration proof is claimed.
-
-## Verification
-
-The focused lifecycle regression uses real PostgreSQL/AGE migrations and checks
-numeric success/correction/unresolved cases, retries, reconnection, invalid
-evidence, identity conflicts, project isolation, duplicate contributions,
-legacy-feedback overlap, history paging and unchanged generic probability.
-MCP tests exercise capability discovery, typed review dispatch, numeric reads
-and history alongside the existing learning cycle. Core property checks cover
-score bounds and finite-value validation. The aggregate formal entrypoint is
-`agda Mimir.lagda.md` from `spec/` in the repository's Nix environment.
-
-Automatic extraction, later-outcome discovery, reviewer self-trigger prevention,
-the harness UI and live model calibration remain subsequent harness work.

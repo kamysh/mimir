@@ -7,6 +7,12 @@ Keep that file and its directory private if it contains credentials. See
 
 ## Updates and failures
 
+For Mimir 5.0.0, follow the [coordinated upgrade](../docs/releases/5.0.0.md#upgrade-from-4x)
+before starting the watcher. A rejected or duplicate proposal is final.
+A first submission can disappear without a review, and a discarded correction
+leaves the accepted revision unchanged. Use diagnostics for technical
+failures. Do not open a repair to supply missing evidence for a rejection.
+
 Run `mimir config check` after each binary update. Existing configurations need
 `config_version = 1` and `[logging].directory`; use
 `mimir config upgrade --log-directory "$HOME/.local/state/mimir/logs"` to add
@@ -403,21 +409,18 @@ The custom `command` backend runs the absolute executable from `llm.command`
 with the literal `llm.args`. It receives one JSON object on stdin containing
 `instructions`, the pinned `experience`, the allowed `tools` with their schemas,
 prior `history`, `response_schema`, `protocol`, and an `example`. It writes a
-single JSON object to stdout. For example, a review of a simple observation
-with no additional learning changes can return
+single JSON object to stdout. If no conclusion follows, reject the proposal.
 
 ```json
-{"message":{"kind":"review","rationale":"The recorded test passed on the corrected input.","changes_json":"{}"},"following_messages":[]}
+{"message":{"kind":"review","rationale":"The run exercised another configuration and cannot establish this claim.","changes_json":"{\"decision\":\"reject\"}"},"following_messages":[]}
 ```
 
-**Custom adapter migration.** Replace calls to `review_experience` with the
-`review` message above. Put the explanation in `rationale` and encode the
-optional review fields as a JSON object in `changes_json`. For example,
-assessments, candidates, and source coverage go in that object. The instructions
-supply their schema and evidence requirements. Mimir supplies the experience ID,
-source revision, reviewer and expected review revision. It validates the whole
-reply, saves the review and checks the database receipt. During manual repair
-the adapter receives `prepare_review` instead. Returning a draft cannot save it.
+**Custom adapter migration.** Use a review message. Follow the
+[contract 5 decision table](../docs/learning-assessments.md#evidence-and-review-completion).
+Mimir supplies the experience ID, source revision, reviewer and expected
+review revision. The judge returns exactly one decision in `changes_json`.
+Only publication writes a review. In manual repair the host requests a draft
+with `prepare_review` and waits for explicit approval.
 
 For evidence reads, send one or more `call` messages with an advertised
 `name` and an object encoded as a string in `arguments_json`. Put the first in
@@ -425,11 +428,8 @@ For evidence reads, send one or more `call` messages with an advertised
 turn. Native providers can use their read functions and return the review
 message through `mimir_interaction`.
 
-Use `question` with nonempty `question` and `context`, or `obstacle` with
-nonempty `reason` and `requested_remedy`, when a fact or decision is missing.
-Set `recipient` to `user`. A review can include one follow-up question.
-Standalone explanations, completion claims and requests for the host to submit
-a review are invalid.
+Do not ask questions, delegate submission, or return empty changes.
+Reject unsupported proposals and discard duplicates.
 
 If any part fails validation, Mimir rejects the entire reply and returns
 `invalid_judge_reply` with the reason in the next turn. A second invalid reply
@@ -437,13 +437,6 @@ leaves the experience pending. The watcher records the error locally and
 continues with other sources. Changing the source revision or restarting the
 watcher allows a fresh attempt. No review, repair case, failed transcript or
 operator alert is created for the invalid reply.
-
-An unanswered question or obstacle opens a specific dialogue using the existing
-repair command and immediate notification. The command displays the question
-and context, asks for an answer, and stores it in the existing PostgreSQL repair
-record for that source revision. The failed attempt is discarded. A fresh
-attempt reads the original source and the user's answers. No partial execution
-is resumed, and other eligible reviews continue while an answer is awaited.
 
 The executable returns messages to Mimir. Mimir keeps the accepted conversation
 history and supplies validation feedback for rejected messages. Provider capacity failures use the

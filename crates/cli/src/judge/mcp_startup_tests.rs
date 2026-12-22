@@ -78,15 +78,10 @@ fn catalogue_requires_host_capability_and_every_typed_review_property() {
         "experience_revision",
         "reviewer",
         "rationale",
-        "assessments",
-        "extracted_items",
-        "source_coverage",
+        "decision",
+        "evidence_index",
         "feedback",
-        "links",
-        "superseded_beliefs",
         "candidates",
-        "candidate_feedback",
-        "candidate_links",
     ] {
         for wrong in [Value::Null, json!("boolean")] {
             let mut invalid = valid.clone();
@@ -102,7 +97,7 @@ fn catalogue_keeps_first_match_and_optional_advertised_definitions() {
     let mut valid = catalogue();
     let duplicate = advertised_mut(&mut valid, "review_experience").clone();
     advertised_mut(&mut valid, "review_experience")["inputSchema"]["properties"]["review"]
-        ["properties"]["assessments"]["type"] = json!("string");
+        ["properties"]["decision"]["type"] = json!("array");
     valid["tools"].as_array_mut().unwrap().push(duplicate);
     assert!(
         checked_tools(&valid).is_err(),
@@ -136,7 +131,7 @@ fn catalogue_keeps_first_match_and_optional_advertised_definitions() {
 }
 
 fn capabilities() -> Value {
-    json!({"contract_version":3,"assessment_model_version":1,"source_coverage":true,
+    json!({"contract_version":5,"assessment_model_version":1,"item_accounting":true,
         "typed_learning_items":true,"revision_owned_assessments":true,
         "legacy_graph_probability_unchanged":true})
 }
@@ -164,7 +159,7 @@ fn capabilities_require_exact_versions_and_all_boolean_support_flags() {
         }
     }
     for field in [
-        "source_coverage",
+        "item_accounting",
         "typed_learning_items",
         "revision_owned_assessments",
         "legacy_graph_probability_unchanged",
@@ -339,7 +334,7 @@ async fn rejected_capability_stops_before_selection_and_drops_owned_children() {
         .await
         .err()
         .expect("incompatible startup succeeded");
-    assert!(error.to_string().contains("source coverage is unavailable"));
+    assert!(error.to_string().contains("item accounting is unavailable"));
     fixture.stopped().await;
     let requests = fixture.requests();
     assert_eq!(requests.len(), 4);

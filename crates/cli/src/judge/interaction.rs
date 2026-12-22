@@ -77,7 +77,7 @@ macro_rules! messages {
     }
 }
 messages! {
-    Review => "review", "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Use {} for no changes. Mimir supplies identity and revisions and saves the finding. Send reads separately. Only one optional user question may follow a review." { rationale: String, changes_json: String };
+    Review => "review", "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Check credibility, scope and prior knowledge. Choose exactly one decision. For accept include one candidate, for confirm or contradict one weighted existing-belief feedback entry. Cite evidence_index starting at zero for any change. For reject or duplicate send only decision. Mimir supplies identity and revisions. Send reads separately. Never ask a follow-up question." { rationale: String, changes_json: String };
     Call => "call", "Use call for evidence reads only. Give name and arguments_json. Do not request a save." { name: String, arguments_json: String };
     Question => "question", "Set need to missing_fact or decision. Use Which, What, When, Where, Who, Why or Did for a missing fact. Use Which, What, Should or Would you like for a decision. Ask one direct question ending in ? and explain why the answer matters in context." { recipient: Audience, #[serde(default,skip_serializing_if="Option::is_none")] need: Option<Need>, question: String, context: String };
     Explanation => "explanation", "Put the explanation in rationale. A progress message is invalid." { reasoning: String };
@@ -100,7 +100,7 @@ fn schema() -> Value {
     }})
 }
 
-pub fn response_schema(tools: &[Value]) -> Value {
+pub fn response_schema(tools: &[Value], structured: bool) -> Value {
     let mut result = schema();
     let names: Vec<_> = super::contract::visible(tools)
         .into_iter()
@@ -116,7 +116,7 @@ pub fn response_schema(tools: &[Value]) -> Value {
                 v["properties"]["name"]["enum"] = json!(names);
                 true
             }
-            Some("question") => {
+            Some("question") if !structured => {
                 v["properties"]["recipient"]["enum"] = json!(["user"]);
                 true
             }
