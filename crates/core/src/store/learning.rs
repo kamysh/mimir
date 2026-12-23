@@ -5,6 +5,38 @@ use anyhow::ensure;
 use std::collections::HashSet;
 use tokio_postgres::Transaction;
 
+#[derive(Default, Clone, Copy)]
+struct OutcomeCounts {
+    successes: usize,
+    failures: usize,
+    unknown: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct PatternEvidence {
+    counts: HashMap<Uuid, OutcomeCounts>,
+    provenance: HashMap<Uuid, CandidateProvenance>,
+}
+
+impl PatternEvidence {
+    pub(crate) fn observe(&self, pattern: Pattern) -> PatternResult {
+        let OutcomeCounts {
+            successes,
+            failures,
+            unknown,
+        } = self.counts.get(&pattern.id).copied().unwrap_or_default();
+        PatternResult {
+            candidate_provenance: self.provenance.get(&pattern.id).cloned(),
+            pattern,
+            successes,
+            failures,
+            unknown,
+            observed_success_probability: (1.0 + successes as f64)
+                / (2.0 + successes as f64 + failures as f64),
+        }
+    }
+}
+
 fn state(row: &Row) -> Result<ExperienceState> {
     let experience: Experience = serde_json::from_str(row.get::<_, &str>("payload"))?;
     let item_ids = local_item_ids(&experience.learning_items);
@@ -500,6 +532,29 @@ impl AgeStore {
             .await
     }
 
+    async fn check_pattern_use(&self, tx: &Transaction<'_>, experience: &Experience) -> Result<()> {
+        if let Some(id) = experience.pattern_id {
+            let g = &self.graph_name;
+            let rows = tx.query(&format!("SELECT project::text FROM ag_catalog.cypher('{g}', $$ MATCH (p:Pattern {{id:'{id}'}}) RETURN p.project $$) AS (project ag_catalog.agtype)"), &[]).await?;
+            let row = rows.first().ok_or_else(|| {
+                experience_fault(
+                Code::MissingReference,
+                "pattern_id",
+                "Pattern not found. Use the UUID of the pattern actually used, or omit pattern_id.",
+            )
+            })?;
+            let project: Option<&str> = row.get(0);
+            if project.is_some_and(|owner| owner != "null" && owner != experience.project) {
+                return Err(experience_fault(
+                    Code::UnsupportedCombination,
+                    "pattern_id",
+                    "The pattern belongs to another project. Use the UUID of a pattern in this project or a global pattern you actually used, or omit pattern_id.",
+                ).into());
+            }
+        }
+        Ok(())
+    }
+
     async fn save_experience(
         &self,
         tx: Transaction<'_>,
@@ -548,25 +603,7 @@ impl AgeStore {
                 Segment::Key("belief_ids".into()),
             ],
         )?;
-        if let Some(id) = experience.pattern_id {
-            let g = &self.graph_name;
-            let rows = tx.query(&format!("SELECT project::text FROM ag_catalog.cypher('{g}', $$ MATCH (p:Pattern {{id:'{id}'}}) RETURN p.project $$) AS (project ag_catalog.agtype)"), &[]).await?;
-            let row = rows.first().ok_or_else(|| {
-                experience_fault(
-                Code::MissingReference,
-                "pattern_id",
-                "Pattern not found. Use the UUID of the pattern actually used, or omit pattern_id.",
-            )
-            })?;
-            let project: Option<&str> = row.get(0);
-            if project.is_some_and(|owner| owner != "null" && owner != experience.project) {
-                return Err(experience_fault(
-                    Code::UnsupportedCombination,
-                    "pattern_id",
-                    "The pattern belongs to another project. Use the UUID of a pattern in this project or a global pattern you actually used, or omit pattern_id.",
-                ).into());
-            }
-        }
+        self.check_pattern_use(&tx, experience).await?;
         if experience.proposal.is_some() {
             let row=tx.query_one("SELECT queued_revision,COALESCE(last_submission,0) FROM mimir_experiences WHERE id=$1",&[&experience.id]).await?;
             let pending: Option<i64> = row.get(0);
@@ -702,6 +739,13 @@ impl AgeStore {
                 current.reviewed_revision < current.revision,
                 "This proposal already has a final decision"
             );
+        }
+        // Preserve committed retries, then check the pinned use before reserving nodes.
+        if current.experience.proposal.is_some() {
+            review.validate_recorded_evidence(&current.experience)?;
+            if review.decision == Some(crate::proposal::Decision::Reinforce) {
+                self.check_pattern_use(&tx, &current.experience).await?;
+            }
         }
         let request = serde_json::to_string(review)?;
         let mut allocated = review.clone();
@@ -1112,48 +1156,96 @@ impl AgeStore {
         client: &Client,
         id: Uuid,
     ) -> Result<Option<CandidateProvenance>> {
-        let row = client.query_opt("SELECT c.experience_id,c.candidate_key,c.kind,c.retired, (NOT c.retired AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.payload->'candidates','[]'::jsonb)) AS item WHERE item->>'key'=c.candidate_key)) AS active FROM mimir_review_candidates c JOIN mimir_experiences e ON e.id=c.experience_id LEFT JOIN mimir_review_versions r ON r.experience_id=e.id AND r.revision=e.review_revision AND r.experience_revision=e.revision WHERE c.node_id=$1", &[&id]).await?;
-        Ok(row.map(|r| CandidateProvenance {
-            experience_id: r.get(0),
-            candidate_key: r.get(1),
-            kind: r.get(2),
-            retired: r.get(3),
-            active: r.get(4),
-        }))
-    }
-    pub async fn pattern_outcomes(&self, pattern: Pattern, project: &str) -> Result<PatternResult> {
-        let client = self.client.lock().await;
-        self.pattern_outcomes_on(&client, pattern, project).await
+        Ok(self.provenance_by_node(client, &[id]).await?.remove(&id))
     }
 
-    pub(crate) async fn pattern_outcomes_on(
+    async fn provenance_by_node(
         &self,
         client: &Client,
-        pattern: Pattern,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, CandidateProvenance>> {
+        let rows = client
+            .query(
+                "SELECT c.node_id, c.experience_id, c.candidate_key, c.kind, c.retired,
+                    (NOT c.retired AND EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(
+                            COALESCE(r.payload->'candidates', '[]'::jsonb)
+                        ) AS item WHERE item->>'key' = c.candidate_key
+                    )) AS active
+             FROM mimir_review_candidates c
+             JOIN mimir_experiences e ON e.id = c.experience_id
+             LEFT JOIN mimir_review_versions r ON r.experience_id = e.id
+                 AND r.revision = e.review_revision AND r.experience_revision = e.revision
+             WHERE c.node_id = ANY($1::uuid[])",
+                &[&ids],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                (
+                    r.get("node_id"),
+                    CandidateProvenance {
+                        experience_id: r.get("experience_id"),
+                        candidate_key: r.get("candidate_key"),
+                        kind: r.get("kind"),
+                        retired: r.get("retired"),
+                        active: r.get("active"),
+                    },
+                )
+            })
+            .collect())
+    }
+
+    pub async fn pattern_outcomes(&self, pattern: Pattern, project: &str) -> Result<PatternResult> {
+        let client = self.client.lock().await;
+        let evidence = self
+            .pattern_evidence_on(&client, &[pattern.id], project)
+            .await?;
+        Ok(evidence.observe(pattern))
+    }
+
+    pub(crate) async fn pattern_evidence_on(
+        &self,
+        client: &Client,
+        ids: &[Uuid],
         project: &str,
-    ) -> Result<PatternResult> {
-        let rows = client.query("SELECT v.payload->>'outcome' AS outcome, count(*)::bigint AS n FROM mimir_experiences e JOIN mimir_experience_versions v ON v.experience_id=e.id AND v.revision=e.revision WHERE e.queued_revision IS DISTINCT FROM e.revision AND e.project=$1 AND v.payload->>'pattern_id'=$2 GROUP BY outcome", &[&project,&pattern.id.to_string()]).await?;
-        let (mut successes, mut failures, mut unknown) = (0, 0, 0);
-        for r in rows {
-            let n = r.get::<_, i64>("n") as usize;
-            match r.get::<_, &str>("outcome") {
-                "unknown" => unknown += n,
-                "success" => successes += n,
-                "failure" => failures += n,
+    ) -> Result<PatternEvidence> {
+        if ids.is_empty() {
+            return Ok(PatternEvidence::default());
+        }
+        // Restrict to current rows in this project before inspecting JSON.
+        // Otherwise PostgreSQL can push the filter down to every historical version.
+        let keys: Vec<_> = ids.iter().map(Uuid::to_string).collect();
+        let rows = client.query(
+            "WITH uses AS MATERIALIZED (
+                SELECT v.payload->>'pattern_id' AS pattern_id, v.payload->>'outcome' AS outcome
+                FROM mimir_experiences e
+                JOIN mimir_experience_versions v ON v.experience_id = e.id AND v.revision = e.revision
+                WHERE e.queued_revision IS DISTINCT FROM e.revision AND e.project = $1
+             )
+             SELECT pattern_id::uuid AS id, outcome, count(*) AS n
+             FROM uses WHERE pattern_id = ANY($2::text[])
+             GROUP BY pattern_id, outcome",
+            &[&project, &keys],
+        ).await?;
+        let mut counts = HashMap::<Uuid, OutcomeCounts>::new();
+        for row in rows {
+            let entry = counts.entry(row.get("id")).or_default();
+            let n = row.get::<_, i64>("n") as usize;
+            match row.try_get::<_, &str>("outcome")? {
+                "unknown" => entry.unknown += n,
+                "success" => entry.successes += n,
+                "failure" => entry.failures += n,
                 _ => anyhow::bail!("invalid stored outcome"),
             }
         }
-        let candidate_provenance = self.candidate_provenance_on(client, pattern.id).await?;
-        Ok(PatternResult {
-            pattern,
-            successes,
-            failures,
-            unknown,
-            observed_success_probability: (1.0 + successes as f64)
-                / (2.0 + successes as f64 + failures as f64),
-            candidate_provenance,
+        Ok(PatternEvidence {
+            counts,
+            provenance: self.provenance_by_node(client, ids).await?,
         })
     }
+
     pub async fn delete_learning_project(&self, project: &str) -> Result<()> {
         let mut client = self.client.lock().await;
         let tx = locked_learning_transaction(&mut client).await?;

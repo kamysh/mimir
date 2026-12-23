@@ -37,10 +37,10 @@
 })
 #v(1fr)
 #line(length: 100%, stroke: .6pt + cream)
-#tag("Literate Agda   /   Version 5.0.0", color: cream)
+#tag("Literate Agda   /   Version 5.1.0", color: cream)
 #pagebreak()
 #set page(fill: white, header: context [
-  #tag("Mimir   /   5.0.0", color: pine)#h(1fr)#tag(running(), color: pine)
+  #tag("Mimir   /   5.1.0", color: pine)#h(1fr)#tag(running(), color: pine)
   #v(4pt)
   #line(length: 100%, stroke: .55pt + rgb("#b8c8c2"))
 ], footer: context [

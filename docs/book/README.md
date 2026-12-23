@@ -1,6 +1,6 @@
-# Mimir 5.0.0 — How a team learns from experience
+# Mimir 5.1.0 — How a team learns from experience
 
-[Read the PDF](Mimir-5.0.0.pdf). Page 2 lists each chapter twice, once by the
+[Read the PDF](Mimir-5.1.0.pdf). Page 2 lists each chapter twice, once by the
 page where the story begins and once by the page where its formal rules begin.
 The glossary follows the story. The alphabetical index at the back gives a
 page number for each module. Download the file to use the PDF bookmarks and
@@ -16,7 +16,7 @@ package `pypdfium2` 5.7.0.
 ```sh
 python3 build.py
 python3 verify.py
-git diff --exit-code -- Mimir-5.0.0.pdf
+git diff --exit-code -- Mimir-5.1.0.pdf
 ```
 
 The last command checks that the rebuilt PDF matches the committed edition.

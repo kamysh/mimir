@@ -16,6 +16,17 @@ writes a graph tuple without updating its projection, read the original
 graph and check receipts synchronously in the same snapshot. Filtering
 stale rows alone would silently drop the replacement.
 
+A second observation can change the success count of an existing procedure
+without adding a lesson. For example, a failed retry counts against that
+procedure. Requiring a new candidate would reward copying the procedure.
+Removing the check would allow empty reviews. Instead, after staging exists,
+`allowProcedureReinforcement` replaces only the review check. It validates
+existing rows in place and accepts a separate decision with a reviewer,
+a reason, a numeric citation and no other effects. The exact SQL is bound
+in [MigrationScriptBinding](MigrationScriptBinding.lagda.md). A row check
+cannot see the pinned experience. The review transaction checks the citation
+against that revision and verifies the procedure before recording the outcome.
+
 Describe the records that an upgrade must make available. A successful query
 against one table does not establish that all required relations exist.
 
@@ -50,7 +61,7 @@ open import Mimir.Text using (Text)
 import Mimir.ItemOwnerBackfill as Historical
 import Mimir.ItemOwners as Owners
 open import Mimir.Migrations public
-  using (Migration; initial; searchPath; evidenceEdges; betaBeliefs; embeddingReceipts; searchProjection; evidenceOnly; structuredLearning; requires)
+  using (Migration; initial; searchPath; evidenceEdges; betaBeliefs; embeddingReceipts; searchProjection; evidenceOnly; structuredLearning; procedureReinforcement; requires)
   renaming (name to migrationName; beliefEmbeddings to embeddingTable; learningLedger to learning;
     reviewCandidates to candidates; assessments to assessment; itemOwners to owners;
     postgresItemAllocation to allocation; reviewWorkEvents to workEvents;
@@ -186,7 +197,7 @@ data DDL : Set where
   deriveVerifiedDimensions : String → DDL
   trackReviewRetirements : String → DDL
   projectBeliefVersions : String → DDL
-  normalizeEvidence stageProposals : DDL
+  normalizeEvidence stageProposals allowProcedureReinforcement : DDL
 
 kappa alpha beta : Expr
 kappa = add (number "2.0" ∷ multiply (columnValue "confidence" ∷ number "198.0" ∷ []) ∷ [])
@@ -235,6 +246,7 @@ body embeddingReceipts =
   addNullableColumn "public.belief_embeddings" (optional "input_digest" text) ∷
   addNullableColumn "public.belief_embeddings" (optional "output_digest" text) ∷
   []
+body procedureReinforcement = allowProcedureReinforcement ∷ []
 body structuredLearning = stageProposals ∷ []
 body evidenceOnly = normalizeEvidence ∷ []
 body searchProjection =

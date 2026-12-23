@@ -53,6 +53,59 @@ fn undeclared_belief_candidate(error: &Value) -> bool {
     Refusal::from_mcp(error).is_some_and(|r| r.kind == RefusalKind::UndeclaredCandidate)
 }
 
+// JudgeRevisionPolicy.JudgeSearch. This cap belongs to the judge alone.
+pub(super) const SEARCH_CAP: u64 = 5;
+pub(super) fn search(name: &str) -> bool {
+    matches!(
+        name,
+        "query_learning_context" | "query_document" | "query_relevant"
+    )
+}
+
+fn search_limit(args: &Value) -> Result<u64> {
+    match args.get("limit") {
+        None => Ok(SEARCH_CAP),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map(|n| n.min(SEARCH_CAP))
+            .ok_or_else(|| anyhow!("expected a positive search limit")),
+    }
+}
+
+fn decode_result(name: &str, result: Value) -> Result<Value> {
+    let failed = result.get("isError").is_some_and(|flag| flag != false);
+    let content = result["content"]
+        .as_array()
+        .ok_or_else(|| anyhow!("invalid MCP tool result"))?;
+    ensure!(
+        content.len() == 1 && content[0]["type"] == "text",
+        "invalid MCP tool content"
+    );
+    let text = content[0]["text"]
+        .as_str()
+        .ok_or_else(|| anyhow!("invalid MCP tool text"))?;
+    let value: Value = serde_json::from_str(text).map_err(|error| {
+        super::state::SourceFailure::json("invalid MCP tool JSON", text.as_bytes(), error)
+    })?;
+    if failed {
+        // A write with an uncertain outcome still needs independent readback.
+        ensure!(
+            result["isError"] == true
+                && name != "review_experience"
+                && matches!(
+                    value["status"].as_str(),
+                    Some("needs_correction" | "needs_input")
+                )
+                && value["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            "MCP {name} failed without a recognized read refusal"
+        );
+    }
+    Ok(value)
+}
+
 pub struct Client {
     child: Child,
     process_group: Option<i32>,
@@ -238,27 +291,33 @@ impl Client {
         checked_tools(&result)
     }
 
-    pub async fn tool(&mut self, name: &str, args: Value) -> Result<Value> {
-        let result = self
-            .request("tools/call", json!({"name":name,"arguments":args}))
-            .await?;
-        if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            bail!("MCP tool returned an unclassified isError result");
+    pub async fn tool(&mut self, name: &str, mut args: Value) -> Result<Value> {
+        let mut limit = if search(name) {
+            ensure!(args.is_object(), "expected search arguments");
+            Some(search_limit(&args)?)
+        } else {
+            None
+        };
+        loop {
+            if let Some(n) = limit {
+                args["limit"] = json!(n);
+            }
+            let result = self
+                .request("tools/call", json!({"name":name,"arguments":args}))
+                .await?;
+            let reply = decode_result(name, result)?;
+            if let Some(n) = limit {
+                if n > 1
+                    && reply["status"] == "needs_correction"
+                    && reply["code"] == "result_too_large"
+                    && reply["tool"] == name
+                {
+                    limit = Some(n / 2);
+                    continue;
+                }
+            }
+            return Ok(reply);
         }
-        let content = result["content"]
-            .as_array()
-            .ok_or_else(|| anyhow!("invalid MCP tool result"))?;
-        ensure!(
-            content.len() == 1 && content[0]["type"] == "text",
-            "invalid MCP tool content"
-        );
-        let text = content[0]["text"]
-            .as_str()
-            .ok_or_else(|| anyhow!("invalid MCP tool text"))?;
-        serde_json::from_str(text).map_err(|error| {
-            super::state::SourceFailure::json("invalid MCP tool JSON", text.as_bytes(), error)
-                .into()
-        })
     }
 
     pub async fn stop(&mut self) {

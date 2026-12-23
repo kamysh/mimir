@@ -240,6 +240,7 @@ transaction.
   finalDecision : Input.Review → Fault ⊎ Input.Review
   finalDecision r with Input.Review.choice r | Input.Review.citation r |
     Input.Review.candidates r | Input.Review.feedbacks r
+  ... | S.reinforce | just _ | [] | [] = inj₂ r
   ... | S.accept | just _ | _ ∷ [] | [] = inj₂ r
   ... | S.support | just _ | [] | R.feedback _ R.support _ ∷ [] = inj₂ r
   ... | S.defeat | just _ | [] | R.feedback _ R.defeat _ ∷ [] = inj₂ r

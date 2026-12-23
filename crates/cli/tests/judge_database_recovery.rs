@@ -844,6 +844,8 @@ printf '%s' "$input" | jq -c --rawfile belief "$(dirname "$0")/belief-id" '
   .experience as $selected |
   if $selected.experience.context == "legacy explanation" and (.history|length)==0 then
     {message:{kind:"call",name:"explain_belief",arguments_json:({id:$belief}|tojson)},following_messages:[]}
+  elif $selected.experience.context == "old learning read" and (.history|length)==0 then
+    {message:{kind:"call",name:"query_learning_context",arguments_json:({context:"verification",project:$selected.experience.project}|tojson)},following_messages:[]}
   elif (.history[-1].tool_results[0].result.error // null) != null or
        (.history[-1].tool_results[0].result.status // "") == "needs_correction" then
     error("the valid explanation was rejected")
@@ -887,6 +889,13 @@ printf '%s' "$input" | jq -c --rawfile belief "$(dirname "$0")/belief-id" '
             {"kind":"tool_result","tool":"review_experience","detail":{"status":"needs_input","reason":"The sources disagree about the actor."}}]),
         ),
         (
+            "old learning read",
+            serde_json::json!([
+                {"kind":"tool_request","tool":"query_learning_context","detail":{"project":project,"context":"verification"}},
+                {"kind":"tool_error","tool":"query_learning_context","detail":"MCP tool returned an unclassified isError result"}
+            ]),
+        ),
+        (
             "historical oversized search",
             serde_json::json!([
                 {"kind":"tool_result","tool":"query_document","detail":["a".repeat(5655200)]},
@@ -906,8 +915,8 @@ printf '%s' "$input" | jq -c --rawfile belief "$(dirname "$0")/belief-id" '
             VALUES($1,1,$2)",
             &[
                 &id,
-                &serde_json::json!({"remedy":if context=="historical oversized search" {"choose_backend"} else {"edit_review"},
-                "explanation":context,"detail":context,"diagnostic_id":null}),
+                &serde_json::json!({"remedy":if context=="historical oversized search" {"choose_backend"} else if context=="old learning read" {"restore_client"} else {"edit_review"},
+                "explanation":context,"detail":if context=="old learning read" {"MCP tool returned an unclassified isError result"} else {context},"diagnostic_id":null}),
             ],
         )
         .await
@@ -2382,4 +2391,84 @@ jq -c '
     browser.see("Saved the selected proposal").await;
     assert_reviewed(&service, interactive).await;
     server.kill().await.unwrap();
+}
+
+#[ignore = "requires MIMIR_TEST_ROOT isolated fixture"]
+#[tokio::test]
+async fn watcher_reinforces_a_procedure_without_publishing_a_copy() {
+    let fixture = isolation::fixture();
+    let core = Config::load_from_path(&fixture.root.join("config.toml")).unwrap();
+    fixture.assert_database(&core.database);
+    let service = MimirService::connect(&core).await.unwrap();
+    let project = format!("reinforcement-{}", Uuid::new_v4());
+    let dir = fixture.root.join(&project);
+    fs::create_dir(&dir).unwrap();
+    let state = dir.join("state");
+    let config = dir.join("config.toml");
+    let model = dir.join("model.sh");
+    fs::write(&model, r#"#!/usr/bin/env bash
+set -euo pipefail
+jq -ce '
+  .experience.experience as $e |
+  if (.instructions | contains("reinforce") | not) then error("missing reinforcement instructions")
+  elif (.history|length)==0 then
+    {message:{kind:"call",name:"query_learning_context",arguments_json:({context:"publication verification",project:$e.project}|tojson)},following_messages:[]}
+  elif any(.history[-1].tool_results[0].result.patterns[]; .pattern.id == $e.pattern_id) then
+    {message:{kind:"review",rationale:"A separate read verified a single stored result using the recorded procedure.",changes_json:({decision:"reinforce",evidence_index:0}|tojson)},following_messages:[]}
+  else error("original procedure not found") end'
+"#).unwrap();
+    fs::set_permissions(&model, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut settings: toml::Table =
+        toml::from_str(&fs::read_to_string(fixture.root.join("config.toml")).unwrap()).unwrap();
+    settings["judge"]
+        .as_table_mut()
+        .unwrap()
+        .insert("project".into(), project.clone().into());
+    settings["llm"]["command"] = model.to_str().unwrap().into();
+    settings["email"] = toml::Value::try_from(serde_json::json!({"enabled":false})).unwrap();
+    fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let pattern = service
+        .add_pattern_in_project(
+            "publication verification",
+            "read back the stored result",
+            0.5,
+            Some(&project),
+        )
+        .await
+        .unwrap();
+    let mut proposal = *observed(&project, "verify the write").proposal.unwrap();
+    proposal.pattern_id = Some(pattern.id);
+    let incident = service
+        .create_experience(&proposal.into_experience(()).unwrap())
+        .await
+        .unwrap();
+    let mut server = start_judge_server(&fixture.mimir, &config, &state);
+    let id = incident.experience.id;
+    assert_reviewed(&service, id).await;
+    let status = service.learning_review(id).await.unwrap();
+    assert_eq!(status["review"]["decision"], "reinforce");
+    assert_eq!(status["review"]["reviewer"], "mimir-judge");
+    let context = service
+        .query_learning_context("publication verification", &project, None)
+        .await
+        .unwrap();
+    let result = context
+        .patterns
+        .iter()
+        .find(|p| p.pattern.id == pattern.id)
+        .unwrap();
+    assert_eq!((result.successes, result.failures), (1, 0));
+    assert_eq!(result.observed_success_probability, 2.0 / 3.0);
+    let patterns = service.list_patterns(Some(&project)).await.unwrap();
+    assert_eq!(
+        patterns
+            .iter()
+            .filter(|p| p.project.as_ref() == Some(&project))
+            .count(),
+        1
+    );
+    server.kill().await.unwrap();
+    service.delete_project(&project).await.unwrap();
 }

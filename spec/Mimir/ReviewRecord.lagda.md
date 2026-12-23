@@ -43,6 +43,10 @@ signed maximum before conversion.
 {-# OPTIONS --safe #-}
 module Mimir.ReviewRecord where
 
+import Mimir.StructuredLearning as S
+import Mimir.ExperienceSchema as X
+import Mimir.LearningCandidates as C
+import Data.Nat as Nat
 open import Data.Bool using (Bool; true; false; _∧_)
 open import Data.List using (List; []; _∷_; map; _++_)
 open import Data.Maybe using (just; nothing)
@@ -70,7 +74,40 @@ import Mimir.RevisionBounds as Bounds
 
 ```
 
-## When processing ends without a review
+## Retain independent uses
+
+The judge cites a position in the pinned evidence. For example, a procedure
+may have been deleted since submission. Check visibility again under the
+publication lock, using the same project and global rules as admission.
+Check a fresh decision only. A replay of an already committed review
+must still return its receipt after a later deletion. The reporter owns
+the target, so there is no second UUID in the judge response.
+
+```agda
+useAllowed : X.Experience → Review → List Graph.Node → Bool
+useAllowed e r nodes with Review.choice r | X.Experience.patternID e | Review.candidates r
+... | just S.accept | just _ | C.patternCandidate _ _ _ ∷ _ = false
+... | just S.reinforce | just id | [] with Review.citation r | Review.feedbacks r |
+  X.Experience.outcome e | Record.patternAllowed (X.Experience.project e) id nodes
+...   | _ | _ | X.unknown | _ = false
+...   | just i | [] | _ | just true = does (i Nat.<? Data.List.length (X.Experience.evidence e))
+...   | _ | _ | _ | _ = false
+useAllowed e r nodes | just S.reinforce | _ | _ = false
+useAllowed e r nodes | _ | _ | _ = true
+
+missingUseRefused : ∀ e r nodes → Review.choice r ≡ just S.reinforce →
+  X.Experience.patternID e ≡ nothing → useAllowed e r nodes ≡ false
+missingUseRefused e r nodes chosen missing rewrite chosen | missing = refl
+
+linkedCopyRefused : ∀ e r nodes id k situation approach rest →
+  Review.choice r ≡ just S.accept → X.Experience.patternID e ≡ just id →
+  Review.candidates r ≡ C.patternCandidate k situation approach ∷ rest →
+  useAllowed e r nodes ≡ false
+linkedCopyRefused e r nodes id k situation approach rest chosen linked declared
+  rewrite chosen | linked | declared = refl
+```
+
+## Historical acknowledgements
 
 A routine successful check may add no knowledge. Require the same complete
 accounting of all items before acknowledging it. Advance the revision
@@ -114,7 +151,11 @@ module For (calculation : Posterior.Calculation)
   convert (N.refused failure) = rejected (invalid failure)
   convert (N.numericFailure failure) = rejected (numeric failure)
   convert (N.replay receipt) = replay (record old { candidateIDs = N.P.replayBindings receipt ; itemIDs = receiptItems })
-  convert d@(N.fresh selected nodes same limit) = fresh
+  convert d@(N.fresh selected nodes same limit) with useAllowed (Observation.Snapshot.experience old)
+    requested (Publication.World.nodes (Store.World.publication before))
+  ... | false = rejected (invalid (Validation.fault (Validation.key "decision" ∷ [])
+    Validation.unsupportedCombination "Reinforce a visible recorded procedure with one cited outcome and no new candidate."))
+  ... | true = fresh
     (record before
       { publication = N.proposed d
       ; current = Store.reviewed (record result { candidateIDs = [] ; itemIDs = Observation.Snapshot.itemIDs old }) (Store.World.current before)

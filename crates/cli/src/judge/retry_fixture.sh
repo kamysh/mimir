@@ -94,6 +94,16 @@ while IFS= read -r request; do
                     elif [[ "$mode" == "project-correction" ]] && jq -e '.params.arguments.review.feedback | length > 0' <<< "$request" >/dev/null; then
                         value='{"status":"needs_correction","fault":{"path":["review","feedback",0,"belief_id"],"code":"wrong_identity","message":"The belief is not owned by the experience project. Select a belief from this project or remove the reference and resubmit."},"reason":"The belief is not owned by the experience project","next_action":"Correct the belief reference and resubmit the review"}'
                     else reviewed=1; value=$(jq -nc --argjson revision "$revision" '{review_revision:$revision}'); fi ;;
+                query_learning_context|query_document)
+                    name=$(jq -r '.params.name' <<< "$request")
+                    limit=$(jq -r '.params.arguments.limit' <<< "$request")
+                    if [[ "$limit" == 1 && "$name" == query_learning_context ]]; then
+                        value='{"beliefs":[],"patterns":[]}'
+                    else
+                        value=$(jq -nc --arg name "$name" '{status:"needs_correction",code:"result_too_large",tool:$name,actual_bytes:1100000,max_bytes:1048576,reason:"Too large",next_action:"Narrow the query"}')
+                        jq -nc --argjson id "$id" --arg text "$value" '{jsonrpc:"2.0",id:$id,result:{isError:true,content:[{type:"text",text:$text}]}}'
+                        continue
+                    fi ;;
                 query_relevant) error='{"code":-32000,"message":"private fixture database detail"}' ;;
                 *) error='{"code":-32601,"message":"unexpected fixture tool"}' ;;
             esac

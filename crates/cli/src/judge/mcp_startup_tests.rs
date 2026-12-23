@@ -353,3 +353,70 @@ async fn complete_large_frames_and_notification_sequences_are_accepted() {
     drop(client);
     fixture.stopped().await;
 }
+
+#[tokio::test]
+async fn bounded_search_shrinks_without_losing_the_request_or_refusal() {
+    let fixture = Fixture::new();
+    let mut client = fixture.start("").await.unwrap();
+    let args = json!({"context":"recorded observation","project":"fixture"});
+    let result = client
+        .tool("query_learning_context", args.clone())
+        .await
+        .unwrap();
+    assert_eq!(result, json!({"beliefs":[],"patterns":[]}));
+    let mut explicit = args.clone();
+    explicit["limit"] = json!(4);
+    let error = client.tool("query_document", explicit).await.unwrap();
+    assert_eq!(error["code"], "result_too_large");
+    assert_eq!(error["next_action"], "Narrow the query");
+    assert_eq!(error["actual_bytes"], 1100000);
+    client.stop().await;
+    let sent: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r["params"]["name"].as_str(),
+                Some("query_learning_context" | "query_document")
+            )
+        })
+        .map(|r| r["params"].clone())
+        .collect();
+    let expected: Vec<_> = [5, 2, 1, 4, 2, 1]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mut parameters = args.clone();
+            parameters["limit"] = json!(n);
+            let name = if i < 3 {
+                "query_learning_context"
+            } else {
+                "query_document"
+            };
+            json!({"name":name,"arguments":parameters})
+        })
+        .collect();
+    assert_eq!(sent, expected);
+}
+
+#[test]
+fn bounded_search_preserves_smaller_limits_and_refuses_uncertain_writes() {
+    for n in 1..=10 {
+        assert_eq!(search_limit(&json!({"limit":n})).unwrap(), n.min(5));
+    }
+    for n in [json!(0), json!(-1), json!("2"), Value::Null] {
+        assert!(search_limit(&json!({"limit":n})).is_err());
+    }
+    let reply = json!({"status":"needs_input","reason":"Provider unavailable"});
+    let envelope = json!({"isError":true,"content":[{"type":"text","text":reply.to_string()}]});
+    assert_eq!(
+        decode_result("query_document", envelope.clone()).unwrap(),
+        reply
+    );
+    assert!(decode_result("review_experience", envelope).is_err());
+    assert!(decode_result(
+        "query_document",
+        json!({"isError":true,"content":[{"type":"text","text":"{}"}]})
+    )
+    .is_err());
+}

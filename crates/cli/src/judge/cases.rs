@@ -213,6 +213,16 @@ pub(super) async fn close(client: &Client, case: &DeferredReview) -> Result<()> 
 /// Reopen only a recorded obstruction that the current handler actually fixes.
 /// Keep the case for outcome confirmation while omitting its queue exclusion.
 pub(super) async fn handler_restored(client: &Client, case: &DeferredReview) -> Result<bool> {
+    if let Some(repair) = &case.repair {
+        if repair.remedy == super::state::Remedy::RestoreClient && repair.detail == OLD_SEARCH_ERROR
+        {
+            let Some(trace) = latest_attempt(client, case).await? else {
+                return Ok(false);
+            };
+            let row = client.query_opt("SELECT project FROM mimir_experiences WHERE id=$1 AND COALESCE(queued_revision,revision)=$2 AND reviewed_revision<$2", &[&case.id,&case.revision]).await?;
+            return Ok(row.is_some_and(|r| restored_search(&trace, r.get(0))));
+        }
+    }
     if case
         .repair
         .as_ref()
@@ -250,6 +260,29 @@ pub(super) async fn latest_attempt(
         )
         .await?;
     Ok(row.map(|row| row.get(0)))
+}
+
+// This wording was emitted by the old client before decoding the error body.
+// It authorizes a fresh bounded read, never a replay of a recorded mutation.
+const OLD_SEARCH_ERROR: &str = "MCP tool returned an unclassified isError result";
+
+fn restored_search(trace: &serde_json::Value, project: &str) -> bool {
+    let Some([.., request, error]) = trace["events"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let args = &request["detail"];
+    request["kind"] == "tool_request"
+        && error["kind"] == "tool_error"
+        && request["tool"].as_str().is_some_and(super::mcp::search)
+        && error["tool"] == request["tool"]
+        && error["detail"] == OLD_SEARCH_ERROR
+        && args["project"] == project
+        && args["context"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+        && args
+            .get("limit")
+            .is_none_or(|v| v.as_u64().is_some_and(|n| n > super::mcp::SEARCH_CAP))
 }
 
 fn restored_transcript(transcript: &serde_json::Value) -> bool {
@@ -344,6 +377,30 @@ fn answered_questions_are_no_longer_actions() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restored_search_requires_the_final_matching_unbounded_read() {
+        let req = serde_json::json!({"kind":"tool_request","tool":"query_learning_context","detail":{"project":"fixture","context":"text"}});
+        let err = serde_json::json!({"kind":"tool_error","tool":"query_learning_context","detail":super::OLD_SEARCH_ERROR});
+        let trace = serde_json::json!({"events":[req,err]});
+        assert!(super::restored_search(&trace, "fixture"));
+        assert!(!super::restored_search(&trace, "other"));
+        for (field, value) in [
+            ("/events/0/tool", "review_experience"),
+            ("/events/1/tool", "query_document"),
+            ("/events/1/detail", "new failure"),
+            ("/events/0/detail/context", " "),
+        ] {
+            let mut altered = trace.clone();
+            *altered.pointer_mut(field).unwrap() = serde_json::json!(value);
+            assert!(!super::restored_search(&altered, "fixture"));
+        }
+        let mut bounded = trace.clone();
+        bounded["events"][0]["detail"]["limit"] = serde_json::json!(5);
+        assert!(!super::restored_search(&bounded, "fixture"));
+        let later = serde_json::json!({"events":[req,err,{}]});
+        assert!(!super::restored_search(&later, "fixture"));
+    }
+
     use super::restored_transcript;
     use serde_json::json;
 

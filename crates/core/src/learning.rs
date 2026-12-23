@@ -310,9 +310,10 @@ pub struct Review {
     pub unresolved_items: Vec<usize>,
 }
 impl Review {
-    /// An acknowledgement without changes acknowledges work but has no learning payload.
+    /// Reinforcement retains the cited outcome without adding a graph node.
     pub fn has_learning(&self) -> bool {
-        !self.assessments.is_empty()
+        self.decision == Some(crate::proposal::Decision::Reinforce)
+            || !self.assessments.is_empty()
             || !self.extracted_items.is_empty()
             || !self.feedback.is_empty()
             || !self.links.is_empty()
@@ -326,7 +327,21 @@ impl Review {
     pub fn validate_recorded_evidence(&self, source: &Experience) -> Result<()> {
         use crate::validation::{Code, Refusal, Segment};
         self.check_decision(source)?;
-        let changes = !self.feedback.is_empty()
+        if source.pattern_id.is_some()
+            && self.decision == Some(crate::proposal::Decision::Accept)
+            && self
+                .candidates
+                .iter()
+                .any(|c| matches!(c, Candidate::Pattern { .. }))
+        {
+            return Err(Refusal::invalid(
+                Code::UnsupportedCombination,
+                vec![Segment::Key("review".into()), Segment::Key("decision".into())],
+                "This proposal reports use of an existing procedure. For independent evidence choose reinforce with evidence_index and omit candidates.",
+            ).into());
+        }
+        let changes = self.decision == Some(crate::proposal::Decision::Reinforce)
+            || !self.feedback.is_empty()
             || !self.links.is_empty()
             || !self.superseded_beliefs.is_empty()
             || !self.candidates.is_empty()
@@ -743,7 +758,7 @@ impl crate::MimirService {
                 .filter(|t| !t.is_empty())
                 .map(str::to_lowercase)
                 .collect();
-            let mut ranked = Vec::new();
+            let mut matches = Vec::new();
             for pattern in self
                 .store
                 .list_patterns_by_project_on(client, project)
@@ -757,13 +772,19 @@ impl crate::MimirService {
                     .collect();
                 let hits = terms.intersection(&tokens).count();
                 if hits > 0 {
-                    let result = self
-                        .store
-                        .pattern_outcomes_on(client, pattern, project)
-                        .await?;
-                    ranked.push((hits, result));
+                    matches.push((hits, pattern));
                 }
             }
+            let ids: Vec<_> = matches.iter().map(|(_, pattern)| pattern.id).collect();
+            let evidence = self
+                .store
+                .pattern_evidence_on(client, &ids, project)
+                .await?;
+            // Exact ties retain the graph encounter order, independent of SQL group order.
+            let mut ranked: Vec<_> = matches
+                .into_iter()
+                .map(|(hits, pattern)| (hits, evidence.observe(pattern)))
+                .collect();
             ranked.sort_by(|(a, x), (b, y)| {
                 b.cmp(a).then_with(|| {
                     y.observed_success_probability

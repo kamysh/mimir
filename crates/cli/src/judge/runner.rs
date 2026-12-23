@@ -271,7 +271,7 @@ async fn scoped_tool(
             if name != "get_contradictions" && args.get("limit").is_some() {
                 input_ensure!(
                     args["limit"].as_u64().is_some_and(|limit| limit > 0),
-                    "query limit must be positive when supplied; omit it to request all matches"
+                    "query limit must be positive when supplied; judge searches return at most five per result group"
                 );
             }
         }

@@ -301,7 +301,7 @@ instruction question = toList "Set need to missing_fact or decision. Use Which, 
 instruction explanation = toList "Put the explanation in rationale. A progress message is invalid."
 instruction obstruction = toList "Obstacles are historical records only. Return a finding or identify the missing input in a question."
 instruction completion = toList "A completion claim cannot replace the finding."
-instruction assessment = toList "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Check credibility, scope and prior knowledge. Choose exactly one decision. For accept include one candidate, for confirm or contradict one weighted existing-belief feedback entry. Cite evidence_index starting at zero for any change. For reject or duplicate send only decision. Mimir supplies identity and revisions. Send reads separately. Never ask a follow-up question."
+instruction assessment = toList "Return kind review with a nonblank rationale and changes_json containing one object encoded as text. Check credibility, scope and prior knowledge. Choose exactly one decision. For independent success or failure using the recorded pattern_id choose reinforce with evidence_index only. Never create a pattern for a linked use. For accept include one genuinely new candidate, for confirm or contradict one weighted existing-belief feedback entry. Cite evidence_index starting at zero for any change. For reject or duplicate send only decision. Mimir supplies identity and revisions. Send reads separately. Never ask a follow-up question."
 
 
 -- Both laws range over all messages and unrestricted content.

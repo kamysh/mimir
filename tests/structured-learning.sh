@@ -40,7 +40,14 @@ for file in "$@";do
  call record_experience "$correction"|jq -e '.revision==3'
  call record_experience "$correction"|jq -e '.revision==3'
  if judge "$reject"|jq -e '.discarded';then exit 1;fi
- judge "$(jq -c '.expected_review_revision=1|.review.experience_revision=3' <<<"$review")"|jq -e '.reviewed_revision==3'
+ # A linked correction must retain the observation without redeclaring the procedure.
+ linked=$(jq -c '.expected_review_revision=1|.review.experience_revision=3' <<<"$review")
+ if judge "$linked" | jq -e '.reviewed_revision==3';then exit 1;fi
+ [[ $(counts) == '[0,0]' ]]
+ reinforce=$(jq -c '.review.decision="reinforce"|del(.review.candidates)' <<<"$linked")
+ judge "$reinforce" | jq -e '.reviewed_revision==3'
+ judge "$reinforce" | jq -e '.reviewed_revision==3 and .review_revision==2'
+ call get_learning_review "$key" | jq -e '.review.decision=="reinforce" and .review.evidence_index==0'
  [[ $(counts) == '[0,1]' ]]
  for decision in reject duplicate;do
    new=$(call record_experience "$(jq -c '.experience.observation="A second run selected no tests"' <<<"$req")"|jq -er '.experience.id')
