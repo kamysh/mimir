@@ -33,6 +33,7 @@ open import Mimir.LearningSchema using (Prediction; LearningItem; Kind; estimate
   Assessment; Target; existing; candidate)
 open import Mimir.LearningCandidates using (Candidate; belief; patternCandidate; Memory; fact; experiential; working)
 open import Mimir.ExperienceSchema using (Experience; Outcome; success; failure; unknown)
+import Mimir.StructuredLearning as S
 open import Mimir.ReviewSchema using (Review; storage; learning; dispositions; Feedback; Link; CandidateFeedback; CandidateLink;
   Verdict; support; defeat; relationCode)
 
@@ -133,6 +134,7 @@ review : Review → Key
 review r with storage r
 ... | dispositions pending = fields (uuid (Review.experienceID r) ∷ integer (Review.experienceRevision r) ∷ many natural pending ∷ [])
 ... | learning _ = fields (uuid (Review.experienceID r) ∷ integer (Review.experienceRevision r) ∷
+  optional (λ c → text (S.choiceText c)) (Review.choice r) ∷ optional natural (Review.citation r) ∷
   text (Review.reviewer r) ∷ text (Review.rationale r) ∷ many feedback (Review.feedbacks r) ∷
   many link (Review.links r) ∷ many uuid (Review.superseded r) ∷
   many candidateValue (Review.candidates r) ∷ many candidateFeedback (Review.candidateFeedbacks r) ∷

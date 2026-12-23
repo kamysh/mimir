@@ -117,6 +117,7 @@ impl Proposal {
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Accept,
+    Reinforce,
     Confirm,
     Contradict,
     Reject,
@@ -139,6 +140,12 @@ impl Review {
             source.proposal.is_some(),
             "Only a structured proposal can be published"
         );
+        if self.decision == Some(Decision::Reinforce) {
+            ensure!(
+                source.pattern_id.is_some() && source.outcome != Outcome::Unknown,
+                "Reinforce requires a recorded pattern_id and observed success or failure"
+            );
+        }
         ensure!(
             self.evidence_index
                 .is_some_and(|i| i < source.evidence.len()),
@@ -171,6 +178,10 @@ impl Review {
             "Cite one evidence_index starting at zero"
         );
         match self.decision {
+            Some(Reinforce) => ensure!(
+                self.candidates.is_empty() && self.feedback.is_empty(),
+                "Reinforce cites evidence only. Omit candidates and feedback"
+            ),
             Some(Accept) => ensure!(
                 self.candidates.len() == 1 && self.feedback.is_empty(),
                 "Accept exactly one belief or pattern"

@@ -12,8 +12,8 @@ and explain why it matters to today's task.
   prior review's contribution once the correction is accepted.
 - Inspect provenance and the observations behind a belief.
 
-[How a team learns from experience (PDF)](docs/book/Mimir-5.0.0.pdf) follows a
-failed test through review and correction in Mimir 5.0.0. The twelve chapters
+[How a team learns from experience (PDF)](docs/book/Mimir-5.1.0.pdf) follows a
+failed test through review and correction in Mimir 5.1.0. The twelve chapters
 lead into the complete Agda specification, with a glossary and module index.
 
 Mimir uses PostgreSQL and Apache AGE. Its CLI and MCP server support clients
@@ -216,7 +216,7 @@ chmod 600 ~/.pgpass
 Run the setup script (creates the role, database, extensions, and grants):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.0.0/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.1.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container postgres-ai --host localhost --port 5432 --user mimir --db mimir
 ```
 
@@ -244,9 +244,9 @@ This step installs the two mimir binaries to `~/.local/bin`. It is one of three 
 If you use Codex, review [Mimir tool permissions](docs/claude-code-setup/INSTALL.md#codex-permissions-for-installations-and-upgrades)
 during the upgrade even when the MCP command stays the same.
 
-Once published, install **5.0.0**. Until then, [build from source](#building-from-source). For an upgrade, stop the existing judge watcher first.
+Once published, install **5.1.0**. Until then, [build from source](#building-from-source). For an upgrade, stop the existing judge watcher first.
 The commands check the archive checksum and both versions before replacing
-the executables. Verify that both installed commands report 5.0.0.
+the executables. Verify that both installed commands report 5.1.0.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -259,9 +259,9 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
   *) echo "Use Building from source for this platform" >&2; exit 1 ;;
 esac
-work=$(mktemp -d "$HOME/.local/bin/.mimir-5.0.0.XXXXXXXX")
+work=$(mktemp -d "$HOME/.local/bin/.mimir-5.1.0.XXXXXXXX")
 cd "$work"
-base="https://github.com/kamysh/mimir/releases/download/v5.0.0"
+base="https://github.com/kamysh/mimir/releases/download/v5.1.0"
 curl -fsSL "$base/$TARBALL" -o "$TARBALL"
 curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
 case "$(uname -s)" in
@@ -271,7 +271,7 @@ esac
 tar -xzf "$TARBALL" mimir mimir-mcp
 chmod +x mimir mimir-mcp
 for name in mimir mimir-mcp; do
-  test "$("./$name" --version)" = "$name 5.0.0"
+  test "$("./$name" --version)" = "$name 5.1.0"
 done
 mv -f mimir "$HOME/.local/bin/mimir"
 mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
@@ -300,19 +300,19 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 
 ### Updating an existing installation
 
-#### Upgrading to Mimir 5.0.0
+#### Upgrading to Mimir 5.1.0
 
-Read the [5.0.0 upgrade checklist](docs/releases/5.0.0.md#upgrade-from-4x)
+Read the [5.1.0 upgrade checklist](docs/releases/5.1.0.md)
 before connecting either new program. Stop the watcher and other writers,
 disconnect MCP clients and prepare a recovery point. Replace both binaries.
-Check the configuration and run `mimir stats` to apply migrations 017 and
-018. Update the judge instructions, reporting clients and installed skills
+Check the configuration and run `mimir stats` to apply pending migrations
+through 019. This checks existing reviews and permits cited reinforcement. Update the judge instructions, reporting clients and installed skills
 together. Older requests with free-form evidence fail validation.
 
 [Reconnect and verify each client](docs/claude-code-setup/INSTALL.md#update-and-verify-every-client).
 Require learning contract 5 and item accounting. Verify an actual decision
 and retrieval using the [learning guide](docs/learning-assessments.md#evidence-and-review-completion).
-For a pre-release build, use matching files from this checkout. The v5.0.0
+For a pre-release build, use matching files from this checkout. The v5.1.0
 downloads become available only after publication.
 
 **Upgrading from 3.3.4 to 4.0.0** adds two migrations and requires rebuilding
@@ -527,7 +527,8 @@ judge. The watcher retains pending work across technical failures.
 
 ### Runner contract
 
-The judge can accept a scoped belief or procedure, confirm or contradict
+The judge can reinforce a procedure with a new observed outcome,
+accept a new scoped belief or procedure, confirm or contradict
 existing knowledge, reject an unsupported claim or discard a duplicate.
 Only a cited change produces a review. Pending and rejected corrections
 leave previous learning in place. See [decisions and verification](docs/learning-assessments.md#evidence-and-review-completion).

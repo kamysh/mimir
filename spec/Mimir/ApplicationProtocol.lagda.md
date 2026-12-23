@@ -47,7 +47,7 @@ import Data.String
 open import Data.Unit using (⊤; tt)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Relation.Nullary using (does; yes; no; ¬_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; subst)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst)
 open import Mimir.Text using (Text; nonblank)
 open import Mimir.UUIDGroups using (UUID; _≟UUID_)
 open import Mimir.Binary64 using (Number)
@@ -508,30 +508,95 @@ estimate unchanged. Counting claims as successes would allow a procedure
 to improve its own ranking. Count only current experiences for the
 requested project, then add one virtual success and one virtual failure.
 
+A page of five procedures can have hundreds of matches. Reading the
+experience history separately for each match repeats the same work. A
+cutoff before counting can discard the best of six equally relevant
+procedures. Instead, read current project outcomes as one group per
+procedure and obtain provenance for matching identities in one more
+read, all in the retrieval snapshot. A queued replacement contributes
+nothing until it is current and available. Global procedures use only
+the requested project's observations. A missing group has zero counts.
+
+The reference filters the current observations for each identity.
+`groupUses` distributes those same observations by identity in one fold.
+The lists describe contributions, so the database can count each outcome
+within its group without returning individual observations. A group
+lookup never chooses the next procedure. Walking the original metadata
+list keeps ties in encounter order even if the database returns groups
+in a different order. The proof includes provenance, the estimate and
+the final page for every possible encounter order and limit.
+
 ```agda
-  patternResult : Store.World → Text → Graph.PatternValues → Context.PatternObservation
-  patternResult w project p = Context.observedPattern p good bad unsure
-    ((1.0 F.+ F.fromℕ good) F.÷ ((2.0 F.+ F.fromℕ good) F.+ F.fromℕ bad)) (Provenance.get id view)
+  currentUses : Store.World → List X.Experience
+  currentUses w = map (λ r → Observation.Snapshot.experience (ExperienceRead.Row.snapshot r))
+    (LearningStore.World.current (Store.learningView w))
+
+  belongs : Text → UUID → X.Experience → Bool
+  belongs project id e with X.Experience.patternID e
+  ... | nothing = false
+  ... | just key = does (id ≟UUID key) B.∧ does (project ≟Text X.Experience.project e)
+
+  referenceUses : Text → List X.Experience → UUID → List X.Outcome
+  referenceUses project es id = map X.Experience.outcome (filterᵇ (belongs project id) es)
+
+  addUse : UUID → X.Outcome → (UUID → List X.Outcome) → UUID → List X.Outcome
+  addUse key value groups id with id ≟UUID key
+  ... | yes _ = value ∷ groups id
+  ... | no _ = groups id
+
+  groupUses : Text → List X.Experience → UUID → List X.Outcome
+  groupUses project [] = λ _ → []
+  groupUses project (e ∷ es) with X.Experience.patternID e
+  ... | nothing = groupUses project es
+  ... | just key with project ≟Text X.Experience.project e
+  ...   | no _ = groupUses project es
+  ...   | yes _ = addUse key (X.Experience.outcome e) (groupUses project es)
+
+  sameUses : ∀ project es id → groupUses project es id ≡ referenceUses project es id
+  sameUses project [] id = refl
+  sameUses project (e ∷ es) id with X.Experience.patternID e
+  ... | nothing = sameUses project es id
+  ... | just key with project ≟Text X.Experience.project e
+  ...   | no _ with id ≟UUID key
+  ...     | no _ = sameUses project es id
+  ...     | yes _ = sameUses project es id
+  sameUses project (e ∷ es) id | just key | yes _ with id ≟UUID key
+  ...     | no _ = sameUses project es id
+  ...     | yes _ = cong (X.Experience.outcome e ∷_) (sameUses project es id)
+
+  observeUses : Store.World → Graph.PatternValues → List X.Outcome → Context.PatternObservation
+  observeUses w p outcomes = Context.observedPattern p good bad unsure
+    ((1.0 F.+ F.fromℕ good) F.÷ ((2.0 F.+ F.fromℕ good) F.+ F.fromℕ bad))
+    (Provenance.get (Graph.PatternValues.identity p) (Store.learningView w))
     where
-    id = Graph.PatternValues.identity p
-    view = Store.learningView w
-    selected : X.Experience → Bool
-    selected e with X.Experience.patternID e
-    ... | nothing = false
-    ... | just key = does (id ≟UUID key) B.∧ does (project ≟Text X.Experience.project e)
-    classify : X.Experience → X.Outcome
-    classify = X.Experience.outcome
-    outcomes = map classify (filterᵇ selected (map
-      (λ r → Observation.Snapshot.experience (ExperienceRead.Row.snapshot r)) (LearningStore.World.current view)))
     good = Data.List.length (filterᵇ (λ { X.success → true ; _ → false }) outcomes)
     bad = Data.List.length (filterᵇ (λ { X.failure → true ; _ → false }) outcomes)
     unsure = Data.List.length (filterᵇ (λ { X.unknown → true ; _ → false }) outcomes)
+
+  observations : Store.World → (UUID → List X.Outcome) → List Graph.PatternValues →
+    List Context.PatternObservation
+  observations w lookup = map (λ p → observeUses w p (lookup (Graph.PatternValues.identity p)))
+
+  sameObservations : ∀ w project es ps →
+    observations w (groupUses project es) ps ≡ observations w (referenceUses project es) ps
+  sameObservations w project es [] = refl
+  sameObservations w project es (p ∷ ps) = cong₂ _∷_
+    (cong (observeUses w p) (sameUses project es (Graph.PatternValues.identity p)))
+    (sameObservations w project es ps)
+
+  sameRankedPage : ∀ w r ps →
+    Context.selectPatterns unicode r
+      (observations w (groupUses (Context.Request.project r) (currentUses w)) ps) ≡
+    Context.selectPatterns unicode r
+      (observations w (referenceUses (Context.Request.project r) (currentUses w)) ps)
+  sameRankedPage w r ps = cong (Context.selectPatterns unicode r)
+    (sameObservations w (Context.Request.project r) (currentUses w) ps)
 
   contextObserved : Store.World → (s : Context.State) → Context.Reply s → Set
   contextObserved w (Context.retrieving _ phase) reply = retrievalObserved w phase reply
   contextObserved w (Context.assessmentGroups _ _ _) (inj₂ view) = view ≡ Store.learningView w
   contextObserved w (Context.patternResults r _) (inj₂ rows) =
-    rows ↭ map (patternResult w (Context.Request.project r))
+    rows ↭ observations w (groupUses (Context.Request.project r) (currentUses w))
       (Records.listPatterns (just (Context.Request.project r)) (Store.patterns (Store.nodes w)))
   contextObserved _ _ _ = ⊤
 

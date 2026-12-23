@@ -25,7 +25,7 @@ module Mimir.LearningInput where
 open import Data.Nat using (ℕ)
 
 open import Data.List using (List; _++_)
-open import Data.Maybe using (Maybe)
+open import Data.Maybe using (Maybe; just)
 open import Data.Unit using (⊤)
 open import Mimir.UUIDGroups using (UUID)
 open import Data.Integer using (ℤ)
@@ -112,7 +112,7 @@ canonicalReview input assigned resolved = R.review (Review.experienceID input)
   (Review.experienceRevision input) (Review.reviewer input) (Review.rationale input)
   (Review.feedbacks input) (Review.links input) (Review.superseded input)
   (Review.candidates input) (Review.candidateFeedbacks input) (Review.candidateLinks input)
-  resolved assigned (Review.unresolved input)
+  resolved assigned (Review.unresolved input) (just (Review.choice input)) (Review.citation input)
 
 canonicalItemKeepsKey : ∀ assigned input →
   L.LearningItem.localKey (canonicalItem assigned input) ≡ Item.localKey input

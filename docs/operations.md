@@ -1,6 +1,6 @@
 # Operating and troubleshooting Mimir
 
-For Mimir 5.0.0, follow the [coordinated upgrade](releases/5.0.0.md#upgrade-from-4x)
+For Mimir 5.1.0, follow the [coordinated upgrade](releases/5.1.0.md)
 before starting the watcher. A rejected or duplicate proposal is final.
 A first submission can disappear without a review, and a discarded correction
 leaves the accepted revision unchanged. Use diagnostics for technical

@@ -40,6 +40,7 @@ import Mimir.CandidateWire as Candidate
 import Mimir.LearningCandidates as Declaration
 import Mimir.ExperienceSchema as X
 import Mimir.ReviewSchema as R
+import Mimir.StructuredLearning as S
 import Mimir.LearningSchema as L
 import Mimir.NumericValidation as N
 import Mimir.ReviewObservation as Observation
@@ -194,7 +195,9 @@ module Encode (format : Formatting) where
     ("candidates" , V.array (map candidate (R.Review.candidates r))) ∷
     ("candidate_feedback" , V.array (map candidateFeedback (R.Review.candidateFeedbacks r))) ∷
     ("candidate_links" , V.array (map candidateLink (R.Review.candidateLinks r))) ∷
-    (nonempty "assessments" assessment (R.Review.assessments r) ++ nonempty "extracted_items" item (R.Review.extracted r) ++
+    (presentField "decision" (λ c → V.string (S.choiceText c)) (R.Review.choice r) ++
+      presentField "evidence_index" V.unsigned (R.Review.citation r) ++
+      nonempty "assessments" assessment (R.Review.assessments r) ++ nonempty "extracted_items" item (R.Review.extracted r) ++
       nonempty "unresolved_items" V.unsigned (R.Review.unresolved r)))
 
   snapshot : Observation.Snapshot → V.Value

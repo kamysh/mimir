@@ -18,12 +18,21 @@ supplies the reviewer and both revision tokens. Index evidence from zero.
 | Decision | Required change |
 |---|---|
 | accept | One pattern with situation and approach, or one belief with a verified supporting passage |
+| reinforce | Retain one cited outcome for the procedure identified by the proposal’s `pattern_id` |
 | confirm | One support entry for an existing belief with positive weight |
 | contradict | One defeat entry for an existing belief with positive weight |
 | reject | Discard unsupported input |
 | duplicate | Discard redundant evidence |
 
-For example, a procedure can be submitted as
+For an independent use of a known procedure, the judge sends
+`{"decision":"reinforce","evidence_index":0}` when the first evidence
+entry supports the result. The stored review explains the decision.
+The current experience supplies exactly one success or failure. Replaying
+the incident does not increment the count. A published correction replaces
+the earlier result. A linked proposal cannot create a new procedure.
+Use `duplicate` only for redundant evidence.
+
+For example, a new procedure can be submitted as
 `{"decision":"accept","evidence_index":0,"candidates":[{"kind":"pattern","key":"check-count","situation":"A filter can select zero tests","approach":"Verify the executed count"}]}`.
 Every publication needs an in-range citation. A discard has only a decision.
 The reviewer explains why in the separate rationale. No follow-up question,

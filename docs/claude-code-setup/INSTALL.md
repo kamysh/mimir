@@ -149,9 +149,10 @@ directory, then run `cp "$skill" "$target"` and `cmp "$skill" "$target"`.
 For a customized file, merge the changes and verify the example below against
 the installed text.
 
-For Mimir 5.0.0 use matching contract 5 binaries and refresh both clients
-if installed. Follow the [upgrade checklist](../releases/5.0.0.md#upgrade-from-4x). Migration 018 separates pending input from
-published revisions. The watcher marks its own MCP subprocess as a judge.
+For Mimir 5.1.0 use matching contract 5 binaries and refresh both clients
+if installed. Follow the [upgrade checklist](../releases/5.1.0.md). Migration 018 separates pending input from
+published revisions. Migration 019 allows the judge to reinforce an existing
+procedure with a cited outcome. The watcher marks its own MCP subprocess as a judge.
 Never set `MIMIR_JUDGE_SESSION` for a reporting client. This separates roles
 within the configured workflow. It cannot authenticate a local process that
 controls its own environment and database credentials.

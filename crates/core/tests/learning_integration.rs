@@ -1389,6 +1389,69 @@ async fn supersession_is_reversible_and_feedback_survives_propagation() {
     svc.delete_project(&project).await.unwrap();
 }
 #[tokio::test]
+async fn grouped_pattern_evidence_preserves_encounter_order_and_every_prefix() {
+    let svc = service().await;
+    let project = format!("learning-{}", Uuid::new_v4());
+    let term = Uuid::new_v4().simple().to_string();
+    for i in 0..7 {
+        svc.add_pattern_in_project(&term, &format!("approach {i}"), 0.5, Some(&project))
+            .await
+            .unwrap();
+    }
+    let encountered: Vec<_> = svc
+        .list_patterns(Some(&project))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.situation == term)
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(encountered.len(), 7);
+    // The last match wins. Unknown ties with unobserved procedures.
+    for (i, outcome) in [
+        (0, Outcome::Failure),
+        (3, Outcome::Unknown),
+        (6, Outcome::Success),
+    ] {
+        let mut e = experience(&project);
+        e.pattern_id = Some(encountered[i]);
+        e.outcome = outcome;
+        svc.create_experience(&e.with_identity(())).await.unwrap();
+    }
+    let expected = [6, 1, 2, 3, 4, 5, 0].map(|i| encountered[i]);
+    for limit in [None, Some(1), Some(3), Some(5), Some(7), Some(8)] {
+        let page = svc
+            .query_learning_context(&term, &project, limit)
+            .await
+            .unwrap();
+        let end = limit.unwrap_or(7).min(7);
+        assert_eq!(
+            page.patterns
+                .iter()
+                .map(|p| p.pattern.id)
+                .collect::<Vec<_>>(),
+            expected[..end]
+        );
+        for result in page.patterns {
+            assert_eq!(
+                result.successes,
+                usize::from(result.pattern.id == encountered[6])
+            );
+            assert_eq!(
+                result.failures,
+                usize::from(result.pattern.id == encountered[0])
+            );
+            assert_eq!(
+                result.unknown,
+                usize::from(result.pattern.id == encountered[3])
+            );
+            assert!(result.candidate_provenance.is_none());
+        }
+    }
+    svc.delete_project(&project).await.unwrap();
+}
+
+#[tokio::test]
 async fn scoped_pattern_outcomes_replace_instead_of_accumulate() {
     let svc = service().await;
     let project = format!("learning-{}", Uuid::new_v4());

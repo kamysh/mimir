@@ -18,6 +18,8 @@ acquire database locks.
 -- database target existence are separate obligations, not implicit premises.
 module Mimir.ReviewSchema where
 
+open import Data.Maybe using (Maybe; just; nothing)
+import Mimir.StructuredLearning as S
 open import Data.Empty using (⊥)
 open import Data.Integer using (ℤ; +_)
 import Data.Integer.Properties as Integer
@@ -77,6 +79,8 @@ record Review : Set where
     assessments : List Assessment
     extracted : List LearningItem
     unresolved : List ℕ
+    choice : Maybe S.Choice
+    citation : Maybe ℕ
 
 module IDs = Equality UUID _≟UUID_
 module TextKeys = Equality Text _≟Text_
@@ -255,6 +259,13 @@ validReviewNeverRejected : ∀ r → ReviewValid r → reported (validateReview 
 validReviewNeverRejected r = noFalseRejection (validateReview r)
 ```
 
+## A cited procedure outcome is a learning change
+
+A reinforcement records a decision and citation even though the graph
+gains no new node. Persist the review so that readback and retry can
+distinguish it from an empty acknowledgement. The source check binds it
+to the procedure used. Older ledger rows may lack the decision fields.
+
 ## Processing without learning changes
 
 A rationale explains a decision to the caller. Saving that explanation as a review would make an empty result indistinguishable from a contribution. Use the same classification for retries, history and current status. For example a routine check with no lessons advances the counter only.
@@ -265,10 +276,15 @@ data Storage : Set where
   learning : Review → Storage
 
 storage : Review → Storage
-storage r with Review.candidates r | Review.assessments r | Review.extracted r |
+storage r with Review.choice r
+... | just S.reinforce = learning r
+... | _ with Review.candidates r | Review.assessments r | Review.extracted r |
   Review.superseded r | Review.feedbacks r | Review.links r |
   Review.candidateFeedbacks r | Review.candidateLinks r
-... | [] | [] | [] | [] | [] | [] | [] | [] = dispositions (Review.unresolved r)
-... | _ | _ | _ | _ | _ | _ | _ | _ = learning r
+...   | [] | [] | [] | [] | [] | [] | [] | [] = dispositions (Review.unresolved r)
+...   | _ | _ | _ | _ | _ | _ | _ | _ = learning r
+
+reinforcementRecorded : ∀ r → Review.choice r ≡ just S.reinforce → storage r ≡ learning r
+reinforcementRecorded r chosen rewrite chosen = refl
 
 ```

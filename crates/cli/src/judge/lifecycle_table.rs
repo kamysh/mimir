@@ -148,7 +148,7 @@ pub(super) fn restore(arg1: Source, arg2: Reason, arg3: bool) -> Phase {
         (Source::Unreviewed, Reason::BackendFailure, false) => Phase::Backend,
         (Source::Unreviewed, Reason::BackendFailure, true) => Phase::Automatic,
         (Source::Unreviewed, Reason::ClientFailure, false) => Phase::Client,
-        (Source::Unreviewed, Reason::ClientFailure, true) => Phase::Client,
+        (Source::Unreviewed, Reason::ClientFailure, true) => Phase::Automatic,
         (Source::Unreviewed, Reason::ReadFailure, false) => Phase::Access,
         (Source::Unreviewed, Reason::ReadFailure, true) => Phase::Access,
         (Source::Unreviewed, Reason::Incomplete, false) => Phase::InspectOnly,

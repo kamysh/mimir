@@ -173,6 +173,133 @@ record Case : Set where
 -- obstruction releases the hold after rereading its still-pending source.
 ```
 
+## A judge searches in bounded steps
+
+A reporter can submit a proposal in a project with thousands of beliefs.
+Asking for every match can exceed the MCP response limit before the judge
+has read a single item. A retry from scratch can repeat the identical mistake.
+The judge host therefore bounds query_learning_context, query_document and
+query_relevant before sending them. Other MCP clients keep their public
+semantics. Five is a starting count, chosen because the two incident queries
+each fit at five. It cannot bound the size of an individual document.
+
+A smaller positive request stays smaller. Zero or an invalid argument goes
+back for correction. For a structured result_too_large refusal naming this
+search, halve the count, rounding down. Five becomes two and then one.
+Keep the same project, context and tool. At one, return the intact refusal
+so the judge can change its question. Never truncate JSON or treat a refusal
+as an empty search. This costs at most two extra reads. It avoids retrying
+a write whose outcome might be unknown.
+
+The MCP error flag alone says nothing about the cause. Decode the payload
+first. Forward needs_input and needs_correction on reads. An unknown error
+remains a tool failure. Writes still require their own confirmation protocol.
+The type of a retry below carries only a search, never a publication.
+
+```agda
+module JudgeSearch where
+  open import Data.Nat using (suc; _<_; _≤_; z≤n; s≤s)
+
+  data Read : Set where learning document relevant : Read
+  data Size : Set where one two three four five : Size
+  count : Size → ℕ
+  count one = 1
+  count two = 2
+  count three = 3
+  count four = 4
+  count five = 5
+
+  start : Maybe ℕ → Maybe Size
+  start nothing = just five
+  start (just 0) = nothing
+  start (just 1) = just one
+  start (just 2) = just two
+  start (just 3) = just three
+  start (just 4) = just four
+  start (just _) = just five
+
+  bounded : ∀ s → 1 ≤ count s Data.Product.× count s ≤ 5
+  bounded one = s≤s z≤n Data.Product., s≤s z≤n
+  bounded two = s≤s z≤n Data.Product., s≤s (s≤s z≤n)
+  bounded three = s≤s z≤n Data.Product., s≤s (s≤s (s≤s z≤n))
+  bounded four = s≤s z≤n Data.Product., s≤s (s≤s (s≤s (s≤s z≤n)))
+  bounded five = s≤s z≤n Data.Product., s≤s (s≤s (s≤s (s≤s (s≤s z≤n))))
+
+  smaller : Size → Maybe Size
+  smaller one = nothing
+  smaller two = just one
+  smaller three = just one
+  smaller four = just two
+  smaller five = just two
+
+  decreases : ∀ s {t} → smaller s ≡ just t → count t < count s
+  decreases one ()
+  decreases two refl = s≤s (s≤s z≤n)
+  decreases three refl = s≤s (s≤s z≤n)
+  decreases four refl = s≤s (s≤s (s≤s z≤n))
+  decreases five refl = s≤s (s≤s (s≤s z≤n))
+
+  data Reply : Set where
+    matchingOversize success correction needsInput unknownError : Reply
+  data SearchStep : Set where
+    retryRead : Read → Text → Text → Size → SearchStep
+    deliver : Reply → SearchStep
+    toolFailure : SearchStep
+
+  step : Read → Text → Text → Size → Reply → SearchStep
+  step r p q s matchingOversize with smaller s
+  ... | just t = retryRead r p q t
+  ... | nothing = deliver matchingOversize
+  step _ _ _ _ unknownError = toolFailure
+  step _ _ _ _ reply = deliver reply
+
+  narrowInsteadOfLoop : ∀ r p q s → smaller s ≡ nothing →
+    step r p q s matchingOversize ≡ deliver matchingOversize
+  narrowInsteadOfLoop r p q s stop rewrite stop = refl
+
+  sameSearch : ∀ r p q s t → smaller s ≡ just t →
+    step r p q s matchingOversize ≡ retryRead r p q t
+  sameSearch r p q s t advance rewrite advance = refl
+```
+
+## Recover a previously blocked search
+
+Older clients erased the error body. A generic failure by itself does not
+prove that a search was too large. Authorize a fresh bounded attempt only
+for an unreviewed current revision with a restore-client hold and a final
+matching pair of search request and old unclassified error. Require a valid
+project and context, and an absent limit or a count above five. Never replay
+the transcript as a command. Keep the hold until the new outcome is known.
+New unknown failures carry a different diagnosis, so this exception cannot
+reopen them repeatedly. A subsequent event invalidates the earlier pair.
+
+```agda
+module SearchRecovery where
+  open JudgeSearch using (Read)
+  data Event : Set where
+    unrestricted : Read → Event
+    oldFailure : Read → Event
+    unrelated : Event
+
+  matches : Read → Read → Bool
+  matches JudgeSearch.learning JudgeSearch.learning = true
+  matches JudgeSearch.document JudgeSearch.document = true
+  matches JudgeSearch.relevant JudgeSearch.relevant = true
+  matches _ _ = false
+
+  eligible : List Event → Bool
+  eligible (a ∷ b ∷ c ∷ xs) = eligible (b ∷ c ∷ xs)
+  eligible (unrestricted r ∷ oldFailure t ∷ []) = matches r t
+  eligible _ = false
+
+  finalPair : ∀ xs r t →
+    eligible (xs ++ (unrestricted r ∷ oldFailure t ∷ [])) ≡ matches r t
+  finalPair [] r t = refl
+  finalPair (x ∷ []) r t = refl
+  finalPair (x ∷ y ∷ []) r t = refl
+  finalPair (x ∷ y ∷ z ∷ xs) r t = finalPair (y ∷ z ∷ xs) r t
+```
+
 The last two events of the latest attempt for the pending revision decide
 whether a fixed handler can retry it. A rejected explanation read with a
 valid UUID and omitted limit is one example. If another event follows that
@@ -816,7 +943,8 @@ module Lifecycle where
   restore unreviewed correction false = edit
   restore unreviewed backendFailure true = automatic
   restore unreviewed backendFailure false = backend
-  restore unreviewed clientFailure _ = client
+  restore unreviewed clientFailure true = automatic
+  restore unreviewed clientFailure false = client
   restore unreviewed readFailure _ = access
   restore unreviewed incomplete _ = inspectOnly
 

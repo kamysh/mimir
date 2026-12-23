@@ -50,11 +50,11 @@ pub fn tools() -> Vec<Value> {
             {"properties":{"expected_revision":{"minimum":1},"experience":{"required":["id"]}}}
         ]}}),
         json!({"name":"pending_experiences","description":"Get new or changed experiences awaiting review, oldest first. Omit limit for all matching experiences, or supply a positive count. Successful review removes that exact version; failed/stale submissions leave it pending. A judge may temporarily exclude deferred IDs; an empty filtered array does not prove the whole queue is empty. No claim or lease; concurrent reviewers use revision checks.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"limit":{"type":"integer","minimum":1},"exclude_ids":{"type":"array","items":uuid}}}}),
-        json!({"name":"review_experience","description":"Judge session only. Publish a single cited candidate or confirm or contradict one existing belief. Reject and duplicate discard the pending proposal without learning.","inputSchema":{"type":"object","properties":{
+        json!({"name":"review_experience","description":"Judge session only. Reinforce independent use of the recorded pattern_id with evidence_index and no candidate or feedback. Accept a new procedure only for an unlinked proposal. Accept a grounded belief or confirm or contradict one existing belief. Reject and duplicate discard the pending proposal without learning.","inputSchema":{"type":"object","properties":{
             "expected_review_revision":{"type":"integer","minimum":0},
             "review":{"type":"object","additionalProperties":false,"properties":{
                 "experience_id":uuid,"experience_revision":{"type":"integer","minimum":1},"reviewer":{"type":"string"},"rationale":{"type":"string"},
-                "decision":{"type":"string","enum":["accept","confirm","contradict","reject","duplicate"]},
+                "decision":{"type":"string","enum":["accept","reinforce","confirm","contradict","reject","duplicate"]},
                 "evidence_index":{"type":"integer","minimum":0},
                 "feedback":{"type":"array","minItems":1,"maxItems":1,"items":feedback},
                 "candidates":{"type":"array","minItems":1,"maxItems":1,"items":candidate}},

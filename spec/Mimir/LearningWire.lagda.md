@@ -269,7 +269,7 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     required "evidence" (readArray evidenceEntry) fields >>= nonempty >>= λ evidence →
     defaulted "belief_ids" [] (readArray uuid) fields >>= λ beliefs → optional "pattern_id" uuid fields >>= λ patternID →
     inj₂ (Input.experience (S.proposal project problem conditions decision reasoning expectation observation result lesson scope
-      (proj₁ evidence) (proj₂ evidence)) id (proj₁ project) (proj₁ problem) (proj₁ decision) (observed result)
+      (proj₁ evidence) (proj₂ evidence) patternID) id (proj₁ project) (proj₁ problem) (proj₁ decision) (observed result)
       (map summary (proj₁ evidence ∷ proj₂ evidence)) beliefs patternID []))
     where
     summary : S.Evidence → T.Text
@@ -302,6 +302,10 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     required "relation" relation fields >>= λ relation → required "weight" number fields >>= λ weight →
     inj₂ (R.candidateLink from to relation weight))
 
+  reviewChoice : V.Value → Fault ⊎ S.Choice
+  reviewChoice = (enum (("accept" , S.accept) ∷ ("reinforce" , S.reinforce) ∷ ("confirm" , S.support) ∷ ("contradict" , S.defeat) ∷
+      ("reject" , S.unsupported) ∷ ("duplicate" , S.redundant) ∷ []))
+
   review : V.Value → Fault ⊎ R.Review
   review = recordOf ("decision" ∷ "evidence_index" ∷ "experience_id" ∷ "experience_revision" ∷ "reviewer" ∷ "rationale" ∷ "feedback" ∷ "links" ∷
     "superseded_beliefs" ∷ "candidates" ∷ "candidate_feedback" ∷ "candidate_links" ∷ "assessments" ∷
@@ -309,6 +313,8 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     required "experience_id" uuid fields >>= λ id → required "experience_revision" i64 fields >>= λ revision →
     required "reviewer" V.asString fields >>= λ reviewer → required "rationale" V.asString fields >>= λ rationale →
     defaulted "feedback" [] (readArray feedback) fields >>= λ feedbacks →
+    optional "decision" reviewChoice fields >>= λ selected →
+    optional "evidence_index" (unsigned sizeMaximum) fields >>= λ cited →
     defaulted "links" [] (readArray link) fields >>= λ links →
     defaulted "superseded_beliefs" [] (readArray uuid) fields >>= λ superseded →
     defaulted "candidates" [] (readArray (Candidate.decode conversion Objects.rejectKnownRepeated)) fields >>= λ candidates →
@@ -318,15 +324,14 @@ module Decode (conversion : Conversion.Contract) (sizeMaximum : ℕ) where
     defaulted "extracted_items" [] (readArray item) fields >>= λ extracted →
     defaulted "unresolved_items" [] (readArray (unsigned sizeMaximum)) fields >>= λ coverage →
     inj₂ (R.review id revision reviewer rationale feedbacks links superseded candidates
-      candidateFeedbacks candidateLinks assessments extracted coverage))
+      candidateFeedbacks candidateLinks assessments extracted coverage selected cited))
 
   reviewInput : V.Value → Fault ⊎ Input.Review
   reviewInput = recordOf ("experience_id" ∷ "experience_revision" ∷ "reviewer" ∷ "rationale" ∷ "decision" ∷
     "evidence_index" ∷ "feedback" ∷ "candidates" ∷ []) (λ fields →
     required "experience_id" uuid fields >>= λ id → required "experience_revision" i64 fields >>= λ revision →
     required "reviewer" V.asString fields >>= λ reviewer → required "rationale" V.asString fields >>= λ rationale →
-    required "decision" (enum (("accept" , S.accept) ∷ ("confirm" , S.support) ∷ ("contradict" , S.defeat) ∷
-      ("reject" , S.unsupported) ∷ ("duplicate" , S.redundant) ∷ [])) fields >>= λ choice →
+    required "decision" reviewChoice fields >>= λ choice →
     optional "evidence_index" (unsigned sizeMaximum) fields >>= λ citation →
     defaulted "feedback" [] (readArray feedback) fields >>= λ feedbacks →
     defaulted "candidates" [] (readArray (Candidate.decode conversion Objects.rejectKnownRepeated)) fields >>= λ candidates →

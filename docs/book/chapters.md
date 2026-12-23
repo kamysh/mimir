@@ -43,7 +43,7 @@ A history made entirely of new entries would make a correction look like corrobo
 # The evaluator’s job | 27 0 28 H
 Mimir pins Monday’s proposal to a revision. The external judge compares Ada’s claim with the evidence and existing knowledge. The log establishes that the isolated run passed. It cannot establish why the previous run failed. A proposed procedure to check for shared test files is defensible. A claim that every timeout has this cause is unsupported.
 
-The judge must choose one outcome. It can accept a new procedure or grounded belief, confirm or contradict a belief, reject an unsupported proposal or discard a duplicate. A publication cites a specific evidence entry. Rejection and duplication discard the pending proposal without saving an empty review. There is no request for Ada to provide more evidence.
+The judge must choose one outcome. It can accept a new procedure or grounded belief, reinforce a recorded procedure with an independent outcome, confirm or contradict a belief, reject an unsupported proposal or discard a duplicate. A publication cites a specific evidence entry. Rejection and duplication discard the pending proposal without saving an empty review. There is no request for Ada to provide more evidence.
 
 A malformed reply is a different situation. Mimir has no valid decision to apply. The [turn rules](#ReviewDecision) govern correction and retry. A transport failure cannot turn a queued proposal into a rejection.
 

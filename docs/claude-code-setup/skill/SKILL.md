@@ -117,6 +117,9 @@ Use finite numbers for value, baseline and result. All other evidence fields
 are strings. Compare the same workload in the same unit. Use `success` or
 `failure` for the observed outcome. Include optional `belief_ids` and
 `pattern_id` only for knowledge actually used. Retrieval alone proves nothing.
+If an existing procedure was tried, report its exact `pattern_id` and
+the observed success or failure. The judge can reinforce it without
+publishing another procedure. Reuse the incident ID for corrections.
 
 Omit the ID on creation. Keep the returned `experience.id`. For a correction
 read `get_experience`, edit its `experience.proposal`, add the same `id`

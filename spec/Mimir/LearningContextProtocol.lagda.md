@@ -104,10 +104,10 @@ Equal scores and estimates preserve the encounter order of the observed
 rows. The count is applied after selection and ranking. UUIDs identify
 records and carry no ranking information.
 
-Outcome counts and estimates are inputs supplied by the store. They
-describe recorded uses in the requested project, using the current
-revision of each experience. An unknown result contributes to neither success nor failure. This module constrains how the reported values affect selection
-and leaves their statistical computation to the existing store.
+The [application protocol](ApplicationProtocol.lagda.md) groups current
+project outcomes by procedure. Unknown outcomes are reported separately
+and leave the estimate unchanged. Its `sameRankedPage` proof applies
+this selection to both grouped and individually counted observations.
 
 ```agda
 
