@@ -89,7 +89,17 @@ data ConfigurationCommand : Set where
   check : Maybe Path.Path → ConfigurationCommand
   upgrade : Maybe Path.Path → Maybe Path.Path → ConfigurationCommand
 
+-- SessionStart settings are local to one client. Only change commands
+-- accept a dry-run flag and an optional reviewed plan identifier.
+data AgentClient : Set where
+  codex claude : AgentClient
+
+data ReminderAction : Set where
+  previewReminder : ReminderAction
+  installReminder removeReminder : Bool → Maybe Text → ReminderAction
+
 data Command : Set where
+  integration : AgentClient → ReminderAction → Command
   configuration : ConfigurationCommand → Command
   init : List (String × Text) → Command
   service : ServiceCommand → Command
@@ -103,6 +113,9 @@ serviceCommand : Command → Maybe ServiceCommand
 serviceCommand (service command) = just command
 serviceCommand reembed = just reembedMissing
 serviceCommand _ = nothing
+
+offlineReminder : ∀ c a → serviceCommand (integration c a) ≡ nothing
+offlineReminder c a = refl
 
 -- UUID arguments of these commands are parsed before configuration/database
 -- access. Evidence UUIDs are parsed after connection, as in the native command.

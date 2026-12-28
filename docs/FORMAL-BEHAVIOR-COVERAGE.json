@@ -2,7 +2,7 @@
   "scope": "Application behavior, with standard libraries supplied externally; see the current value audit and historical verification receipt separately.",
   "counts": {
     "mcp": 34,
-    "cli_leaves": 31,
+    "cli_leaves": 34,
     "lifecycle_groups": 8
   },
   "mcp": [
@@ -1026,6 +1026,42 @@
     }
   ],
   "cli": [
+    {
+      "name": "integration check",
+      "source": "crates/agent-integration/src/lib.rs",
+      "step": 4,
+      "existing_modules": [],
+      "completion_modules": [
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationBehavior.lagda.md"
+      ],
+      "status": "partially-specified",
+      "remaining": "The model covers client selection and administrative dispatch. Filesystem behavior is tested through the CLI."
+    },
+    {
+      "name": "integration install",
+      "source": "crates/agent-integration/src/lib.rs",
+      "step": 4,
+      "existing_modules": [],
+      "completion_modules": [
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationBehavior.lagda.md"
+      ],
+      "status": "partially-specified",
+      "remaining": "The model covers client selection and administrative dispatch. Filesystem behavior is tested through the CLI."
+    },
+    {
+      "name": "integration uninstall",
+      "source": "crates/agent-integration/src/lib.rs",
+      "step": 4,
+      "existing_modules": [],
+      "completion_modules": [
+        "spec/Mimir/CLI.lagda.md",
+        "spec/Mimir/ApplicationBehavior.lagda.md"
+      ],
+      "status": "partially-specified",
+      "remaining": "The model covers client selection and administrative dispatch. Filesystem behavior is tested through the CLI."
+    },
     {
       "name": "init",
       "source": "crates/cli/src/main.rs",

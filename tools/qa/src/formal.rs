@@ -231,11 +231,27 @@ pub fn check() -> Result<()> {
     let main = "crates/cli/src/main.rs";
     let mut commands: Vec<String> = variants(&root, main, "Command")?
         .iter()
-        .filter(|n| !["Config", "Judge", "Evidence", "Delete", "Doc", "Hook"].contains(&n.as_str()))
+        .filter(|n| {
+            ![
+                "Config",
+                "Judge",
+                "Evidence",
+                "Delete",
+                "Doc",
+                "Hook",
+                "Integration",
+            ]
+            .contains(&n.as_str())
+        })
         .map(|n| kebab(n))
         .collect();
     for (prefix, name, source) in [
         ("config", "Command", "crates/cli/src/configuration.rs"),
+        (
+            "integration",
+            "Command",
+            "crates/agent-integration/src/lib.rs",
+        ),
         ("evidence", "EvidenceCmd", main),
         ("delete", "DeleteCmd", main),
         ("doc", "DocCmd", main),

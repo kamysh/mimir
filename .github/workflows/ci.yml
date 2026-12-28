@@ -19,6 +19,8 @@ jobs:
         # The isolated runner tests need the local bwrap sandbox and run via
         # the repository's isolated harness scripts.
         run: nix develop --command cargo test --workspace --lib --bins
+      - name: Offline client integration tests
+        run: nix develop --command cargo test -p mimir --test agent_integration
       - name: Agda aggregate and reader topics
         run: nix develop --command bash scripts/formal/check-readers.sh
       - name: Formal coverage

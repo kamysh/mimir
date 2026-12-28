@@ -109,16 +109,16 @@ tool still follows its previous policy. An already running session may retain
 its previous configuration. To roll back, restore only the previous values
 for these three tools, remove any tables you added and start a fresh session.
 
-## Install the shared skill and standing guidance
+## Install the shared skill
 
 [skill/SKILL.md](skill/SKILL.md) is the canonical skill for both clients.
 It uses project-scoped queries, evidence evaluation and
 selective durable writeback. No automatic retrieval or Stop gate is assumed.
 
-| Client | Skill location for a new setup | Global instructions |
-| --- | --- | --- |
-| Codex | `~/.agents/skills/mimir/SKILL.md` | `~/.codex/AGENTS.md` or configured Codex home |
-| Claude Code | `~/.claude/skills/mimir/SKILL.md` | `~/.claude/CLAUDE.md` |
+| Client | Skill location for a new setup |
+| --- | --- |
+| Codex | `~/.agents/skills/mimir/SKILL.md` |
+| Claude Code | `~/.claude/skills/mimir/SKILL.md` |
 
 ### Update and verify every client
 
@@ -149,8 +149,8 @@ directory, then run `cp "$skill" "$target"` and `cmp "$skill" "$target"`.
 For a customized file, merge the changes and verify the example below against
 the installed text.
 
-For Mimir 5.1.0 use matching contract 5 binaries and refresh both clients
-if installed. Follow the [upgrade checklist](../releases/5.1.0.md). Migration 018 separates pending input from
+For Mimir 5.2.0 use matching contract 5 binaries and refresh both clients
+if installed. Follow the [upgrade checklist](../releases/5.2.0.md). Migration 018 separates pending input from
 published revisions. Migration 019 allows the judge to reinforce an existing
 procedure with a cited outcome. The watcher marks its own MCP subprocess as a judge.
 Never set `MIMIR_JUDGE_SESSION` for a reporting client. This separates roles
@@ -172,59 +172,58 @@ controls its own environment and database credentials.
    Check [review completion](../learning-assessments.md#evidence-and-review-completion)
    before reporting what was learned.
 
-Merge [CLAUDE.md](CLAUDE.md)'s Mimir section into the client's global instructions;
-its content applies to both clients. Replace an older Mimir section rather than
-appending contradictory rules. Preserve other sections.
-Sources: [Codex skills](https://learn.chatgpt.com/docs/build-skills),
-[Claude skills](https://code.claude.com/docs/en/skills).
-
 ## Install one purpose-focused reminder
 
-Choose [reminders/mimir.md](reminders/mimir.md) for Mimir alone, or
-[reminders/mimir-muninn.md](reminders/mimir-muninn.md) when both tools and skills
-are installed. The combined wording is shared with Muninn's installation guide.
-If Muninn already installed a combined reminder, reuse that hook and its text
-file; do not add another one for Mimir. Installing the second tool should update
-an existing single-tool reminder to the combined version.
+This release embeds the reminder templates in the CLI. Install the shared
+skill first. Keep its workflow in `SKILL.md` and one SessionStart hook.
+No global instruction block or Python helper is needed. Back up customized
+skills before merging. Retire duplicate global sections and obsolete setup
+helpers only within the agreed scope. Preserve unrelated client settings.
 
-For a new reminder, from the repository root:
+On first explicit use (`$mimir` in Codex or `/mimir` in Claude Code), the
+skill checks the active client and offers setup if needed. For direct use,
+select one client and inspect the proposed files before installing.
 
 ```sh
-REMINDER_SOURCE=docs/claude-code-setup/reminders/mimir.md
-# For both tools, select this instead:
-# REMINDER_SOURCE=docs/claude-code-setup/reminders/mimir-muninn.md
-
-# Codex
-mkdir -p "${CODEX_HOME:-$HOME/.codex}"
-cp "$REMINDER_SOURCE" "${CODEX_HOME:-$HOME/.codex}/mimir-reminder.md"
-# Claude Code
-mkdir -p "$HOME/.claude"
-cp "$REMINDER_SOURCE" "$HOME/.claude/mimir-reminder.md"
+client=codex  # or claude
+mimir integration check --client "$client" --json
+# After review, substitute the plan from check for PLAN.
+mimir integration install --client "$client" --expect PLAN
+mimir integration check --client "$client"
 ```
 
-Run only the selected client's copy commands. The reminder lives independently
-of the source checkout. Adapt paths for a custom client configuration directory.
+The offline check reads the user's Codex `hooks.json` or Claude Code
+`settings.json`, respecting `CODEX_HOME` and `CLAUDE_CONFIG_DIR`.
+It detects a companion skill under the client's skills directory or, for
+Codex, `~/.agents/skills`. An existing companion hook also counts.
+Installation reuses the existing reminder filename and command. With both
+skills present, either binary can install the combined text. Only the
+reminder is managed. MCP registration, hook trust and tool permissions
+are separate. Review a new Codex hook in `/hooks`.
 
-### Codex
+All three operations accept `--json`. Check returns `configured` or
+`changes_available`. The latter includes a list of changes and an opaque
+`plan`. Both install and uninstall accept `--dry-run` and optional
+`--expect PLAN`. A successful change returns `applied`. A repeated
+uninstall returns `absent`. On a stale plan, custom or duplicate reminder,
+invalid settings or other failure, check the exit status and review the
+error before retrying. If a write fails, inspect both files. Each file is
+replaced atomically and prior files are backed up in a private
+`.session-backup-*` directory under the client configuration directory.
 
-Merge the `SessionStart` entry from [codex-hooks.json](codex-hooks.json) into
-`${CODEX_HOME:-$HOME/.codex}/hooks.json`. Use one representation; do not duplicate
-it in inline TOML or project hooks. Review and trust the new or changed definition
-through `/hooks`; Codex skips untrusted definitions. Leave trust records to the
-client. The unfiltered event covers startup, resume, clear and post-compaction
-context. See the [Codex hook reference](https://learn.chatgpt.com/docs/hooks).
+To remove this application's guidance, preview the change first.
 
-### Claude Code
+```sh
+mimir integration uninstall --client "$client" --dry-run --json
+mimir integration uninstall --client "$client" --expect PLAN
+```
 
-Merge the `SessionStart` entry from [settings.json](settings.json) into
-`~/.claude/settings.json`. Inspect it through `/hooks` and verify in a fresh
-session. The unfiltered event includes startup, resume and compaction. See the
-[Claude hook reference](https://code.claude.com/docs/en/hooks#sessionstart).
-
-Both templates only read and print a text file. They perform no query or write,
-compute no ratings and impose no tool-call or consolidation gate. The reminder
-asks the agent to assess retrieved information in plain language. A deliberate
-choice to omit the hook does not disable Mimir; report that setup choice.
+A combined hook keeps the other application's reminder. Removing the last
+reminder removes its action and managed text. Uninstall leaves skills and
+servers installed, so a later explicit invocation can offer setup again.
+Check the actual hook command for the active filename. The hook prints
+guidance on startup, resume and compaction. A file check cannot establish
+delivery or trust.
 
 ## Upgrade an enforced setup
 
@@ -264,17 +263,10 @@ capture. Start `mimir judge watch` to process pending work.
 ## Verify configuration, delivery and usefulness separately
 
 1. Parse the merged JSON; compare the diff with the backup. Confirm the selected
-   reminder, skill and standing guidance agree and unrelated settings survived.
+   reminder and skill agree and unrelated settings survived.
 2. Run the actual reminder command directly. It should emit the selected text,
-   exit zero and perform no retrieval or mutation. Example for a new Claude setup:
-
-   ```sh
-   printf '%s\n' '{"hook_event_name":"SessionStart","source":"compact"}' |
-     sh -c 'cat "$HOME/.claude/mimir-reminder.md"'
-   ```
-
-   For Codex use the command from `codex-hooks.json`. Supplying `source: compact`
-   manually tests the command's output, not client compaction.
+   exit zero and perform no retrieval or mutation. Use the path in the
+   check report. A simulated compact event only tests command output.
 3. Inspect client MCP registration and reconnect or use a fresh session. Make a
    focused `query_relevant` call for known stored knowledge and evaluate the result.
    A successful `mcp list` alone does not prove the running session is connected.

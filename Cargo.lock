@@ -9,6 +9,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-integration"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1546,8 +1559,9 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "mimir"
-version = "5.1.0"
+version = "5.2.0"
 dependencies = [
+ "agent-integration",
  "anyhow",
  "chrono",
  "clap",
@@ -1567,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-core"
-version = "5.1.0"
+version = "5.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1595,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-mcp"
-version = "5.1.0"
+version = "5.2.0"
 dependencies = [
  "anyhow",
  "mimir-core",
@@ -1610,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-notifications"
-version = "5.1.0"
+version = "5.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

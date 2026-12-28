@@ -264,9 +264,11 @@ data Control : Set where
     inspectProgress investigate inspectAttempt manageReminders recover supplyContext
     checkWorking chooseProject : Control
   business : CLI.ServiceCommand → Control
+  sessionStart : CLI.AgentClient → CLI.ReminderAction → Control
 
 control : CLI.Command → Control
 control (CLI.init _) = establish
+control (CLI.integration client action) = sessionStart client action
 control (CLI.configuration (CLI.check _)) = inspectSettings
 control (CLI.configuration (CLI.upgrade _ _)) = upgradeSettings
 control (CLI.service command) = business command
