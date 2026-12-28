@@ -18,19 +18,23 @@ procedure. Both use purpose-focused guidance and advisory lifecycle reminders.
   `$EDITOR` and will block your shell indefinitely. Use the
   non-interactive `mimir init KEY=VALUE ...` form instead (Step 4).
 
-## Upgrading to Mimir 5.2.0
+## Upgrading to Mimir 5.2.1
 
-Read the [5.2.0 upgrade checklist](docs/releases/5.2.0.md)
-before connecting either new program. Stop the watcher and other writers,
-disconnect MCP clients and prepare a recovery point. Replace both binaries.
-Check the configuration and run `mimir stats` to apply pending migrations
-through 019. This checks existing reviews and permits cited reinforcement. Update the judge instructions, reporting clients and installed skills
-together. Older requests with free-form evidence fail validation.
+Read the [5.2.1 upgrade checklist](docs/releases/5.2.1.md). This patch
+fixes configuration and mail outbox monitoring on macOS. When upgrading
+from 5.2.0, stop the existing judge, replace both binaries, validate
+configuration and restart the judge. Inspect new log entries for watch
+failures. Keep existing data, skills and reminders.
+
+For earlier releases, follow the linked migration steps. Prepare a recovery
+point, stop writers, disconnect clients and run `mimir stats` with the new
+build to apply pending migrations through 019. Upgrade judge instructions,
+reporting clients and skills together for contract 5.
 
 [Reconnect and verify each client](docs/claude-code-setup/INSTALL.md#update-and-verify-every-client).
 Require learning contract 5 and item accounting. Verify an actual decision
 and retrieval using the [learning guide](docs/learning-assessments.md#evidence-and-review-completion).
-For a pre-release build, use matching files from this checkout. The v5.2.0
+For a pre-release build, use matching files from this checkout. The v5.2.1
 downloads become available only after publication.
 
 ## Upgrading from 3.3.4 to 4.0.0
@@ -224,7 +228,7 @@ Run the setup script (creates role, DB, extensions, grants — but
 **not** the AGE graph, which mimir's migrations create on first run):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.2.0/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.2.1/mimir-setup/create-db-user.sh \
   | bash -s -- --container "$CONTAINER" --port "$PORT" \
                 --user "$DB_USER" --db "$DB_NAME"
 ```
@@ -237,9 +241,9 @@ psql -h localhost -p "$PORT" -U "$DB_USER" -d "$DB_NAME" -c '\conninfo' >/dev/nu
 ## Step 3 — Install binaries
 
 For an upgrade, stop the existing watcher before replacing the executables.
-Check the [5.2.0 release notes](docs/releases/5.2.0.md) for automation
+Check the [5.2.1 release notes](docs/releases/5.2.1.md) for automation
 changes. Verify that the download block succeeds and that both commands
-report 5.2.0 before continuing.
+report 5.2.1 before continuing.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -252,9 +256,9 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64) TARBALL=mimir-linux-arm64.tar.gz ;;
   *) echo "Unsupported platform: $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
-work=$(mktemp -d "$HOME/.local/bin/.mimir-5.2.0.XXXXXXXX")
+work=$(mktemp -d "$HOME/.local/bin/.mimir-5.2.1.XXXXXXXX")
 cd "$work"
-base="https://github.com/kamysh/mimir/releases/download/v5.2.0"
+base="https://github.com/kamysh/mimir/releases/download/v5.2.1"
 curl -fsSL "$base/$TARBALL" -o "$TARBALL"
 curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
 case "$(uname -s)" in
@@ -264,7 +268,7 @@ esac
 tar -xzf "$TARBALL" mimir mimir-mcp
 chmod +x mimir mimir-mcp
 for name in mimir mimir-mcp; do
-  test "$("./$name" --version)" = "$name 5.2.0"
+  test "$("./$name" --version)" = "$name 5.2.1"
 done
 mv -f mimir "$HOME/.local/bin/mimir"
 mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
@@ -276,7 +280,7 @@ rmdir "$work"
 )
 ```
 
-(The 5.2.0 release workflow builds Apple Silicon, Linux x86_64 and Linux ARM64.
+(The 5.2.1 release workflow builds Apple Silicon, Linux x86_64 and Linux ARM64.
 Intel Macs require a source build.)
 
 Do **not** run `xattr -d com.apple.quarantine` on these files. The
@@ -438,7 +442,7 @@ summary `working` belief appears under project `mimir-meta`.
 
 ## Final verification
 
-Check both installed versions and follow the [5.2.0 acceptance checks](docs/releases/5.2.0.md#verify-a-working-installation).
+Check both installed versions and follow the [5.2.1 acceptance checks](docs/releases/5.2.1.md#verify-a-working-installation).
 Verify application connectivity and the selected client's registration:
 
 ```sh

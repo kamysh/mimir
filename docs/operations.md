@@ -121,6 +121,21 @@ uncommitted work rolls back when its owned database scope closes. A cancelled
 connection is discarded, so subsequent requests cannot inherit unfinished work.
 No unfinished execution position is saved for later continuation.
 
+## Check file monitoring on macOS
+
+After restarting the judge, inspect the new lines in its service log. An
+idle judge can still have failed to register one or both file watches.
+`Cannot watch configuration edits` affects automatic reloads.
+`Cannot watch the mail outbox` affects wakeups for mail queued by another
+process. Neither warning establishes whether a review succeeded.
+
+If both warnings say `Invalid argument (os error 22)`, check the installed
+build. Affected builds asked macOS for write readiness on a kqueue. macOS
+rejects that request even with correct file permissions. Install a build
+with readable-only queue registration and restart the existing agent.
+Check the log again from the restart time. For other errors, check the
+reported path and permissions under the service account.
+
 ## When a review fails
 
 Run this on the computer named in the email:
