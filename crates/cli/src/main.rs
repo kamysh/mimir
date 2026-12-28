@@ -19,6 +19,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage the local SessionStart reminder for Codex or Claude Code offline.
+    Integration {
+        #[command(subcommand)]
+        action: agent_integration::Command,
+    },
     /// Check compatibility or upgrade an existing configuration offline.
     #[command(subcommand,after_help = configuration::upgrade_help())]
     Config(configuration::Command),
@@ -342,6 +347,7 @@ async fn main() -> Result<()> {
     };
 
     match cli.command {
+        Command::Integration { action } => action.run(agent_integration::App::Mimir)?,
         Command::Judge(command) => std::process::exit(judge::dispatch(command).await),
         Command::Init { pairs } => cmd_init(pairs)?,
         Command::Config(command) => configuration::dispatch(command)?,
@@ -1303,6 +1309,9 @@ mod catalogue_routing_tests {
         let mut all = Vec::new();
         leaves(&Cli::command(), "", &mut all);
         let non_business = [
+            "integration check",
+            "integration install",
+            "integration uninstall",
             "init",
             "config check",
             "config upgrade",

@@ -116,8 +116,8 @@ Mimir has three required pieces. Skipping any one leaves an install that looks f
 
 There is no daemon to start. The MCP server is spawned by Claude Code on demand; the database schema (including the AGE graph) is created automatically by mimir's embedded migrations on first run.
 
-Step 6 checks the application connection; Step 7 installs and verifies the skill,
-standing guidance and lifecycle reminder. A connected tool alone does not explain
+Step 6 checks the application connection; Step 7 installs and verifies the skill
+and lifecycle reminder. A connected tool alone does not explain
 when retrieval can improve a decision.
 
 ### Conventions used in this guide
@@ -216,7 +216,7 @@ chmod 600 ~/.pgpass
 Run the setup script (creates the role, database, extensions, and grants):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.1.0/mimir-setup/create-db-user.sh \
+curl -fsSL https://raw.githubusercontent.com/kamysh/mimir/v5.2.0/mimir-setup/create-db-user.sh \
   | bash -s -- --container postgres-ai --host localhost --port 5432 --user mimir --db mimir
 ```
 
@@ -244,9 +244,9 @@ This step installs the two mimir binaries to `~/.local/bin`. It is one of three 
 If you use Codex, review [Mimir tool permissions](docs/claude-code-setup/INSTALL.md#codex-permissions-for-installations-and-upgrades)
 during the upgrade even when the MCP command stays the same.
 
-Once published, install **5.1.0**. Until then, [build from source](#building-from-source). For an upgrade, stop the existing judge watcher first.
+Once published, install **5.2.0**. Until then, [build from source](#building-from-source). For an upgrade, stop the existing judge watcher first.
 The commands check the archive checksum and both versions before replacing
-the executables. Verify that both installed commands report 5.1.0.
+the executables. Verify that both installed commands report 5.2.0.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -259,9 +259,9 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARBALL=mimir-darwin-arm64.tar.gz ;;
   *) echo "Use Building from source for this platform" >&2; exit 1 ;;
 esac
-work=$(mktemp -d "$HOME/.local/bin/.mimir-5.1.0.XXXXXXXX")
+work=$(mktemp -d "$HOME/.local/bin/.mimir-5.2.0.XXXXXXXX")
 cd "$work"
-base="https://github.com/kamysh/mimir/releases/download/v5.1.0"
+base="https://github.com/kamysh/mimir/releases/download/v5.2.0"
 curl -fsSL "$base/$TARBALL" -o "$TARBALL"
 curl -fsSL "$base/$TARBALL.sha256" -o "$TARBALL.sha256"
 case "$(uname -s)" in
@@ -271,7 +271,7 @@ esac
 tar -xzf "$TARBALL" mimir mimir-mcp
 chmod +x mimir mimir-mcp
 for name in mimir mimir-mcp; do
-  test "$("./$name" --version)" = "$name 5.1.0"
+  test "$("./$name" --version)" = "$name 5.2.0"
 done
 mv -f mimir "$HOME/.local/bin/mimir"
 mv -f mimir-mcp "$HOME/.local/bin/mimir-mcp"
@@ -300,9 +300,9 @@ xattr -d com.apple.quarantine ~/.local/bin/mimir ~/.local/bin/mimir-mcp
 
 ### Updating an existing installation
 
-#### Upgrading to Mimir 5.1.0
+#### Upgrading to Mimir 5.2.0
 
-Read the [5.1.0 upgrade checklist](docs/releases/5.1.0.md)
+Read the [5.2.0 upgrade checklist](docs/releases/5.2.0.md)
 before connecting either new program. Stop the watcher and other writers,
 disconnect MCP clients and prepare a recovery point. Replace both binaries.
 Check the configuration and run `mimir stats` to apply pending migrations
@@ -312,7 +312,7 @@ together. Older requests with free-form evidence fail validation.
 [Reconnect and verify each client](docs/claude-code-setup/INSTALL.md#update-and-verify-every-client).
 Require learning contract 5 and item accounting. Verify an actual decision
 and retrieval using the [learning guide](docs/learning-assessments.md#evidence-and-review-completion).
-For a pre-release build, use matching files from this checkout. The v5.1.0
+For a pre-release build, use matching files from this checkout. The v5.2.0
 downloads become available only after publication.
 
 **Upgrading from 3.3.4 to 4.0.0** adds two migrations and requires rebuilding
@@ -437,12 +437,11 @@ or reminder delivery. Continue with Step 7. If line 4 is missing, inspect the er
 
 ### Step 7: Install purposeful agent guidance
 
-Follow [Agent setup](docs/claude-code-setup/INSTALL.md) to install the shared skill,
-merge the Mimir section into global instructions, and install one SessionStart
-reminder for the chosen client. The guide supplies Mimir-only and combined
-Mimir/Muninn text, client-specific hook templates, and upgrade steps for older
-settings. `install.sh` optionally registers the selected client; skill/reminder/global-guidance
-merging and verification still use the guide.
+Follow [Agent setup](docs/claude-code-setup/INSTALL.md) to install the shared
+skill and check the SessionStart reminder with
+`mimir integration check --client codex` or `--client claude`.
+The native installer handles both single and combined Mimir/Muninn reminders.
+The optional MCP registration in `install.sh` remains separate.
 
 The reminder explains how past decisions and failures can inform today's choices,
 including after resume or compaction. The skill explains focused project-scoped

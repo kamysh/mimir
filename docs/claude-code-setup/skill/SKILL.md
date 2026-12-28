@@ -11,10 +11,36 @@ an apparently reasonable solution was rejected, or how a previous session
 resolved the same error. At startup, resume or after compaction, use it to fill
 relevant gaps before reconstructing that reasoning from scratch.
 
+## First explicit use
+
+On the first explicit invocation of this skill in a session, check the
+active client's SessionStart reminder. Skip setup on implicit selection.
+Choose `codex` or `claude` for CLIENT.
+
+```sh
+mimir integration check --client CLIENT --json
+```
+
+- If `configured`, continue silently. If `changes_available`, explain the
+  listed changes and offer to install or refresh the reminder. Only after
+  approval for those changes, run
+  `mimir integration install --client CLIENT --expect PLAN --json`
+  with the returned `plan`, then verify with the read-only check.
+  If `review_codex_hook` is true, direct the user to review it in `/hooks`.
+- For a conflict, a changed plan, or an unavailable command, leave settings
+  alone and report the issue briefly. Continue the task even when setup is
+  pending or declined. Avoid repeated offers in the same session.
+
+The CLI embeds the reminder templates. MCP registration, permissions and
+hook trust remain separate. For an explicit removal request, preview
+`mimir integration uninstall --client CLIENT --dry-run --json` and apply
+the approved plan with `--expect PLAN` in place of `--dry-run`.
+
 ## Retrieve what can change the decision
 
-Use `query_relevant` with a focused `context` question and the project name when
-known. Useful questions concern an unfamiliar subsystem, a surprising failure,
+Before choosing an approach, entering an unfamiliar subsystem or diagnosing
+a surprising error, use `query_relevant` with a focused `context` question
+and the project name when known. Useful questions concern an unfamiliar subsystem, a surprising failure,
 or a choice between approaches. Scope each query directly with `project`;
 no session marker or `mimir hook set-project` command is needed for MCP queries.
 An unscoped query can mix projects, so inspect applicability carefully.
@@ -42,13 +68,12 @@ this recalls an earlier decision; I'll check it against the current code."
 
 ## Choose the write that matches the evidence
 
-For an incident that may change a later approach, use `record_experience` with
-the situation, action, observed outcome and concrete evidence. The judge can
-then form or revise a hypothesis through an atomic, experience-owned candidate
-and review. Do not also use `insert_belief` or `insert_pattern` to state a
-conclusion drawn from that same incident: the new node's standalone prior and
-the queued review would count one report twice. Capture non-obvious results,
-not every command or a raw transcript. Retrieval alone is not successful use.
+Within the authorized scope, submit a completed incident that could change
+a future decision through `record_experience` using contract 5 below.
+When retrieved knowledge guided the action, include the belief or pattern
+IDs actually used and the observed outcome. Retrieval alone proves nothing.
+Leave publication to the independent judge. A separate `insert_belief` or
+`insert_pattern` for the same incident would count the evidence twice.
 
 Use `insert_belief` directly for an independently established durable constraint
 or explicit decision that is not a conclusion inferred from a queued incident.
@@ -69,7 +94,7 @@ experience; state their different provenance.
 ## Record an experience with learning contract 5
 
 Call `learning_capabilities` after connecting. Require `contract_version` 5
-before submitting. If the connected server is older, report the mismatch.
+and `item_accounting` true before submitting. If the connected server is older, report the mismatch.
 Do not fall back to free text, create a standalone belief, or invent evidence.
 
 Act as the reporter. Submit one lesson only after observing a completed

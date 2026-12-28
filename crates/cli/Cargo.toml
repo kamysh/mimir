@@ -1,6 +1,6 @@
 [package]
 name = "mimir"
-version = "5.1.0"
+version = "5.2.0"
 edition = "2021"
 
 [[bin]]
@@ -8,6 +8,7 @@ name = "mimir"
 path = "src/main.rs"
 
 [dependencies]
+agent-integration = { path = "../agent-integration" }
 mimir-core = { path = "../core" }
 mimir-notifications = { path = "../notifications" }
 anyhow = "1.0.104"
